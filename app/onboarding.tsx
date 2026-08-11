@@ -13,6 +13,7 @@ import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { createAccount, listAccounts } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
+import { markOnboardingComplete } from '@/lib/onboarding';
 import { updateProfile } from '@/lib/profiles';
 
 const SLIDES = [
@@ -46,17 +47,22 @@ export default function OnboardingScreen() {
   const [finishing, setFinishing] = useState(false);
 
   async function finish() {
-    if (!user) return;
+    if (!user || finishing) return;
     setFinishing(true);
     try {
+      // Mark complete locally first so AuthGate does not bounce back to welcome.
+      await markOnboardingComplete(user.id);
+
       const accounts = await listAccounts().catch(() => []);
       if (accounts.length === 0) {
-        await createAccount({ userId: user.id, name: 'Cash', kind: 'cash', balance: 0 });
+        await createAccount({ userId: user.id, name: 'Cash', kind: 'cash', balance: 0 }).catch(
+          () => undefined
+        );
       }
-      await updateProfile(user.id, { onboarding_done: true });
+      await updateProfile(user.id, { onboarding_done: true }).catch(() => undefined);
       router.replace('/(tabs)');
     } catch {
-      await updateProfile(user.id, { onboarding_done: true }).catch(() => undefined);
+      await markOnboardingComplete(user.id);
       router.replace('/(tabs)');
     } finally {
       setFinishing(false);

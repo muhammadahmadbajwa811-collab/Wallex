@@ -17,6 +17,7 @@ import type { ThemeMode } from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
 import { CURRENCIES, useCurrency, type CurrencyCode } from '@/lib/currency';
+import { clearOnboardingComplete } from '@/lib/onboarding';
 import { ensureProfile, updateProfile, friendlyDbError } from '@/lib/profiles';
 import { scheduleDailyExpenseReminder } from '@/lib/notifications';
 import { supabase } from '@/lib/supabase';
@@ -142,6 +143,7 @@ export default function SettingsScreen() {
     );
     if (!ok) return;
     try {
+      await clearOnboardingComplete(user.id);
       await updateProfile(user.id, { onboarding_done: false });
       router.push('/onboarding');
     } catch (err) {
