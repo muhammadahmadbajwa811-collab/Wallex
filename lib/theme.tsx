@@ -1,0 +1,95 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
+import { useColorScheme as useSystemScheme } from 'react-native';
+
+import Colors, { type AppColors, type ThemeMode } from '@/constants/Colors';
+import { useAuth } from '@/lib/auth';
+import { supabase } from '@/lib/supabase';
+
+const THEME_KEY = 'expense_tracker_theme_mode';
+
+type ThemeContextValue = {
+  mode: ThemeMode;
+  resolved: 'light' | 'dark';
+  colors: AppColors;
+  setMode: (mode: ThemeMode) => Promise<void>;
+};
+
+const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
+
+export function ThemeModeProvider({ children }: { children: React.ReactNode }) {
+  const system = useSystemScheme();
+  const { user } = useAuth();
+  const [mode, setModeState] = useState<ThemeMode>('system');
+
+  useEffect(() => {
+    AsyncStorage.getItem(THEME_KEY).then((value) => {
+      if (value === 'light' || value === 'dark' || value === 'system') {
+        setModeState(value);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    supabase
+      .from('profiles')
+      .select('theme')
+      .eq('user_id', user.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data?.theme === 'light' || data?.theme === 'dark' || data?.theme === 'system') {
+          setModeState(data.theme);
+          AsyncStorage.setItem(THEME_KEY, data.theme);
+        }
+      });
+  }, [user]);
+
+  const setMode = useCallback(
+    async (next: ThemeMode) => {
+      setModeState(next);
+      await AsyncStorage.setItem(THEME_KEY, next);
+      if (user) {
+        await supabase.from('profiles').upsert({
+          user_id: user.id,
+          theme: next,
+          updated_at: new Date().toISOString(),
+        });
+      }
+    },
+    [user]
+  );
+
+  const resolved: 'light' | 'dark' =
+    mode === 'system' ? (system === 'dark' ? 'dark' : 'light') : mode;
+
+  const value = useMemo(
+    () => ({
+      mode,
+      resolved,
+      colors: Colors[resolved],
+      setMode,
+    }),
+    [mode, resolved, setMode]
+  );
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+}
+
+export function useTheme() {
+  const ctx = useContext(ThemeContext);
+  if (!ctx) throw new Error('useTheme must be used within ThemeModeProvider');
+  return ctx;
+}
+
+/** Bridge for older components that used useColorScheme + Colors */
+export function useAppColors() {
+  return useTheme().colors;
+}

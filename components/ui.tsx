@@ -10,13 +10,13 @@ import {
   type TextInputProps,
   type ViewStyle,
 } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 
+import type { AppColors } from '@/constants/Colors';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 
-type ThemeColors = (typeof Colors)['light'];
-
-function useTheme(): ThemeColors {
+function useTheme(): AppColors {
   const scheme = useColorScheme();
   return Colors[scheme];
 }
@@ -87,17 +87,44 @@ export function PrimaryButton({
   disabled,
   loading,
   variant = 'primary',
+  gradient = false,
 }: {
   label: string;
   onPress: () => void;
   disabled?: boolean;
   loading?: boolean;
   variant?: 'primary' | 'danger' | 'ghost';
+  gradient?: boolean;
 }) {
   const colors = useTheme();
+  const useGradient = gradient && variant === 'primary';
   const backgroundColor =
     variant === 'danger' ? colors.danger : variant === 'ghost' ? 'transparent' : colors.primary;
   const textColor = variant === 'ghost' ? colors.primary : '#fff';
+  const opacity = disabled || loading ? 0.55 : 1;
+
+  const content = loading ? (
+    <ActivityIndicator color={textColor} />
+  ) : (
+    <Text style={[styles.buttonText, { color: textColor }]}>{label}</Text>
+  );
+
+  if (useGradient) {
+    return (
+      <Pressable
+        onPress={onPress}
+        disabled={disabled || loading}
+        style={({ pressed }) => [{ opacity: pressed ? 0.85 : opacity }]}>
+        <LinearGradient
+          colors={[colors.gradientFrom, colors.gradientTo]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={styles.button}>
+          {content}
+        </LinearGradient>
+      </Pressable>
+    );
+  }
 
   return (
     <Pressable
@@ -112,11 +139,7 @@ export function PrimaryButton({
           borderColor: colors.primary,
         },
       ]}>
-      {loading ? (
-        <ActivityIndicator color={textColor} />
-      ) : (
-        <Text style={[styles.buttonText, { color: textColor }]}>{label}</Text>
-      )}
+      {content}
     </Pressable>
   );
 }

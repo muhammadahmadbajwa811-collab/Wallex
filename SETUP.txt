@@ -4,17 +4,33 @@
 1. Create an account at https://supabase.com
 2. Create a new project
 3. Open SQL Editor → paste and run `supabase/schema.sql`
-4. Project Settings → API → copy **Project URL** and **anon public** key
-5. Auth → Providers → Email: enable Email. For easiest testing, turn OFF "Confirm email"
+4. Then run `supabase/schema_v2.sql` for accounts, budgets, loans, profiles, and receipts storage
+5. Then run `supabase/schema_v2_fix.sql` (fixes policies + budgets unique constraint)
+6. Then run `supabase/schema_v3.sql` (goals, financial tasks, subscription flag on recurring)
+7. Then run `supabase/schema_v4.sql` (transaction time `spent_time`)
+8. Project Settings → API → copy Project URL and anon public key
+9. Auth → Providers → Email: enable Email. For easiest testing, turn OFF "Confirm email"
 
 ## 2. App env
 1. Copy `.env.example` to `.env`
 2. Paste your URL and anon key
 
-## 3. Run on your phone
-1. Install **Expo Go** from the App Store or Play Store
-2. In this folder run: `npm start`
-3. Scan the QR code with Expo Go (Android) or Camera (iPhone)
+## 3. Run
+1. Install Expo Go SDK 57 from https://expo.dev/go (Android) if Play Store is outdated
+2. In this folder run: npm start
+3. Open the shown localhost URL in Chrome, or scan QR with Expo Go
 
-Security: Row Level Security in `schema.sql` ensures each user only reads/writes their own expenses.
-Sessions are stored with Expo SecureStore (chunked). Only the public anon key is in the app; never put the service_role key in the app.
+Security: RLS keeps each user's data private. Never put the service_role key in the app.
+
+## 4. Installable Android APK (home-screen app icon)
+1. Create a free account at https://expo.dev/signup
+2. In this folder, run:
+   npx eas-cli login
+3. Then link/configure once:
+   npx eas-cli build:configure
+4. Build an APK you can install on your phone:
+   npx eas-cli build -p android --profile preview
+5. When the build finishes, open the link Expo prints, download the APK on your phone, and install it (allow "Install unknown apps" if asked).
+
+The app will appear on your home screen as "Expense Tracker" with its own icon — no Expo Go needed.
+

@@ -1,6 +1,7 @@
 import { format, parseISO } from 'date-fns';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
+import { BouncePressable } from '@/components/Motion';
 import { getCategoryColor } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -16,33 +17,51 @@ export function ExpenseListItem({
 }) {
   const colors = Colors[useColorScheme()];
   const { formatMoney } = useCurrency();
-  const accent = getCategoryColor(expense.category);
+  const txType = expense.type ?? 'expense';
+  const accent =
+    txType === 'transfer' ? colors.textMuted : getCategoryColor(expense.category);
+
+  const amountColor =
+    txType === 'income' ? colors.success : txType === 'transfer' ? colors.textMuted : colors.text;
+
+  const prefix = txType === 'income' ? '+' : txType === 'transfer' ? '↔ ' : '';
 
   return (
-    <Pressable
+    <BouncePressable
       onPress={onPress}
-      style={({ pressed }) => [
+      style={[
         styles.row,
         {
           backgroundColor: colors.card,
           borderColor: colors.border,
-          opacity: pressed ? 0.85 : 1,
+          opacity: txType === 'transfer' ? 0.92 : 1,
         },
       ]}>
       <View style={[styles.dot, { backgroundColor: accent }]} />
       <View style={styles.meta}>
-        <Text style={[styles.category, { color: colors.text }]}>{expense.category}</Text>
+        <Text
+          style={[
+            styles.category,
+            { color: txType === 'transfer' ? colors.textMuted : colors.text },
+          ]}>
+          {expense.category}
+          {txType === 'income' ? ' · Income' : txType === 'transfer' ? ' · Transfer' : ''}
+        </Text>
         <Text style={[styles.note, { color: colors.textMuted }]} numberOfLines={1}>
           {expense.note?.trim() || format(parseISO(expense.spent_at), 'MMM d, yyyy')}
         </Text>
       </View>
       <View style={styles.right}>
-        <Text style={[styles.amount, { color: colors.text }]}>{formatMoney(expense.amount)}</Text>
+        <Text style={[styles.amount, { color: amountColor }]}>
+          {prefix}
+          {formatMoney(expense.amount)}
+        </Text>
         <Text style={[styles.date, { color: colors.textMuted }]}>
           {format(parseISO(expense.spent_at), 'MMM d')}
+          {expense.spent_time ? ` · ${expense.spent_time.slice(0, 5)}` : ''}
         </Text>
       </View>
-    </Pressable>
+    </BouncePressable>
   );
 }
 

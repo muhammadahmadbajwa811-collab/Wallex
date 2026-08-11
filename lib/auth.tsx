@@ -34,20 +34,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     let mounted = true;
 
-    supabase.auth.getSession().then(({ data }) => {
-      if (mounted) {
-        setSession(data.session);
-        setLoading(false);
-      }
-    });
-
-    const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const finish = (nextSession: Session | null = null) => {
+      if (!mounted) return;
       setSession(nextSession);
       setLoading(false);
+    };
+
+    const timeout = setTimeout(() => {
+      // Don't leave the UI spinning forever if session restore hangs.
+      finish(null);
+    }, 4000);
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        clearTimeout(timeout);
+        finish(data.session);
+      })
+      .catch(() => {
+        clearTimeout(timeout);
+        finish(null);
+      });
+
+    const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      clearTimeout(timeout);
+      finish(nextSession);
     });
 
     return () => {
       mounted = false;
+      clearTimeout(timeout);
       subscription.subscription.unsubscribe();
     };
   }, []);

@@ -4,6 +4,60 @@ import { Platform } from 'react-native';
 
 const CHUNK_SIZE = 1800;
 
+/** Browser-only: Expo web SSR has no `window`. */
+function canUseDom() {
+  return typeof window !== 'undefined';
+}
+
+const memoryStore = new Map<string, string>();
+
+const safeWebStorage = {
+  getItem: async (key: string) => {
+    if (!canUseDom()) {
+      return memoryStore.get(key) ?? null;
+    }
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      try {
+        return await AsyncStorage.getItem(key);
+      } catch {
+        return memoryStore.get(key) ?? null;
+      }
+    }
+  },
+  setItem: async (key: string, value: string) => {
+    if (!canUseDom()) {
+      memoryStore.set(key, value);
+      return;
+    }
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      try {
+        await AsyncStorage.setItem(key, value);
+      } catch {
+        memoryStore.set(key, value);
+      }
+    }
+  },
+  removeItem: async (key: string) => {
+    if (!canUseDom()) {
+      memoryStore.delete(key);
+      return;
+    }
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      try {
+        await AsyncStorage.removeItem(key);
+      } catch {
+        memoryStore.delete(key);
+      }
+    }
+  },
+};
+
 async function setSecureItem(key: string, value: string) {
   const chunkCount = Math.ceil(value.length / CHUNK_SIZE);
 
@@ -49,20 +103,20 @@ async function deleteSecureItem(key: string) {
 
 export const largeSecureStore = {
   getItem: (key: string) => {
-    if (Platform.OS === 'web') {
-      return AsyncStorage.getItem(key);
+    if (Platform.OS === 'web' || !canUseDom()) {
+      return safeWebStorage.getItem(key);
     }
     return getSecureItem(key);
   },
   setItem: (key: string, value: string) => {
-    if (Platform.OS === 'web') {
-      return AsyncStorage.setItem(key, value);
+    if (Platform.OS === 'web' || !canUseDom()) {
+      return safeWebStorage.setItem(key, value);
     }
     return setSecureItem(key, value);
   },
   removeItem: (key: string) => {
-    if (Platform.OS === 'web') {
-      return AsyncStorage.removeItem(key);
+    if (Platform.OS === 'web' || !canUseDom()) {
+      return safeWebStorage.removeItem(key);
     }
     return deleteSecureItem(key);
   },
