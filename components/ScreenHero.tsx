@@ -1,9 +1,12 @@
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import type { ReactNode } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import { safeGoBack } from '@/lib/uiFeedback';
 
 type Props = {
   title: string;
@@ -11,18 +14,34 @@ type Props = {
   right?: ReactNode;
   children?: ReactNode;
   compact?: boolean;
+  /** Show a back control (for modal feature screens that hide the stack header). */
+  showBack?: boolean;
 };
 
 /** Coral gradient header used across Budge-style screens. */
-export function ScreenHero({ title, subtitle, right, children, compact }: Props) {
+export function ScreenHero({ title, subtitle, right, children, compact, showBack }: Props) {
   const colors = Colors[useColorScheme()];
+  const insets = useSafeAreaInsets();
+  const topPad = Math.max(insets.top, 12) + (showBack ? 8 : compact ? 12 : 14);
 
   return (
     <LinearGradient
       colors={[colors.gradientFrom, colors.gradientTo]}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 1 }}
-      style={[styles.hero, compact && styles.heroCompact]}>
+      style={[styles.hero, compact && styles.heroCompact, { paddingTop: topPad }]}>
+      {showBack ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+          onPress={() => safeGoBack()}
+          hitSlop={10}
+          style={({ pressed }) => [styles.backBtn, { opacity: pressed ? 0.75 : 1 }]}>
+          <FontAwesome name="chevron-left" size={14} color="#fff" />
+          <Text style={styles.backText}>Back</Text>
+        </Pressable>
+      ) : null}
+
       <View style={styles.topRow}>
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>{title}</Text>
@@ -37,13 +56,27 @@ export function ScreenHero({ title, subtitle, right, children, compact }: Props)
 
 const styles = StyleSheet.create({
   hero: {
-    paddingTop: 54,
     paddingHorizontal: 22,
     paddingBottom: 36,
   },
   heroCompact: {
-    paddingTop: 52,
     paddingBottom: 28,
+  },
+  backBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(0,0,0,0.18)',
+    borderRadius: 999,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    marginBottom: 14,
+  },
+  backText: {
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 14,
   },
   topRow: {
     flexDirection: 'row',

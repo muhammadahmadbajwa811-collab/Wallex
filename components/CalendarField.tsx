@@ -1,22 +1,51 @@
 import { format, parseISO } from 'date-fns';
-import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Calendar } from 'react-native-calendars';
+import { useEffect, useState, type ComponentType } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { PopupOverlay } from '@/components/PopupOverlay';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
+import { toDateInputValue } from '@/lib/expenses';
+
+type CalendarProps = {
+  current?: string;
+  onDayPress?: (day: { dateString: string }) => void;
+  markedDates?: Record<string, { selected?: boolean; selectedColor?: string }>;
+  theme?: Record<string, string | undefined>;
+};
 
 export function CalendarField({
   value,
   onChange,
+  onClear,
   label = 'Date',
+  clearable = false,
+  emptyLabel = 'No date',
 }: {
-  value: string;
+  value: string | null;
   onChange: (yyyyMmDd: string) => void;
+  onClear?: () => void;
   label?: string;
+  clearable?: boolean;
+  emptyLabel?: string;
 }) {
   const colors = Colors[useColorScheme()];
   const [open, setOpen] = useState(false);
+  const [Calendar, setCalendar] = useState<ComponentType<CalendarProps> | null>(null);
+  const calendarValue = value || toDateInputValue(new Date());
+
+  useEffect(() => {
+    if (!open || Calendar) return;
+    let alive = true;
+    void import('react-native-calendars')
+      .then((mod) => {
+        if (alive) setCalendar(() => mod.Calendar as ComponentType<CalendarProps>);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [open, Calendar]);
 
   return (
     <View style={{ marginBottom: 14 }}>
@@ -24,43 +53,65 @@ export function CalendarField({
       <Pressable
         onPress={() => setOpen(true)}
         style={[styles.field, { borderColor: colors.border, backgroundColor: colors.card }]}>
-        <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}>
-          {format(parseISO(value), 'EEE, MMM d, yyyy')}
+        <Text
+          style={{
+            color: value ? colors.text : colors.textMuted,
+            fontSize: 16,
+            fontWeight: '600',
+          }}>
+          {value ? format(parseISO(value), 'EEE, MMM d, yyyy') : emptyLabel}
         </Text>
         <Text style={{ color: colors.primary, fontWeight: '700' }}>Calendar</Text>
       </Pressable>
 
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <Pressable style={styles.backdrop} onPress={() => setOpen(false)}>
-          <Pressable style={[styles.sheet, { backgroundColor: colors.card }]} onPress={() => undefined}>
-            <Text style={[styles.sheetTitle, { color: colors.text }]}>Pick a date</Text>
-            <Calendar
-              current={value}
-              onDayPress={(day) => {
-                onChange(day.dateString);
+      <PopupOverlay
+        visible={open}
+        onClose={() => setOpen(false)}
+        sheetStyle={{ backgroundColor: colors.card }}>
+        <Text style={[styles.sheetTitle, { color: colors.text }]}>Pick a date</Text>
+        {Calendar ? (
+          <Calendar
+            current={calendarValue}
+            onDayPress={(day) => {
+              onChange(day.dateString);
+              setOpen(false);
+            }}
+            markedDates={
+              value ? { [value]: { selected: true, selectedColor: colors.primary } } : undefined
+            }
+            theme={{
+              backgroundColor: colors.card,
+              calendarBackground: colors.card,
+              dayTextColor: colors.text,
+              monthTextColor: colors.text,
+              textDisabledColor: colors.textMuted,
+              todayTextColor: colors.accent,
+              arrowColor: colors.primary,
+              selectedDayBackgroundColor: colors.primary,
+              selectedDayTextColor: '#fff',
+            }}
+          />
+        ) : (
+          <View style={styles.loading}>
+            <ActivityIndicator color={colors.primary} />
+          </View>
+        )}
+        <View style={styles.actions}>
+          {clearable ? (
+            <Pressable
+              onPress={() => {
+                onClear?.();
                 setOpen(false);
               }}
-              markedDates={{
-                [value]: { selected: true, selectedColor: colors.primary },
-              }}
-              theme={{
-                backgroundColor: colors.card,
-                calendarBackground: colors.card,
-                dayTextColor: colors.text,
-                monthTextColor: colors.text,
-                textDisabledColor: colors.textMuted,
-                todayTextColor: colors.accent,
-                arrowColor: colors.primary,
-                selectedDayBackgroundColor: colors.primary,
-                selectedDayTextColor: '#fff',
-              }}
-            />
-            <Pressable onPress={() => setOpen(false)} style={{ padding: 12, alignItems: 'center' }}>
-              <Text style={{ color: colors.textMuted, fontWeight: '600' }}>Close</Text>
+              style={styles.actionBtn}>
+              <Text style={{ color: colors.danger, fontWeight: '700' }}>Remove date</Text>
             </Pressable>
+          ) : null}
+          <Pressable onPress={() => setOpen(false)} style={styles.actionBtn}>
+            <Text style={{ color: colors.textMuted, fontWeight: '600' }}>Close</Text>
           </Pressable>
-        </Pressable>
-      </Modal>
+        </View>
+      </PopupOverlay>
     </View>
   );
 }
@@ -76,21 +127,26 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    justifyContent: 'center',
-    padding: 20,
-  },
-  sheet: {
-    borderRadius: 20,
-    padding: 12,
-    overflow: 'hidden',
-  },
   sheetTitle: {
     fontSize: 18,
     fontWeight: '800',
     textAlign: 'center',
     marginVertical: 8,
+  },
+  loading: {
+    height: 280,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actions: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 4,
+  },
+  actionBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    alignItems: 'center',
   },
 });

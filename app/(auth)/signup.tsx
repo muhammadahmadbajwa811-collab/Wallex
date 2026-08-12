@@ -1,8 +1,8 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { Link, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
-  Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -13,21 +13,27 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ErrorText, Field, Label, PrimaryButton, Subtitle, Title } from '@/components/ui';
+import { GoogleAuthButton } from '@/components/GoogleAuthButton';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
-import { ensureProfile } from '@/lib/profiles';
-import { supabase } from '@/lib/supabase';
+import { PASSWORD_HINT, validatePassword } from '@/lib/password';
+import { showMessage } from '@/lib/uiFeedback';
 
 export default function SignupScreen() {
   const colors = Colors[useColorScheme()];
   const { signUp } = useAuth();
   const router = useRouter();
+  const scrollRef = useRef<ScrollView>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  function scrollFieldIntoView() {
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+  }
 
   async function onSubmit() {
     setError(null);
@@ -35,8 +41,9 @@ export default function SignupScreen() {
       setError('Enter an email and password.');
       return;
     }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
+    const passwordError = validatePassword(password);
+    if (passwordError) {
+      setError(passwordError);
       return;
     }
     if (password !== confirm) {
@@ -44,6 +51,7 @@ export default function SignupScreen() {
       return;
     }
 
+    Keyboard.dismiss();
     setLoading(true);
     const result = await signUp(email, password);
     setLoading(false);
@@ -53,28 +61,34 @@ export default function SignupScreen() {
       return;
     }
 
-    const { data } = await supabase.auth.getSession();
-    if (data.session?.user) {
-      try {
-        await ensureProfile(data.session.user.id);
-      } catch {
-        // profile table may not exist yet
-      }
+    if (result.needsEmailConfirmation) {
+      showMessage(
+        'Confirm your email',
+        'We sent a verification code to your inbox. Enter it on the next screen.'
+      );
+      router.replace({
+        pathname: '/(auth)/verify-email',
+        params: { email: email.trim() },
+      });
+      return;
     }
 
-    Alert.alert(
-      'Account created',
-      'If email confirmation is enabled in Supabase, check your inbox. Otherwise you can log in now.',
-      [{ text: 'OK', onPress: () => router.replace('/(auth)/login') }]
-    );
+    showMessage('Account created', 'You’re signed in.');
+    router.replace('/(tabs)');
   }
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}>
+        <ScrollView
+          ref={scrollRef}
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}>
           <LinearGradient
             colors={[colors.gradientFrom, colors.accent]}
             start={{ x: 0, y: 0 }}
@@ -86,35 +100,49 @@ export default function SignupScreen() {
 
           <View style={styles.form}>
             <Title>Create account</Title>
-            <Subtitle>Secure per-user data with Supabase Row Level Security.</Subtitle>
+            <Subtitle>Track spending, income, and budgets in one place.</Subtitle>
 
             <Label>Email</Label>
             <Field
               autoCapitalize="none"
               keyboardType="email-address"
+              autoComplete="email"
+              textContentType="emailAddress"
               value={email}
               onChangeText={setEmail}
+              onFocus={scrollFieldIntoView}
               placeholder="you@email.com"
+              returnKeyType="next"
             />
 
             <Label>Password</Label>
             <Field
               secureTextEntry
+              autoComplete="new-password"
+              textContentType="newPassword"
               value={password}
               onChangeText={setPassword}
-              placeholder="At least 6 characters"
+              onFocus={scrollFieldIntoView}
+              placeholder={PASSWORD_HINT}
+              returnKeyType="next"
             />
 
             <Label>Confirm password</Label>
             <Field
               secureTextEntry
+              autoComplete="new-password"
+              textContentType="newPassword"
               value={confirm}
               onChangeText={setConfirm}
+              onFocus={scrollFieldIntoView}
               placeholder="Repeat password"
+              returnKeyType="done"
+              onSubmitEditing={onSubmit}
             />
 
             <ErrorText message={error} />
             <PrimaryButton label="Sign up" onPress={onSubmit} loading={loading} gradient />
+            <GoogleAuthButton label="Sign up with Google" onError={setError} />
 
             <Text style={[styles.footer, { color: colors.textMuted }]}>
               Already have an account?{' '}
@@ -132,7 +160,7 @@ export default function SignupScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1 },
   flex: { flex: 1 },
-  content: { paddingBottom: 40 },
+  content: { flexGrow: 1, paddingBottom: 48 },
   hero: {
     marginHorizontal: 24,
     marginTop: 16,

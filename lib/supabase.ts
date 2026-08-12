@@ -1,6 +1,8 @@
 import 'react-native-url-polyfill/auto';
 import { createClient } from '@supabase/supabase-js';
-import { largeSecureStore } from '@/lib/secureStore';
+import { Platform } from 'react-native';
+
+import { authStorage } from '@/lib/secureStore';
 
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
 const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
@@ -16,10 +18,11 @@ export const supabase = createClient(
   supabaseAnonKey || 'placeholder-key',
   {
     auth: {
-      storage: largeSecureStore,
+      storage: authStorage,
       autoRefreshToken: true,
       persistSession: true,
-      detectSessionInUrl: false,
+      // Web OAuth returns tokens in the URL; native uses openAuthSessionAsync.
+      detectSessionInUrl: Platform.OS === 'web',
     },
   }
 );

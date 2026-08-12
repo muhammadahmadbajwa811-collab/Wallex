@@ -2,6 +2,10 @@ import type { ComponentProps } from 'react';
 import type FontAwesome from '@expo/vector-icons/FontAwesome';
 import type { ExpenseCategory } from '@/types/expense';
 
+export function isIncomeOnlyCategory(category: string): boolean {
+  return category === 'Salary' || category === 'Friends & family';
+}
+
 export const DEFAULT_CATEGORIES: {
   name: ExpenseCategory | string;
   color: string;
@@ -14,17 +18,32 @@ export const DEFAULT_CATEGORIES: {
   { name: 'Health', color: '#059669', icon: 'plus-square' },
   { name: 'Entertainment', color: '#D97706', icon: 'film' },
   { name: 'Salary', color: '#16A34A', icon: 'money' },
+  /** Money received from people (friends, family, personal transfers in). */
+  { name: 'Friends & family', color: '#0D9488', icon: 'users' },
   { name: 'Other', color: '#64748B', icon: 'ellipsis-h' },
 ];
 
+/** Categories shown for income transactions. */
+export const INCOME_CATEGORY_NAMES = new Set(['Salary', 'Friends & family', 'Other']);
+
 export const CATEGORIES = DEFAULT_CATEGORIES.map((c) => c.name);
+
+/** Expense picker / budgets — exclude income-only categories. */
+export const EXPENSE_CATEGORY_NAMES = CATEGORIES.filter((c) => !isIncomeOnlyCategory(c));
 
 export const CATEGORY_COLORS: Record<string, string> = Object.fromEntries(
   DEFAULT_CATEGORIES.map((c) => [c.name, c.color])
 );
 
 export function getCategoryColor(category: string, fallback = '#64748B'): string {
-  return CATEGORY_COLORS[category] ?? fallback;
+  if (CATEGORY_COLORS[category]) return CATEGORY_COLORS[category];
+  // Stable tint for custom / unknown category names
+  const palette = ['#7C3AED', '#EA580C', '#0891B2', '#BE185D', '#4F46E5', '#CA8A04', '#0F766E'];
+  let hash = 0;
+  for (let i = 0; i < category.length; i += 1) {
+    hash = (hash + category.charCodeAt(i) * (i + 1)) % 997;
+  }
+  return palette[hash % palette.length] ?? fallback;
 }
 
 export function getCategoryIcon(category: string): ComponentProps<typeof FontAwesome>['name'] {

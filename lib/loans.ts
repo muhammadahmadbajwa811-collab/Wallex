@@ -27,15 +27,55 @@ export async function listLoans(): Promise<Loan[]> {
   return (data ?? []).map(mapLoan);
 }
 
+export async function getLoan(id: string): Promise<Loan | null> {
+  const { data, error } = await supabase.from('loans').select('*').eq('id', id).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data ? mapLoan(data) : null;
+}
+
+/** Update loan details only (name, note, due date, linked account). Amount/remaining change via payments. */
+export async function updateLoan(input: {
+  id: string;
+  person_name: string;
+  note?: string | null;
+  due_date?: string | null;
+  account_id?: string | null;
+}): Promise<void> {
+  const person = input.person_name.trim();
+  if (!person) throw new Error('Enter a person name.');
+
+  const { error } = await supabase
+    .from('loans')
+    .update({
+      person_name: person,
+      note: input.note?.trim() || null,
+      due_date: input.due_date || null,
+      account_id: input.account_id || null,
+    })
+    .eq('id', input.id);
+  if (error) throw new Error(error.message);
+}
+
 export async function createLoan(input: {
   userId: string;
   person_name: string;
   direction: 'lent' | 'borrowed';
   amount: number;
+  /** Outstanding balance; defaults to full amount. Use for past loans already partly paid. */
+  remaining?: number;
   note?: string;
   due_date?: string | null;
   account_id?: string | null;
+  /** When false, skip wallet balance change (past loans already settled outside the app). Default true. */
+  adjustBalance?: boolean;
 }): Promise<Loan> {
+  const remaining = Number((input.remaining ?? input.amount).toFixed(2));
+  if (remaining < 0 || remaining > input.amount) {
+    throw new Error('Remaining must be between 0 and the original amount.');
+  }
+  const status: Loan['status'] =
+    remaining <= 0 ? 'paid' : remaining < input.amount ? 'partial' : 'open';
+
   const { data, error } = await supabase
     .from('loans')
     .insert({
@@ -43,20 +83,25 @@ export async function createLoan(input: {
       person_name: input.person_name.trim(),
       direction: input.direction,
       amount: input.amount,
-      remaining: input.amount,
+      remaining,
       note: input.note?.trim() || null,
       due_date: input.due_date || null,
       account_id: input.account_id || null,
-      status: 'open',
+      status,
     })
     .select('*')
     .single();
   if (error) throw new Error(error.message);
 
-  // Adjust account: lent = money left account; borrowed = money entered account
-  if (input.account_id) {
-    const delta = input.direction === 'lent' ? -input.amount : input.amount;
-    await adjustAccountBalance(input.account_id, delta);
+  // New loans: lent = money left account; borrowed = money entered account.
+  // Past loans: do not adjust (money already moved before tracking in the app).
+  if (input.account_id && input.adjustBalance !== false) {
+    try {
+      const delta = input.direction === 'lent' ? -input.amount : input.amount;
+      await adjustAccountBalance(input.account_id, delta);
+    } catch {
+      // Keep the loan even if balance sync fails
+    }
   }
 
   return mapLoan(data);
@@ -74,12 +119,15 @@ export async function addLoanPayment(input: {
   if (input.amount > input.loan.remaining) {
     throw new Error('Payment cannot exceed remaining amount.');
   }
+  if (!input.account_id) {
+    throw new Error('Choose an account for this payment.');
+  }
 
   const { error: payError } = await supabase.from('loan_payments').insert({
     loan_id: input.loan.id,
     user_id: input.userId,
     amount: input.amount,
-    account_id: input.account_id || null,
+    account_id: input.account_id,
     note: input.note?.trim() || null,
     paid_at: input.paid_at,
   });
@@ -93,10 +141,12 @@ export async function addLoanPayment(input: {
     .eq('id', input.loan.id);
   if (error) throw new Error(error.message);
 
-  if (input.account_id) {
+  try {
     // lent repaid => money comes back; borrowed repaid => money leaves
     const delta = input.loan.direction === 'lent' ? input.amount : -input.amount;
     await adjustAccountBalance(input.account_id, delta);
+  } catch {
+    // Keep the payment even if balance sync fails
   }
 }
 

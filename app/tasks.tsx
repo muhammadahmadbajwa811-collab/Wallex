@@ -1,5 +1,5 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { Stack, useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { format, parseISO } from 'date-fns';
 import { useCallback, useMemo, useState } from 'react';
 import {
@@ -151,7 +151,6 @@ export default function TasksScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <Stack.Screen options={{ headerShown: false }} />
       <ScrollView
         contentContainerStyle={styles.content}
         refreshControl={
@@ -164,7 +163,7 @@ export default function TasksScreen() {
             tintColor="#fff"
           />
         }>
-        <ScreenHero title="Tasks" subtitle="Financial reminders and to-dos" compact>
+        <ScreenHero title="Tasks" subtitle="Financial reminders and to-dos" compact showBack>
           <Text style={styles.heroLabel}>Upcoming</Text>
           <Text style={styles.heroValue}>{upcoming.length}</Text>
           {done.length > 0 ? (

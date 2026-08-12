@@ -3,11 +3,20 @@ import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 
 import type { Expense } from '@/types/expense';
+import { listExpenses } from '@/lib/expenses';
 
 export async function exportExpensesCsv(rows: Expense[], filename = 'expenses.csv') {
-  const header = 'date,type,category,amount,note';
+  const header = 'date,time,type,category,amount,account_id,note';
   const lines = rows.map((r) =>
-    [r.spent_at, r.type ?? 'expense', r.category, r.amount, JSON.stringify(r.note ?? '')].join(',')
+    [
+      r.spent_at,
+      r.spent_time ?? '',
+      r.type ?? 'expense',
+      r.category,
+      r.amount,
+      r.account_id ?? '',
+      JSON.stringify(r.note ?? ''),
+    ].join(',')
   );
   const csv = [header, ...lines].join('\n');
 
@@ -29,4 +38,10 @@ export async function exportExpensesCsv(rows: Expense[], filename = 'expenses.cs
   if (await Sharing.isAvailableAsync()) {
     await Sharing.shareAsync(path, { mimeType: 'text/csv', dialogTitle: 'Export expenses' });
   }
+}
+
+/** Export a large recent slice of expenses for backup. */
+export async function exportAllExpensesCsv(filename = `expenses-backup-${Date.now()}.csv`) {
+  const rows = await listExpenses(2000);
+  await exportExpensesCsv(rows, filename);
 }

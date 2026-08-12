@@ -6,13 +6,14 @@ Track expenses and income, manage wallets/accounts, loans, budgets, goals, subsc
 
 ## Features
 
-- Email auth (Supabase) with secure session storage
+- Email + Google auth (Supabase) with secure session storage
 - Expenses, income, transfers, receipts, and search
 - Accounts / wallets (banks, cash, custom) with balances
 - Loans (lent / borrowed), budgets, recurring rules & subscriptions
 - Goals & savings, reminders / financial tasks
 - Statistics: Daily / Weekly / Monthly + Income / Expenses
-- Light / dark / system theme, multi-currency
+- Light / dark / system theme, display currency picker
+- Profile photo, app lock (PIN / biometrics), export backup
 - Offline drafts when the network drops while saving a transaction
 - Onboarding welcome flow for new users
 
@@ -52,8 +53,13 @@ npm install
    - `supabase/schema_v2_fix.sql`
    - `supabase/schema_v3.sql`
    - `supabase/schema_v4.sql`
+   - `supabase/schema_v5_theme_light.sql`
+   - `supabase/schema_v6_profile.sql` (avatars + delete account)
+   - `supabase/schema_v7_day_of_month.sql`
+   - `supabase/schema_v8_counterparty.sql` (receiver/sender name + bank on transactions)
 3. **Project Settings → API** → copy Project URL and anon key
 4. Auth → Email: enable Email (for easy testing, turn off “Confirm email”)
+5. **Google sign-in (optional):** see `.env.example` — enable Google in Supabase Auth Providers, create a Google Cloud **Web** OAuth client, and add redirect URLs including `https://YOUR_PROJECT_REF.supabase.co/auth/v1/callback` and `expensetracker://auth/callback`
 
 ### 3. Environment
 

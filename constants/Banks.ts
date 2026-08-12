@@ -7,7 +7,7 @@ export type BankPreset = {
 
 /** Pakistani wallets + major banks + cash. User can also add custom. */
 export const ACCOUNT_PRESETS: BankPreset[] = [
-  { name: 'Cash', kind: 'cash' },
+  { name: 'Cash Wallet', kind: 'cash' },
   { name: 'JazzCash', kind: 'wallet' },
   { name: 'Easypaisa', kind: 'wallet' },
   { name: 'SadaPay', kind: 'wallet' },

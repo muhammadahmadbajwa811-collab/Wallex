@@ -1,6 +1,7 @@
 import { format } from 'date-fns';
 
 import type { Budget, RecurringRule } from '@/types/expense';
+import { clampDayOfMonth, shouldPostToday } from '@/lib/calendar';
 import { createExpense } from '@/lib/expenses';
 import { supabase } from '@/lib/supabase';
 
@@ -69,15 +70,18 @@ export async function listCategoryBudgets(userId: string, key = monthKey()): Pro
     .select('*')
     .eq('user_id', userId)
     .eq('month_key', key)
-    .not('category', 'is', null);
+    .not('category', 'is', null)
+    .neq('category', '');
   if (error) throw new Error(error.message);
-  return (data ?? []).map((row) => ({
-    id: String(row.id),
-    user_id: String(row.user_id),
-    month_key: String(row.month_key),
-    amount: Number(row.amount),
-    category: row.category == null ? null : String(row.category),
-  }));
+  return (data ?? [])
+    .map((row) => ({
+      id: String(row.id),
+      user_id: String(row.user_id),
+      month_key: String(row.month_key),
+      amount: Number(row.amount),
+      category: row.category == null ? null : String(row.category),
+    }))
+    .filter((row) => Boolean(row.category?.trim()));
 }
 
 export async function upsertCategoryBudget(
@@ -137,32 +141,98 @@ export async function createRecurring(input: {
     account_id: input.account_id || null,
     type: input.type ?? 'expense',
     day_of_month: input.day_of_month,
-    is_subscription: input.is_subscription ?? input.type !== 'income',
+    is_subscription: input.is_subscription ?? false,
   });
   if (error) throw new Error(error.message);
 }
 
-export async function processRecurringForCurrentMonth(userId: string) {
-  const key = monthKey();
-  const rules = await listRecurring();
-  const active = rules.filter((r) => r.active && r.last_generated_month !== key);
-  const today = new Date();
-  const day = today.getDate();
-
-  for (const rule of active) {
-    if (day < rule.day_of_month) continue;
-    const spentAt = `${key}-${String(rule.day_of_month).padStart(2, '0')}`;
-    await createExpense(userId, {
-      amount: rule.amount,
-      category: rule.category,
-      note: `Recurring: ${rule.title}`,
-      spent_at: spentAt,
-      type: rule.type,
-      account_id: rule.account_id,
-    });
-    await supabase
-      .from('recurring_rules')
-      .update({ last_generated_month: key })
-      .eq('id', rule.id);
+export async function updateRecurring(input: {
+  id: string;
+  title: string;
+  amount: number;
+  category: string;
+  day_of_month: number;
+  account_id?: string | null;
+}): Promise<void> {
+  const title = input.title.trim();
+  if (!title) throw new Error('Enter a title.');
+  if (!(input.amount > 0)) throw new Error('Enter a valid amount.');
+  if (input.day_of_month < 1 || input.day_of_month > 31) {
+    throw new Error('Day of month must be 1–31.');
   }
+
+  const { error } = await supabase
+    .from('recurring_rules')
+    .update({
+      title,
+      amount: input.amount,
+      category: input.category,
+      day_of_month: input.day_of_month,
+      account_id: input.account_id || null,
+    })
+    .eq('id', input.id);
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteRecurring(id: string): Promise<void> {
+  const { error } = await supabase.from('recurring_rules').delete().eq('id', id);
+  if (error) throw new Error(error.message);
+}
+
+export async function setRecurringActive(id: string, active: boolean): Promise<void> {
+  const { error } = await supabase.from('recurring_rules').update({ active }).eq('id', id);
+  if (error) throw new Error(error.message);
+}
+
+let recurringProcessing: Promise<void> | null = null;
+
+export async function processRecurringForCurrentMonth(userId: string) {
+  if (recurringProcessing) return recurringProcessing;
+
+  recurringProcessing = (async () => {
+    const key = monthKey();
+    const rules = await listRecurring();
+    const active = rules.filter((r) => r.active && r.last_generated_month !== key);
+    const today = new Date();
+
+    for (const rule of active) {
+      // Bill day 31 → last day of short months (Netflix/Spotify style).
+      if (!shouldPostToday(rule.day_of_month, today)) continue;
+
+      const dueDay = clampDayOfMonth(today.getFullYear(), today.getMonth() + 1, rule.day_of_month);
+
+      // Claim this month first so concurrent home focuses cannot double-post.
+      const claim = await supabase
+        .from('recurring_rules')
+        .update({ last_generated_month: key })
+        .eq('id', rule.id)
+        .or(`last_generated_month.is.null,last_generated_month.neq.${key}`)
+        .select('id');
+      if (claim.error) throw new Error(claim.error.message);
+      if (!claim.data?.length) continue;
+
+      const spentAt = `${key}-${String(dueDay).padStart(2, '0')}`;
+      try {
+        await createExpense(userId, {
+          amount: rule.amount,
+          category: rule.category,
+          note: `Recurring: ${rule.title}`,
+          spent_at: spentAt,
+          type: rule.type,
+          account_id: rule.account_id,
+        });
+      } catch (err) {
+        // Allow a later retry if the expense insert failed after claiming.
+        await supabase
+          .from('recurring_rules')
+          .update({ last_generated_month: rule.last_generated_month })
+          .eq('id', rule.id);
+        throw err;
+      }
+    }
+  })().finally(() => {
+    recurringProcessing = null;
+  });
+
+  return recurringProcessing;
 }

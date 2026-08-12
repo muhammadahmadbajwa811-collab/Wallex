@@ -1,4 +1,4 @@
-import { Stack, useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { format, parseISO } from 'date-fns';
 import { useCallback, useMemo, useState } from 'react';
 import {
@@ -102,7 +102,6 @@ export default function GoalsScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <Stack.Screen options={{ headerShown: false }} />
       <ScrollView
         contentContainerStyle={styles.content}
         refreshControl={
@@ -115,7 +114,7 @@ export default function GoalsScreen() {
             tintColor="#fff"
           />
         }>
-        <ScreenHero title="Goals" subtitle="Track savings toward what matters" compact>
+        <ScreenHero title="Goals" subtitle="Track savings toward what matters" compact showBack>
           <Text style={styles.heroLabel}>Total saved</Text>
           <Text style={styles.heroValue}>{formatMoney(totalSaved)}</Text>
           {openGoals.length > 0 ? (

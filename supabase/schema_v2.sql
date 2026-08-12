@@ -7,7 +7,7 @@ create extension if not exists "pgcrypto";
 create table if not exists public.profiles (
   user_id uuid primary key references auth.users (id) on delete cascade,
   display_name text,
-  theme text not null default 'system' check (theme in ('light', 'dark', 'system')),
+  theme text not null default 'light' check (theme in ('light', 'dark', 'system')),
   currency text not null default 'PKR',
   onboarding_done boolean not null default false,
   notify_daily boolean not null default false,

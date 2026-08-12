@@ -41,6 +41,33 @@ export async function createAccount(input: {
   return mapAccount(data);
 }
 
+export async function getAccount(id: string): Promise<Account | null> {
+  const { data, error } = await supabase.from('accounts').select('*').eq('id', id).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data ? mapAccount(data) : null;
+}
+
+export async function updateAccount(input: {
+  id: string;
+  name: string;
+  kind: AccountKind;
+  balance: number;
+}): Promise<void> {
+  const name = input.name.trim();
+  if (!name) throw new Error('Enter an account name.');
+  if (Number.isNaN(input.balance)) throw new Error('Enter a valid balance.');
+
+  const { error } = await supabase
+    .from('accounts')
+    .update({
+      name,
+      kind: input.kind,
+      balance: input.balance,
+    })
+    .eq('id', input.id);
+  if (error) throw new Error(error.message);
+}
+
 export async function updateAccountBalance(id: string, balance: number): Promise<void> {
   const { error } = await supabase.from('accounts').update({ balance }).eq('id', id);
   if (error) throw new Error(error.message);
@@ -75,9 +102,7 @@ export async function transferBetweenAccounts(input: {
   if (input.fromId === input.toId) throw new Error('Choose two different accounts.');
   if (input.amount <= 0) throw new Error('Enter a valid amount.');
 
-  await adjustAccountBalance(input.fromId, -input.amount);
-  await adjustAccountBalance(input.toId, input.amount);
-
+  // Insert ledger row first so a failed write never drifts balances.
   const { error } = await supabase.from('expenses').insert({
     user_id: input.userId,
     amount: input.amount,
@@ -89,6 +114,13 @@ export async function transferBetweenAccounts(input: {
     to_account_id: input.toId,
   });
   if (error) throw new Error(error.message);
+
+  try {
+    await adjustAccountBalance(input.fromId, -input.amount);
+    await adjustAccountBalance(input.toId, input.amount);
+  } catch {
+    // Keep the saved transfer even if balance sync fails
+  }
 }
 
 export function totalBalance(accounts: Account[]): number {

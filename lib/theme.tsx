@@ -27,18 +27,25 @@ const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
 export function ThemeModeProvider({ children }: { children: React.ReactNode }) {
   const system = useSystemScheme();
   const { user } = useAuth();
-  const [mode, setModeState] = useState<ThemeMode>('system');
+  // New members start on light; existing prefs still load from storage/profile.
+  const [mode, setModeState] = useState<ThemeMode>('light');
+  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
-    AsyncStorage.getItem(THEME_KEY).then((value) => {
-      if (value === 'light' || value === 'dark' || value === 'system') {
-        setModeState(value);
-      }
-    });
+    AsyncStorage.getItem(THEME_KEY)
+      .then((value) => {
+        if (value === 'light' || value === 'dark' || value === 'system') {
+          setModeState(value);
+        } else {
+          setModeState('light');
+          void AsyncStorage.setItem(THEME_KEY, 'light');
+        }
+      })
+      .finally(() => setHydrated(true));
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !hydrated) return;
     supabase
       .from('profiles')
       .select('theme')
@@ -47,10 +54,10 @@ export function ThemeModeProvider({ children }: { children: React.ReactNode }) {
       .then(({ data }) => {
         if (data?.theme === 'light' || data?.theme === 'dark' || data?.theme === 'system') {
           setModeState(data.theme);
-          AsyncStorage.setItem(THEME_KEY, data.theme);
+          void AsyncStorage.setItem(THEME_KEY, data.theme);
         }
       });
-  }, [user]);
+  }, [user, hydrated]);
 
   const setMode = useCallback(
     async (next: ThemeMode) => {

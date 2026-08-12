@@ -1,4 +1,5 @@
-import { Stack, useFocusEffect, useRouter } from 'expo-router';
+import FontAwesome from '@expo/vector-icons/FontAwesome';
+import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import {
   Pressable,
@@ -7,6 +8,7 @@ import {
   StyleSheet,
   Switch,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 
@@ -14,7 +16,6 @@ import { CategoryPicker } from '@/components/CategoryPicker';
 import { SlideUpView } from '@/components/Motion';
 import { ScreenHero } from '@/components/ScreenHero';
 import {
-  Card,
   EmptyState,
   ErrorText,
   Field,
@@ -22,40 +23,59 @@ import {
   LoadingView,
   PrimaryButton,
 } from '@/components/ui';
+import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
+import {
+  presetAlreadyAdded,
+  SUBSCRIPTION_PRESETS,
+  type SubscriptionPreset,
+} from '@/constants/SubscriptionPresets';
 import { useColorScheme } from '@/components/useColorScheme';
+import { listAccounts } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
-import { createRecurring, listRecurring } from '@/lib/budgets';
+import { createRecurring, deleteRecurring, listRecurring, setRecurringActive, updateRecurring } from '@/lib/budgets';
+import { clampDayInput } from '@/lib/calendar';
 import { useCurrency } from '@/lib/currency';
 import { friendlyDbError } from '@/lib/profiles';
-import { supabase } from '@/lib/supabase';
+import { confirmAction } from '@/lib/uiFeedback';
 import type { RecurringRule } from '@/types/expense';
 
 function isSubscription(rule: RecurringRule) {
-  return rule.type === 'expense' || Boolean(rule.is_subscription);
+  return Boolean(rule.is_subscription);
 }
 
 export default function SubscriptionsScreen() {
   const colors = Colors[useColorScheme()];
-  const router = useRouter();
   const { user } = useAuth();
   const { formatMoney } = useCurrency();
   const [rules, setRules] = useState<RecurringRule[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState('Bills');
   const [dayOfMonth, setDayOfMonth] = useState('1');
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const [presetQuery, setPresetQuery] = useState('');
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     try {
       setError(null);
-      const data = await listRecurring();
+      const [data, accts] = await Promise.all([
+        listRecurring(),
+        listAccounts().catch(() => [] as Account[]),
+      ]);
       setRules(data.filter(isSubscription));
+      setAccounts(accts);
+      if (accts.length > 0) {
+        setAccountId((prev) => prev ?? accts[0].id);
+      }
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
@@ -77,9 +97,73 @@ export default function SubscriptionsScreen() {
   );
   const activeCount = useMemo(() => rules.filter((r) => r.active).length, [rules]);
 
+  const filteredPresets = useMemo(() => {
+    const q = presetQuery.trim().toLowerCase();
+    if (!q) return SUBSCRIPTION_PRESETS;
+    return SUBSCRIPTION_PRESETS.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.id.includes(q)
+    );
+  }, [presetQuery]);
+
+  function openCustomForm() {
+    setEditingId(null);
+    setSelectedPresetId('custom');
+    setTitle('');
+    setCategory('Bills');
+    setDayOfMonth('1');
+    setAmount('');
+    setShowForm(true);
+    setError(null);
+  }
+
+  function selectPreset(preset: SubscriptionPreset) {
+    setEditingId(null);
+    setSelectedPresetId(preset.id);
+    setTitle(preset.name);
+    setCategory(preset.category);
+    setDayOfMonth(String(preset.suggestedDay ?? 1));
+    setAmount('');
+    setShowForm(true);
+    setError(null);
+  }
+
+  function startEdit(rule: RecurringRule) {
+    setEditingId(rule.id);
+    setSelectedPresetId('custom');
+    setTitle(rule.title);
+    setAmount(String(rule.amount));
+    setCategory(rule.category);
+    setDayOfMonth(String(rule.day_of_month));
+    setAccountId(rule.account_id);
+    setShowForm(true);
+    setError(null);
+  }
+
+  function closeForm() {
+    setShowForm(false);
+    setSelectedPresetId(null);
+    setEditingId(null);
+    setError(null);
+  }
+
+  async function onDelete(rule: RecurringRule) {
+    const ok = await confirmAction('Delete subscription', `Remove "${rule.title}"?`);
+    if (!ok) return;
+    try {
+      await deleteRecurring(rule.id);
+      if (editingId === rule.id) closeForm();
+      load();
+    } catch (err) {
+      setError(friendlyDbError(err));
+    }
+  }
+
   async function toggleActive(rule: RecurringRule) {
     try {
-      await supabase.from('recurring_rules').update({ active: !rule.active }).eq('id', rule.id);
+      await setRecurringActive(rule.id, !rule.active);
       load();
     } catch (err) {
       setError(friendlyDbError(err));
@@ -90,7 +174,7 @@ export default function SubscriptionsScreen() {
     if (!user) return;
     setError(null);
     const amt = Number(amount);
-    const day = Number(dayOfMonth);
+    const day = clampDayInput(Number(dayOfMonth));
     if (!title.trim()) {
       setError('Enter a subscription name.');
       return;
@@ -99,25 +183,42 @@ export default function SubscriptionsScreen() {
       setError('Enter a valid amount.');
       return;
     }
-    if (Number.isNaN(day) || day < 1 || day > 28) {
-      setError('Day of month must be 1–28.');
+    if (Number.isNaN(Number(dayOfMonth)) || day < 1 || day > 31) {
+      setError('Day of month must be 1–31.');
+      return;
+    }
+    if (accounts.length > 0 && !accountId) {
+      setError('Choose an account for this subscription.');
       return;
     }
 
     setSaving(true);
     try {
-      await createRecurring({
-        userId: user.id,
-        title,
-        amount: amt,
-        category,
-        type: 'expense',
-        day_of_month: day,
-        is_subscription: true,
-      });
+      if (editingId) {
+        await updateRecurring({
+          id: editingId,
+          title,
+          amount: amt,
+          category,
+          day_of_month: day,
+          account_id: accountId,
+        });
+      } else {
+        await createRecurring({
+          userId: user.id,
+          title,
+          amount: amt,
+          category,
+          type: 'expense',
+          day_of_month: day,
+          account_id: accountId,
+          is_subscription: true,
+        });
+      }
       setTitle('');
       setAmount('');
-      setShowForm(false);
+      setDayOfMonth('1');
+      closeForm();
       load();
     } catch (err) {
       setError(friendlyDbError(err));
@@ -130,9 +231,9 @@ export default function SubscriptionsScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <Stack.Screen options={{ headerShown: false }} />
       <ScrollView
         contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -143,7 +244,7 @@ export default function SubscriptionsScreen() {
             tintColor="#fff"
           />
         }>
-        <ScreenHero title="Subscriptions" subtitle="Recurring expenses and services" compact>
+        <ScreenHero title="Subscriptions" subtitle="Recurring expenses and services" compact showBack>
           <Text style={styles.heroLabel}>Monthly total (active)</Text>
           <Text style={styles.heroValue}>{formatMoney(monthlyTotal)}</Text>
           {rules.length > 0 ? (
@@ -154,46 +255,208 @@ export default function SubscriptionsScreen() {
         </ScreenHero>
 
         <View style={styles.body}>
-          <PrimaryButton
-            label={showForm ? 'Cancel' : 'Add subscription'}
-            onPress={() => setShowForm((v) => !v)}
-            gradient={!showForm}
-            variant={showForm ? 'ghost' : 'primary'}
-          />
+          <View
+            style={[
+              styles.quickCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+                shadowColor: '#1A1D26',
+              },
+            ]}>
+            <View style={styles.quickHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sectionTitle, { color: colors.text }]}>Quick add</Text>
+                <Text style={[styles.sectionHint, { color: colors.textMuted }]}>
+                  Choose a service, then enter amount and billing day
+                </Text>
+              </View>
+            </View>
 
-          {showForm ? (
-            <Card style={styles.formCard}>
-              <Label>Name</Label>
-              <Field value={title} onChangeText={setTitle} placeholder="e.g. Netflix" />
-              <Label>Amount</Label>
-              <Field value={amount} onChangeText={setAmount} keyboardType="decimal-pad" />
-              <Label>Category</Label>
-              <CategoryPicker value={category} onChange={setCategory} />
-              <Label>Day of month (1–28)</Label>
-              <Field value={dayOfMonth} onChangeText={setDayOfMonth} keyboardType="number-pad" />
-              <ErrorText message={error} />
-              <PrimaryButton label="Save subscription" onPress={onCreate} loading={saving} gradient />
-            </Card>
-          ) : null}
+            <View
+              style={[
+                styles.searchWrap,
+                { backgroundColor: colors.backgroundAlt, borderColor: colors.border },
+              ]}>
+              <FontAwesome name="search" size={14} color={colors.textMuted} />
+              <TextInput
+                value={presetQuery}
+                onChangeText={setPresetQuery}
+                placeholder="Search services…"
+                placeholderTextColor={colors.textMuted}
+                style={[styles.searchInput, { color: colors.text }]}
+              />
+              {presetQuery.length > 0 ? (
+                <Pressable onPress={() => setPresetQuery('')} hitSlop={8}>
+                  <FontAwesome name="times-circle" size={16} color={colors.textMuted} />
+                </Pressable>
+              ) : null}
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.presetRow}
+              keyboardShouldPersistTaps="handled">
+              <Pressable
+                onPress={openCustomForm}
+                style={({ pressed }) => [
+                  styles.presetPill,
+                  {
+                    backgroundColor:
+                      selectedPresetId === 'custom' ? colors.primarySoft : colors.backgroundAlt,
+                    borderColor: selectedPresetId === 'custom' ? colors.primary : colors.border,
+                    opacity: pressed ? 0.88 : 1,
+                  },
+                ]}>
+                <View style={[styles.presetIcon, { backgroundColor: colors.primary }]}>
+                  <FontAwesome name="plus" size={14} color="#fff" />
+                </View>
+                <Text style={[styles.presetName, { color: colors.text }]} numberOfLines={1}>
+                  Custom
+                </Text>
+              </Pressable>
+
+              {filteredPresets.map((preset) => {
+                const added = presetAlreadyAdded(preset, rules);
+                const selected = selectedPresetId === preset.id;
+                return (
+                  <Pressable
+                    key={preset.id}
+                    onPress={() => selectPreset(preset)}
+                    style={({ pressed }) => [
+                      styles.presetPill,
+                      {
+                        backgroundColor: selected ? colors.primarySoft : colors.backgroundAlt,
+                        borderColor: selected ? colors.primary : colors.border,
+                        opacity: pressed ? 0.88 : added && !selected ? 0.7 : 1,
+                      },
+                    ]}>
+                    <View style={[styles.presetIcon, { backgroundColor: preset.brandColor }]}>
+                      <Text style={styles.presetShort}>{preset.short}</Text>
+                    </View>
+                    <View style={styles.presetTextCol}>
+                      <Text style={[styles.presetName, { color: colors.text }]} numberOfLines={1}>
+                        {preset.name}
+                      </Text>
+                      {added ? (
+                        <Text style={[styles.addedTag, { color: colors.textMuted }]}>Added</Text>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            {filteredPresets.length === 0 ? (
+              <Text style={[styles.noResults, { color: colors.textMuted }]}>
+                No matching services — try Custom.
+              </Text>
+            ) : null}
+
+            {showForm ? (
+              <View style={[styles.formBlock, { borderTopColor: colors.border }]}>
+                <Text style={[styles.formTitle, { color: colors.text }]}>
+                  {editingId
+                    ? 'Edit subscription'
+                    : selectedPresetId === 'custom'
+                      ? 'Custom subscription'
+                      : title || 'Details'}
+                </Text>
+
+                {editingId || selectedPresetId === 'custom' ? (
+                  <>
+                    <Label>Name</Label>
+                    <Field value={title} onChangeText={setTitle} placeholder="e.g. Netflix" />
+                  </>
+                ) : null}
+
+                <Label>Amount</Label>
+                <Field
+                  value={amount}
+                  onChangeText={setAmount}
+                  keyboardType="decimal-pad"
+                  placeholder="0"
+                  autoFocus={!editingId && selectedPresetId !== 'custom'}
+                />
+
+                {editingId || selectedPresetId === 'custom' ? (
+                  <>
+                    <Label>Category</Label>
+                    <CategoryPicker value={category} onChange={setCategory} />
+                  </>
+                ) : null}
+
+                <Label>Billing day (1–31)</Label>
+                <Field value={dayOfMonth} onChangeText={setDayOfMonth} keyboardType="number-pad" />
+                <Text style={[styles.dayHint, { color: colors.textMuted }]}>
+                  Shorter months bill on the last day.
+                </Text>
+
+                {accounts.length > 0 ? (
+                  <>
+                    <Label>Account</Label>
+                    <View style={styles.chipRow}>
+                      {accounts.map((a) => (
+                        <Pressable
+                          key={a.id}
+                          onPress={() => setAccountId(a.id)}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor:
+                                accountId === a.id ? colors.primary : colors.backgroundAlt,
+                              borderColor: accountId === a.id ? colors.primary : colors.border,
+                            },
+                          ]}>
+                          <Text
+                            style={{
+                              color: accountId === a.id ? '#fff' : colors.text,
+                              fontSize: 13,
+                              fontWeight: '600',
+                            }}>
+                            {a.name}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </>
+                ) : null}
+
+                <ErrorText message={error} />
+                <PrimaryButton
+                  label={editingId ? 'Save changes' : 'Save subscription'}
+                  onPress={onCreate}
+                  loading={saving}
+                  gradient
+                />
+                <View style={{ height: 6 }} />
+                <PrimaryButton label="Cancel" onPress={closeForm} variant="ghost" />
+              </View>
+            ) : null}
+          </View>
 
           {!showForm ? <ErrorText message={error} /> : null}
 
-          <Pressable onPress={() => router.push('/recurring-form')} style={styles.manageLink}>
-            <Text style={{ color: colors.primary, fontWeight: '700' }}>
-              Manage all recurring rules ›
-            </Text>
-          </Pressable>
+          <Text style={[styles.listHeading, { color: colors.text }]}>Your subscriptions</Text>
 
           {rules.length === 0 ? (
-            <EmptyState
-              title="No subscriptions"
-              body="Add streaming, memberships, or other monthly charges."
-            />
+            <View
+              style={[
+                styles.emptyCard,
+                { backgroundColor: colors.card, borderColor: colors.border },
+              ]}>
+              <EmptyState
+                title="None yet"
+                body="Swipe the Quick add row and tap a service to get started."
+              />
+            </View>
           ) : (
-            <View style={[styles.listCard, { backgroundColor: colors.card }]}>
+            <View style={[styles.listCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
               {rules.map((rule, index) => (
                 <SlideUpView key={rule.id} index={Math.min(index, 8)} delay={30}>
-                  <View
+                  <Pressable
+                    onPress={() => startEdit(rule)}
                     style={[
                       styles.ruleRow,
                       index < rules.length - 1 && {
@@ -214,18 +477,30 @@ export default function SubscriptionsScreen() {
                         {formatMoney(rule.amount)}/mo · {rule.category} · day {rule.day_of_month}
                       </Text>
                       {!rule.active ? (
-                        <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 4, fontStyle: 'italic' }}>
+                        <Text
+                          style={{
+                            color: colors.textMuted,
+                            fontSize: 12,
+                            marginTop: 4,
+                            fontStyle: 'italic',
+                          }}>
                           Paused
                         </Text>
                       ) : null}
                     </View>
+                    <Pressable
+                      onPress={() => onDelete(rule)}
+                      hitSlop={8}
+                      style={{ padding: 6, marginRight: 4 }}>
+                      <FontAwesome name="trash-o" size={16} color={colors.danger} />
+                    </Pressable>
                     <Switch
                       value={rule.active}
                       onValueChange={() => toggleActive(rule)}
                       trackColor={{ false: colors.border, true: colors.primary }}
                       thumbColor="#fff"
                     />
-                  </View>
+                  </Pressable>
                 </SlideUpView>
               ))}
             </View>
@@ -238,7 +513,7 @@ export default function SubscriptionsScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { paddingBottom: 40 },
+  content: { paddingBottom: 48 },
   heroLabel: {
     color: 'rgba(255,255,255,0.85)',
     marginTop: 18,
@@ -258,11 +533,107 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '500',
   },
-  body: { paddingHorizontal: 16, marginTop: -14, gap: 14 },
-  formCard: { borderRadius: 22 },
-  manageLink: { paddingVertical: 4 },
+  body: { paddingHorizontal: 16, marginTop: -18 },
+  quickCard: {
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingTop: 16,
+    paddingBottom: 14,
+    marginBottom: 20,
+    elevation: 4,
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    overflow: 'hidden',
+  },
+  quickHeader: {
+    paddingHorizontal: 16,
+    marginBottom: 12,
+  },
+  sectionTitle: { fontSize: 18, fontWeight: '800', letterSpacing: -0.2 },
+  sectionHint: { fontSize: 13, marginTop: 4, lineHeight: 18, fontWeight: '500' },
+  searchWrap: {
+    marginHorizontal: 16,
+    marginBottom: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    padding: 0,
+  },
+  presetRow: {
+    paddingHorizontal: 16,
+    gap: 8,
+    paddingBottom: 4,
+  },
+  presetPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    maxWidth: 180,
+  },
+  presetIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetShort: { color: '#fff', fontWeight: '800', fontSize: 11 },
+  presetTextCol: { flexShrink: 1, minWidth: 0 },
+  presetName: { fontSize: 13, fontWeight: '700' },
+  addedTag: { fontSize: 10, fontWeight: '600', marginTop: 1 },
+  noResults: {
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  formBlock: {
+    marginTop: 12,
+    paddingTop: 14,
+    paddingHorizontal: 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  formTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    marginBottom: 12,
+  },
+  dayHint: { fontSize: 12, marginTop: -8, marginBottom: 10 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  chip: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  listHeading: {
+    fontSize: 17,
+    fontWeight: '800',
+    marginBottom: 10,
+    letterSpacing: -0.2,
+  },
+  emptyCard: {
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 16,
+  },
   listCard: {
     borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     overflow: 'hidden',
   },

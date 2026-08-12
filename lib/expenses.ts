@@ -26,7 +26,45 @@ function mapExpense(row: Record<string, unknown>): Expense {
     account_id: row.account_id == null ? null : String(row.account_id),
     to_account_id: row.to_account_id == null ? null : String(row.to_account_id),
     receipt_path: row.receipt_path == null ? null : String(row.receipt_path),
+    counterparty_name: row.counterparty_name == null ? null : String(row.counterparty_name),
+    counterparty_bank: row.counterparty_bank == null ? null : String(row.counterparty_bank),
   };
+}
+
+/** Statement-style description: note + from/to parties when present. */
+export function formatTransactionDescription(
+  item: Expense,
+  accountNames: Record<string, string> = {}
+): string {
+  const note = item.note?.trim() || item.category;
+  const myAccount =
+    item.account_id && accountNames[item.account_id] ? accountNames[item.account_id] : null;
+  const otherName = item.counterparty_name?.trim() || null;
+  const otherBank = item.counterparty_bank?.trim() || null;
+  const other =
+    otherName && otherBank
+      ? `${otherName} (${otherBank})`
+      : otherName || otherBank || null;
+
+  const type = item.type ?? 'expense';
+  const parts: string[] = [note];
+
+  if (type === 'income') {
+    if (other) parts.push(`From: ${other}`);
+    if (myAccount) parts.push(`To: ${myAccount}`);
+  } else if (type === 'expense') {
+    if (myAccount) parts.push(`From: ${myAccount}`);
+    if (other) parts.push(`To: ${other}`);
+  } else if (type === 'transfer') {
+    const toName =
+      item.to_account_id && accountNames[item.to_account_id]
+        ? accountNames[item.to_account_id]
+        : null;
+    if (myAccount) parts.push(`From: ${myAccount}`);
+    if (toName) parts.push(`To: ${toName}`);
+  }
+
+  return parts.join(' · ');
 }
 
 export async function listExpenses(limit = 150): Promise<Expense[]> {
@@ -53,6 +91,19 @@ export async function listExpensesInRange(startDate: string, endDate: string): P
   return (data ?? []).map(mapExpense);
 }
 
+/** Recent ledger rows linked to an account (as source or transfer destination). */
+export async function listExpensesForAccount(accountId: string, limit = 12): Promise<Expense[]> {
+  const { data, error } = await supabase
+    .from('expenses')
+    .select('*')
+    .or(`account_id.eq.${accountId},to_account_id.eq.${accountId}`)
+    .order('spent_at', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map(mapExpense);
+}
+
 export async function searchExpenses(input: {
   query?: string;
   category?: string;
@@ -74,6 +125,8 @@ export async function searchExpenses(input: {
       (r) =>
         r.category.toLowerCase().includes(needle) ||
         (r.note ?? '').toLowerCase().includes(needle) ||
+        (r.counterparty_name ?? '').toLowerCase().includes(needle) ||
+        (r.counterparty_bank ?? '').toLowerCase().includes(needle) ||
         String(r.amount).includes(needle)
     );
   }
@@ -95,7 +148,7 @@ async function applyAccountDelta(type: TxType, accountId: string | null | undefi
 
 export async function createExpense(userId: string, input: ExpenseInsert): Promise<Expense> {
   const type = input.type ?? 'expense';
-  const baseRow = {
+  const baseRow: Record<string, unknown> = {
     user_id: userId,
     amount: input.amount,
     category: input.category,
@@ -105,6 +158,8 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
     account_id: input.account_id || null,
     to_account_id: input.to_account_id || null,
     receipt_path: input.receipt_path || null,
+    counterparty_name: input.counterparty_name?.trim() || null,
+    counterparty_bank: input.counterparty_bank?.trim() || null,
   };
 
   let data: Record<string, unknown> | null = null;
@@ -116,8 +171,22 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
     .select('*')
     .single();
 
-  if (withTime.error && /spent_time/i.test(withTime.error.message)) {
-    const fallback = await supabase.from('expenses').insert(baseRow).select('*').single();
+  if (
+    withTime.error &&
+    /spent_time|counterparty_name|counterparty_bank/i.test(withTime.error.message)
+  ) {
+    const slim = { ...baseRow };
+    if (/spent_time/i.test(withTime.error.message)) {
+      // already omitted from slim
+    }
+    if (/counterparty_name|counterparty_bank/i.test(withTime.error.message)) {
+      delete slim.counterparty_name;
+      delete slim.counterparty_bank;
+    }
+    const payload = /spent_time/i.test(withTime.error.message)
+      ? slim
+      : { ...slim, spent_time: input.spent_time || null };
+    const fallback = await supabase.from('expenses').insert(payload).select('*').single();
     data = fallback.data as Record<string, unknown> | null;
     error = fallback.error;
   } else {
@@ -142,17 +211,19 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
   return mapExpense(data);
 }
 
+async function applyExpenseAccountEffects(expense: Expense, reverse = false) {
+  if (expense.type === 'transfer' && expense.account_id && expense.to_account_id) {
+    const sign = reverse ? -1 : 1;
+    await adjustAccountBalance(expense.account_id, -expense.amount * sign);
+    await adjustAccountBalance(expense.to_account_id, expense.amount * sign);
+    return;
+  }
+  await applyAccountDelta(expense.type ?? 'expense', expense.account_id, expense.amount, reverse);
+}
+
 export async function updateExpense(id: string, input: ExpenseUpdate): Promise<Expense> {
   const existing = await getExpense(id);
   if (!existing) throw new Error('Expense not found');
-
-  // reverse old account effect
-  if (existing.type === 'transfer' && existing.account_id && existing.to_account_id) {
-    await adjustAccountBalance(existing.account_id, existing.amount);
-    await adjustAccountBalance(existing.to_account_id, -existing.amount);
-  } else {
-    await applyAccountDelta(existing.type ?? 'expense', existing.account_id, existing.amount, true);
-  }
 
   const payload: Record<string, unknown> = {};
   if (input.amount != null) payload.amount = input.amount;
@@ -164,36 +235,44 @@ export async function updateExpense(id: string, input: ExpenseUpdate): Promise<E
   if (input.account_id !== undefined) payload.account_id = input.account_id;
   if (input.to_account_id !== undefined) payload.to_account_id = input.to_account_id;
   if (input.receipt_path !== undefined) payload.receipt_path = input.receipt_path;
+  if (input.counterparty_name !== undefined) {
+    payload.counterparty_name = input.counterparty_name?.trim() || null;
+  }
+  if (input.counterparty_bank !== undefined) {
+    payload.counterparty_bank = input.counterparty_bank?.trim() || null;
+  }
 
-  const { data, error } = await supabase
-    .from('expenses')
-    .update(payload)
-    .eq('id', id)
-    .select('*')
-    .single();
+  // Persist first so a failed update never leaves balances reversed.
+  let data: Record<string, unknown> | null = null;
+  let error: { message: string } | null = null;
 
-  if (error && /spent_time/i.test(error.message) && 'spent_time' in payload) {
-    delete payload.spent_time;
-    const retry = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
-    if (retry.error) throw new Error(retry.error.message);
-    const updated = mapExpense(retry.data);
-    if (updated.type === 'transfer' && updated.account_id && updated.to_account_id) {
-      await adjustAccountBalance(updated.account_id, -updated.amount);
-      await adjustAccountBalance(updated.to_account_id, updated.amount);
-    } else {
-      await applyAccountDelta(updated.type ?? 'expense', updated.account_id, updated.amount);
+  const first = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
+  if (
+    first.error &&
+    /spent_time|counterparty_name|counterparty_bank/i.test(first.error.message)
+  ) {
+    if (/spent_time/i.test(first.error.message)) delete payload.spent_time;
+    if (/counterparty_name|counterparty_bank/i.test(first.error.message)) {
+      delete payload.counterparty_name;
+      delete payload.counterparty_bank;
     }
-    return updated;
+    const retry = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
+    data = retry.data as Record<string, unknown> | null;
+    error = retry.error;
+  } else {
+    data = first.data as Record<string, unknown> | null;
+    error = first.error;
   }
 
   if (error) throw new Error(error.message);
-  const updated = mapExpense(data);
+  if (!data) throw new Error('Failed to update expense');
 
-  if (updated.type === 'transfer' && updated.account_id && updated.to_account_id) {
-    await adjustAccountBalance(updated.account_id, -updated.amount);
-    await adjustAccountBalance(updated.to_account_id, updated.amount);
-  } else {
-    await applyAccountDelta(updated.type ?? 'expense', updated.account_id, updated.amount);
+  const updated = mapExpense(data);
+  try {
+    await applyExpenseAccountEffects(existing, true);
+    await applyExpenseAccountEffects(updated);
+  } catch {
+    // Keep the saved transaction even if balance sync fails
   }
 
   return updated;

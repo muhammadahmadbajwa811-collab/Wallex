@@ -24,6 +24,10 @@
     "production": {
       "android": {
         "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://acvrtiqlmqfxwmizqaat.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFjdnJ0aXFsbXFmeHdtaXpxYWF0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODYzNDI5NDksImV4cCI6MjEwMTkxODk0OX0.BckVKrU4iqzFb0pX9VtSPC7UwV85Zn1phBpsvNiV6gc"
       }
     }
   },

@@ -1,28 +1,53 @@
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-} from 'react-native';
+import { useCallback, useEffect, useState, type ComponentProps } from 'react';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { ScreenHero } from '@/components/ScreenHero';
-import { Card, Field, PrimaryButton } from '@/components/ui';
+import { CurrencyPickerModal } from '@/components/CurrencyPickerModal';
+import { Card, PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import type { ThemeMode } from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
-import { CURRENCIES, useCurrency, type CurrencyCode } from '@/lib/currency';
+import { CURRENCIES, getCurrencyInfo, useCurrency, type CurrencyCode } from '@/lib/currency';
+import { exportAllExpensesCsv } from '@/lib/export';
 import { clearOnboardingComplete } from '@/lib/onboarding';
 import { ensureProfile, updateProfile, friendlyDbError } from '@/lib/profiles';
-import { scheduleDailyExpenseReminder } from '@/lib/notifications';
-import { supabase } from '@/lib/supabase';
+import { ensureNotificationPermissions, scheduleDailyExpenseReminder } from '@/lib/notifications';
 import { useTheme } from '@/lib/theme';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
+
+function LinkRow({
+  label,
+  icon,
+  onPress,
+  colors,
+  muted,
+}: {
+  label: string;
+  icon: ComponentProps<typeof FontAwesome>['name'];
+  onPress: () => void;
+  colors: {
+    text: string;
+    textMuted: string;
+    primary: string;
+    primarySoft: string;
+  };
+  muted?: boolean;
+}) {
+  return (
+    <Pressable onPress={onPress} style={styles.linkRow}>
+      <View style={[styles.linkIcon, { backgroundColor: colors.primarySoft }]}>
+        <FontAwesome name={icon} size={14} color={colors.primary} />
+      </View>
+      <Text style={{ color: muted ? colors.textMuted : colors.text, fontWeight: '600', flex: 1 }}>
+        {label}
+      </Text>
+      <Text style={{ color: colors.primary }}>›</Text>
+    </Pressable>
+  );
+}
 
 export default function SettingsScreen() {
   const colors = Colors[useColorScheme()];
@@ -30,21 +55,17 @@ export default function SettingsScreen() {
   const { user, signOut } = useAuth();
   const router = useRouter();
   const { currency, setCurrency } = useCurrency();
-  const [displayName, setDisplayName] = useState('');
   const [notifyDaily, setNotifyDaily] = useState(false);
   const [notifyBudget, setNotifyBudget] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
-  const [savingName, setSavingName] = useState(false);
-  const [forgotOpen, setForgotOpen] = useState(false);
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetLoading, setResetLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [currencyOpen, setCurrencyOpen] = useState(false);
 
   const loadProfile = useCallback(async () => {
     if (!user) return;
     try {
       const profile = await ensureProfile(user.id);
       if (profile) {
-        setDisplayName(profile.display_name ?? '');
         setNotifyDaily(profile.notify_daily);
         setNotifyBudget(profile.notify_budget);
         if (CURRENCIES.some((c) => c.code === profile.currency)) {
@@ -72,6 +93,7 @@ export default function SettingsScreen() {
   }
 
   async function onCurrencyChange(code: CurrencyCode) {
+    setCurrencyOpen(false);
     await setCurrency(code);
     if (user) {
       try {
@@ -82,30 +104,33 @@ export default function SettingsScreen() {
     }
   }
 
-  async function saveDisplayName() {
-    if (!user) return;
-    setSavingName(true);
-    try {
-      await ensureProfile(user.id);
-      await updateProfile(user.id, { display_name: displayName.trim() || null });
-      const refreshed = await ensureProfile(user.id);
-      setDisplayName(refreshed?.display_name ?? '');
-      showMessage('Saved', 'Your display name was updated.');
-    } catch (err) {
-      showMessage('Error', friendlyDbError(err));
-    } finally {
-      setSavingName(false);
-    }
-  }
-
   async function toggleNotify(key: 'notify_daily' | 'notify_budget', value: boolean) {
     if (!user) return;
+
+    if (value) {
+      const allowed = await ensureNotificationPermissions({ offerSettings: true });
+      if (!allowed) {
+        // Keep switch off until the user grants permission (possibly via Settings).
+        if (key === 'notify_daily') setNotifyDaily(false);
+        else setNotifyBudget(false);
+        return;
+      }
+    }
+
     if (key === 'notify_daily') setNotifyDaily(value);
     else setNotifyBudget(value);
     try {
       await updateProfile(user.id, { [key]: value });
       if (key === 'notify_daily') {
-        await scheduleDailyExpenseReminder(value);
+        const scheduled = await scheduleDailyExpenseReminder(value, { offerSettings: false });
+        if (value && scheduled === false) {
+          setNotifyDaily(false);
+          await updateProfile(user.id, { notify_daily: false }).catch(() => undefined);
+          showMessage(
+            'Permission needed',
+            'Turn on notifications in Settings, then enable Daily reminder again.'
+          );
+        }
       }
     } catch (err) {
       if (key === 'notify_daily') setNotifyDaily(!value);
@@ -114,24 +139,15 @@ export default function SettingsScreen() {
     }
   }
 
-  function onForgotPassword() {
-    setResetEmail(user?.email ?? '');
-    setForgotOpen(true);
-  }
-
-  async function sendResetEmail() {
-    const target = resetEmail.trim();
-    if (!target) {
-      showMessage('Email required', 'Enter your email address.');
-      return;
-    }
-    setResetLoading(true);
-    const { error } = await supabase.auth.resetPasswordForEmail(target);
-    setResetLoading(false);
-    if (error) showMessage('Error', error.message);
-    else {
-      setForgotOpen(false);
-      showMessage('Check your email', 'Password reset link sent.');
+  async function onExport() {
+    setExporting(true);
+    try {
+      await exportAllExpensesCsv();
+      showMessage('Exported', 'Your expenses file is ready.');
+    } catch (err) {
+      showMessage('Error', friendlyDbError(err));
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -165,16 +181,24 @@ export default function SettingsScreen() {
     { key: 'system', label: 'System' },
   ];
 
+  const currencyInfo = getCurrencyInfo(currency);
+
   return (
     <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
-      <ScreenHero
-        title="Profile"
-        subtitle={user?.email ?? 'Account preferences'}
-        compact
-      />
+      <ScreenHero title="More" subtitle={user?.email ?? 'Account preferences'} compact />
 
       <View style={styles.inner}>
-        <Text style={[styles.section, { color: colors.text }]}>Theme</Text>
+        <Text style={[styles.section, { color: colors.text }]}>Account</Text>
+        <Card style={styles.linkCard}>
+          <LinkRow
+            label="Profile"
+            icon="user"
+            onPress={() => router.push('/profile')}
+            colors={colors}
+          />
+        </Card>
+
+        <Text style={[styles.section, { color: colors.text }]}>Appearance</Text>
         <View style={styles.chipRow}>
           {themeOptions.map((opt) => {
             const selected = mode === opt.key;
@@ -197,68 +221,77 @@ export default function SettingsScreen() {
           })}
         </View>
 
-        <Text style={[styles.section, { color: colors.text }]}>Display name</Text>
-        <Card>
-          <Field
-            value={displayName}
-            onChangeText={setDisplayName}
-            placeholder="Your name"
-            style={{ marginBottom: 10 }}
-          />
-          <PrimaryButton label="Save name" onPress={saveDisplayName} loading={savingName} />
+        <Card style={[styles.linkCard, { marginTop: 12 }]}>
+          <Pressable onPress={() => setCurrencyOpen(true)} style={styles.linkRow}>
+            <View style={[styles.linkIcon, { backgroundColor: colors.primarySoft }]}>
+              <FontAwesome name="money" size={14} color={colors.primary} />
+            </View>
+            <View style={{ flex: 1, paddingRight: 12 }}>
+              <Text style={{ color: colors.text, fontWeight: '600' }}>Display currency</Text>
+              <Text style={{ color: colors.textMuted, marginTop: 2, fontSize: 13 }}>
+                {currency}
+                {currencyInfo ? ` · ${currencyInfo.symbol}` : ''} — symbol only, no conversion
+              </Text>
+            </View>
+            <Text style={{ color: colors.primary }}>›</Text>
+          </Pressable>
         </Card>
 
-        <Text style={[styles.section, { color: colors.text }]}>Currency</Text>
-        <Card>
-          <View style={styles.currencyWrap}>
-            {CURRENCIES.map((item) => {
-              const selected = currency === item.code;
-              return (
-                <Pressable
-                  key={item.code}
-                  onPress={() => onCurrencyChange(item.code)}
-                  style={[
-                    styles.currencyChip,
-                    {
-                      backgroundColor: selected ? colors.primary : colors.background,
-                      borderColor: selected ? colors.primary : colors.border,
-                    },
-                  ]}>
-                  <Text style={{ color: selected ? '#fff' : colors.text, fontWeight: '700' }}>
-                    {item.code}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </Card>
-
-        <Text style={[styles.section, { color: colors.text }]}>Manage</Text>
+        <Text style={[styles.section, { color: colors.text }]}>Money tools</Text>
         <Card style={styles.linkCard}>
-          <Pressable onPress={() => router.push('/goals')} style={styles.linkRow}>
-            <Text style={{ color: colors.text, fontWeight: '600' }}>Goals & savings</Text>
-            <Text style={{ color: colors.primary }}>›</Text>
-          </Pressable>
-          <Pressable onPress={() => router.push('/tasks')} style={styles.linkRow}>
-            <Text style={{ color: colors.text, fontWeight: '600' }}>Reminders & tasks</Text>
-            <Text style={{ color: colors.primary }}>›</Text>
-          </Pressable>
-          <Pressable onPress={() => router.push('/subscriptions')} style={styles.linkRow}>
-            <Text style={{ color: colors.text, fontWeight: '600' }}>Subscriptions</Text>
-            <Text style={{ color: colors.primary }}>›</Text>
-          </Pressable>
-          <Pressable onPress={() => router.push('/budget-form')} style={styles.linkRow}>
-            <Text style={{ color: colors.text, fontWeight: '600' }}>Monthly budget</Text>
-            <Text style={{ color: colors.primary }}>›</Text>
-          </Pressable>
-          <Pressable onPress={() => router.push('/recurring-form')} style={styles.linkRow}>
-            <Text style={{ color: colors.text, fontWeight: '600' }}>Recurring rules</Text>
-            <Text style={{ color: colors.primary }}>›</Text>
-          </Pressable>
-          <Pressable onPress={() => router.push('/search')} style={styles.linkRow}>
-            <Text style={{ color: colors.text, fontWeight: '600' }}>Search transactions</Text>
-            <Text style={{ color: colors.primary }}>›</Text>
-          </Pressable>
+          <LinkRow
+            label="Categories"
+            icon="tags"
+            onPress={() => router.push('/categories')}
+            colors={colors}
+          />
+          <LinkRow
+            label="Goals & savings"
+            icon="flag"
+            onPress={() => router.push('/goals')}
+            colors={colors}
+          />
+          <LinkRow
+            label="Reminders & tasks"
+            icon="check-square-o"
+            onPress={() => router.push('/tasks')}
+            colors={colors}
+          />
+          <LinkRow
+            label="Subscriptions"
+            icon="refresh"
+            onPress={() => router.push('/subscriptions')}
+            colors={colors}
+          />
+          <LinkRow
+            label="Monthly budget"
+            icon="pie-chart"
+            onPress={() => router.push('/budget-form')}
+            colors={colors}
+          />
+          <LinkRow
+            label="Recurring rules"
+            icon="repeat"
+            onPress={() => router.push('/recurring-form')}
+            colors={colors}
+          />
+        </Card>
+
+        <Text style={[styles.section, { color: colors.text }]}>Data</Text>
+        <Card style={styles.linkCard}>
+          <LinkRow
+            label="Search transactions"
+            icon="search"
+            onPress={() => router.push('/search')}
+            colors={colors}
+          />
+          <LinkRow
+            label={exporting ? 'Exporting…' : 'Export my data'}
+            icon="download"
+            onPress={onExport}
+            colors={colors}
+            muted={exporting}
+          />
         </Card>
 
         <Text style={[styles.section, { color: colors.text }]}>Notifications</Text>
@@ -281,20 +314,14 @@ export default function SettingsScreen() {
           </View>
         </Card>
 
-        <Text style={[styles.section, { color: colors.text }]}>Account</Text>
-        <Card>
-          <Pressable onPress={onForgotPassword} style={styles.linkRow}>
-            <Text style={{ color: colors.primary, fontWeight: '600' }}>Forgot password</Text>
-          </Pressable>
-          <Pressable onPress={onResetOnboarding} style={styles.linkRow}>
-            <Text style={{ color: colors.text, fontWeight: '600' }}>Reset onboarding</Text>
-          </Pressable>
-        </Card>
-
-        <Card style={[styles.backup, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}>
-          <Text style={{ color: colors.primaryDark, fontWeight: '600', lineHeight: 20 }}>
-            Backup reminder: Export CSV from Summary monthly and keep a copy of your Supabase project.
-          </Text>
+        <Text style={[styles.section, { color: colors.text }]}>App</Text>
+        <Card style={styles.linkCard}>
+          <LinkRow
+            label="Reset onboarding"
+            icon="info-circle"
+            onPress={onResetOnboarding}
+            colors={colors}
+          />
         </Card>
 
         <View style={styles.logout}>
@@ -302,32 +329,20 @@ export default function SettingsScreen() {
         </View>
       </View>
 
-      <Modal visible={forgotOpen} transparent animationType="fade" onRequestClose={() => setForgotOpen(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setForgotOpen(false)}>
-          <Pressable
-            style={[styles.modalSheet, { backgroundColor: colors.card }]}
-            onPress={() => undefined}>
-            <Text style={[styles.modalTitle, { color: colors.text }]}>Reset password</Text>
-            <Field
-              autoCapitalize="none"
-              keyboardType="email-address"
-              value={resetEmail}
-              onChangeText={setResetEmail}
-              placeholder="you@email.com"
-              style={{ marginBottom: 12 }}
-            />
-            <PrimaryButton label="Send reset link" onPress={sendResetEmail} loading={resetLoading} gradient />
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <CurrencyPickerModal
+        visible={currencyOpen}
+        selected={currency}
+        onClose={() => setCurrencyOpen(false)}
+        onSelect={onCurrencyChange}
+      />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  inner: { padding: 20, paddingBottom: 40, marginTop: -8 },
-  section: { marginTop: 20, marginBottom: 10, fontSize: 18, fontWeight: '800' },
+  inner: { padding: 16, paddingBottom: 40, marginTop: -8 },
+  section: { marginTop: 20, marginBottom: 10, fontSize: 17, fontWeight: '800', letterSpacing: -0.2 },
   chipRow: { flexDirection: 'row', gap: 8 },
   chip: {
     flex: 1,
@@ -336,40 +351,24 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     alignItems: 'center',
   },
-  currencyWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  currencyChip: {
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
   linkCard: { paddingVertical: 4, borderRadius: 18 },
   linkRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 14,
+    gap: 12,
+    paddingVertical: 12,
+  },
+  linkIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 8,
   },
-  backup: { marginTop: 20, borderRadius: 18 },
   logout: { marginTop: 28 },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    justifyContent: 'center',
-    padding: 24,
-  },
-  modalSheet: {
-    borderRadius: 20,
-    padding: 20,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    marginBottom: 12,
-  },
 });

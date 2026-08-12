@@ -8,17 +8,18 @@ import React, {
   useState,
 } from 'react';
 
+import { WORLD_CURRENCIES, type WorldCurrencyCode } from '@/constants/WorldCurrencies';
+
 const CURRENCY_KEY = 'expense_tracker_currency';
 
-export const CURRENCIES = [
-  { code: 'PKR', symbol: 'Rs', label: 'Pakistani Rupee' },
-  { code: 'USD', symbol: '$', label: 'US Dollar' },
-  { code: 'EUR', symbol: '€', label: 'Euro' },
-  { code: 'GBP', symbol: '£', label: 'British Pound' },
-  { code: 'INR', symbol: '₹', label: 'Indian Rupee' },
-] as const;
+export const CURRENCIES = WORLD_CURRENCIES;
+export type CurrencyCode = WorldCurrencyCode;
 
-export type CurrencyCode = (typeof CURRENCIES)[number]['code'];
+export type CurrencyInfo = {
+  code: CurrencyCode;
+  symbol: string;
+  label: string;
+};
 
 type CurrencyContextValue = {
   currency: CurrencyCode;
@@ -29,8 +30,16 @@ type CurrencyContextValue = {
 
 const CurrencyContext = createContext<CurrencyContextValue | undefined>(undefined);
 
-function getSymbol(code: CurrencyCode) {
-  return CURRENCIES.find((c) => c.code === code)?.symbol ?? code;
+export function getCurrencyInfo(code: string): CurrencyInfo | undefined {
+  return CURRENCIES.find((c) => c.code === code) as CurrencyInfo | undefined;
+}
+
+function getSymbol(code: string) {
+  return getCurrencyInfo(code)?.symbol ?? code;
+}
+
+function isCurrencyCode(value: string): value is CurrencyCode {
+  return CURRENCIES.some((c) => c.code === value);
 }
 
 export function CurrencyProvider({ children }: { children: React.ReactNode }) {
@@ -38,8 +47,8 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     AsyncStorage.getItem(CURRENCY_KEY).then((value) => {
-      if (value && CURRENCIES.some((c) => c.code === value)) {
-        setCurrencyState(value as CurrencyCode);
+      if (value && isCurrencyCode(value)) {
+        setCurrencyState(value);
       }
     });
   }, []);
@@ -52,13 +61,12 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
   const formatMoney = useCallback(
     (amount: number) => {
       const symbol = getSymbol(currency);
-      const formatted = Number.isFinite(amount)
-        ? amount.toLocaleString(undefined, {
-            minimumFractionDigits: 0,
-            maximumFractionDigits: 2,
-          })
-        : '0';
-      return `${symbol} ${formatted}`;
+      const value = Number.isFinite(amount) ? amount : 0;
+      const formatted = Math.abs(value).toLocaleString(undefined, {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      });
+      return value < 0 ? `-${symbol} ${formatted}` : `${symbol} ${formatted}`;
     },
     [currency]
   );

@@ -20,13 +20,14 @@ import {
   PrimaryButton,
 } from '@/components/ui';
 import type { Account } from '@/constants/Banks';
+import { isIncomeOnlyCategory } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts } from '@/lib/accounts';
-import { createRecurring, listRecurring } from '@/lib/budgets';
+import { createRecurring, listRecurring, setRecurringActive } from '@/lib/budgets';
+import { clampDayInput } from '@/lib/calendar';
 import { useAuth } from '@/lib/auth';
 import { friendlyDbError } from '@/lib/profiles';
-import { supabase } from '@/lib/supabase';
 import type { RecurringRule } from '@/types/expense';
 import { useCurrency } from '@/lib/currency';
 
@@ -63,12 +64,15 @@ export default function RecurringFormScreen() {
     load();
   }, [load]);
 
+  useEffect(() => {
+    if (accounts.length > 0 && !accountId) {
+      setAccountId(accounts[0].id);
+    }
+  }, [accounts, accountId]);
+
   async function toggleActive(rule: RecurringRule) {
     try {
-      await supabase
-        .from('recurring_rules')
-        .update({ active: !rule.active })
-        .eq('id', rule.id);
+      await setRecurringActive(rule.id, !rule.active);
       load();
     } catch (err) {
       setError(friendlyDbError(err));
@@ -88,8 +92,13 @@ export default function RecurringFormScreen() {
       setError('Enter a valid amount.');
       return;
     }
-    if (Number.isNaN(day) || day < 1 || day > 28) {
-      setError('Day of month must be 1–28.');
+    const clamped = clampDayInput(day);
+    if (Number.isNaN(day) || clamped < 1 || clamped > 31) {
+      setError('Day of month must be 1–31.');
+      return;
+    }
+    if (accounts.length > 0 && !accountId) {
+      setError('Choose an account for this rule.');
       return;
     }
 
@@ -102,7 +111,7 @@ export default function RecurringFormScreen() {
         category,
         account_id: accountId,
         type,
-        day_of_month: day,
+        day_of_month: clamped,
       });
       setTitle('');
       setAmount('');
@@ -157,7 +166,11 @@ export default function RecurringFormScreen() {
               return (
                 <Pressable
                   key={t}
-                  onPress={() => setType(t)}
+                  onPress={() => {
+                    setType(t);
+                    if (t === 'income') setCategory('Salary');
+                    else if (isIncomeOnlyCategory(category)) setCategory('Bills');
+                  }}
                   style={[
                     styles.typeChip,
                     {
@@ -177,26 +190,18 @@ export default function RecurringFormScreen() {
           <Field value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0" />
 
           <Label>Category</Label>
-          <CategoryPicker value={category} onChange={setCategory} />
+          <CategoryPicker value={category} onChange={setCategory} type={type} />
 
-          <Label>Day of month (1–28)</Label>
+          <Label>Day of month (1–31)</Label>
           <Field value={dayOfMonth} onChangeText={setDayOfMonth} keyboardType="number-pad" />
+          <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: -8, marginBottom: 12 }}>
+            If the month is shorter, we bill on the last day.
+          </Text>
 
           {accounts.length > 0 ? (
             <>
-              <Label>Account (optional)</Label>
+              <Label>Account</Label>
               <View style={styles.chipRow}>
-                <Pressable
-                  onPress={() => setAccountId(null)}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: !accountId ? colors.primary : colors.card,
-                      borderColor: !accountId ? colors.primary : colors.border,
-                    },
-                  ]}>
-                  <Text style={{ color: !accountId ? '#fff' : colors.text, fontSize: 13 }}>None</Text>
-                </Pressable>
                 {accounts.map((a) => (
                   <Pressable
                     key={a.id}

@@ -11,11 +11,12 @@ import {
 import { CalendarField } from '@/components/CalendarField';
 import { ExpenseListItem } from '@/components/ExpenseListItem';
 import { ErrorText, Field, Label, LoadingView } from '@/components/ui';
-import { CATEGORIES } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import { listAccounts } from '@/lib/accounts';
 import { searchExpenses, toDateInputValue } from '@/lib/expenses';
 import { friendlyDbError } from '@/lib/profiles';
+import { useCategoryOptions } from '@/lib/useCategories';
 import type { Expense, TxType } from '@/types/expense';
 
 const TYPE_OPTIONS: { key: TxType | 'all'; label: string }[] = [
@@ -28,12 +29,14 @@ const TYPE_OPTIONS: { key: TxType | 'all'; label: string }[] = [
 export default function SearchScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
+  const categoryOptions = useCategoryOptions('all');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | undefined>();
   const [type, setType] = useState<TxType | 'all'>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState(toDateInputValue(new Date()));
   const [results, setResults] = useState<Expense[]>([]);
+  const [accountNames, setAccountNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
@@ -43,14 +46,18 @@ export default function SearchScreen() {
     setError(null);
     setSearched(true);
     try {
-      const rows = await searchExpenses({
-        query,
-        category,
-        type,
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
-      });
+      const [rows, accounts] = await Promise.all([
+        searchExpenses({
+          query,
+          category,
+          type,
+          startDate: startDate || undefined,
+          endDate: endDate || undefined,
+        }),
+        listAccounts().catch(() => []),
+      ]);
       setResults(rows);
+      setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
     } catch (err) {
       setError(friendlyDbError(err));
       setResults([]);
@@ -68,7 +75,7 @@ export default function SearchScreen() {
           <Field
             value={query}
             onChangeText={setQuery}
-            placeholder="Category, note, or amount"
+            placeholder="Category, note, name, bank, or amount"
             returnKeyType="search"
             onSubmitEditing={runSearch}
           />
@@ -109,7 +116,7 @@ export default function SearchScreen() {
               ]}>
               <Text style={{ color: !category ? '#fff' : colors.text, fontSize: 13 }}>Any</Text>
             </Pressable>
-            {CATEGORIES.map((cat) => {
+            {categoryOptions.map((cat) => {
               const active = category === cat;
               return (
                 <Pressable
@@ -159,6 +166,7 @@ export default function SearchScreen() {
             renderItem={({ item }) => (
               <ExpenseListItem
                 expense={item}
+                accountNames={accountNames}
                 onPress={() =>
                   router.push({ pathname: '/expense-form', params: { id: item.id } })
                 }

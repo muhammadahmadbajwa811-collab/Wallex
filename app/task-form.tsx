@@ -1,4 +1,4 @@
-import { Stack, useRouter } from 'expo-router';
+import { Stack } from 'expo-router';
 import { useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -15,10 +15,10 @@ import { useAuth } from '@/lib/auth';
 import { createTask } from '@/lib/tasks';
 import { toDateInputValue } from '@/lib/expenses';
 import { friendlyDbError } from '@/lib/profiles';
+import { safeGoBack } from '@/lib/uiFeedback';
 
 export default function TaskFormScreen() {
   const colors = Colors[useColorScheme()];
-  const router = useRouter();
   const { user } = useAuth();
   const [title, setTitle] = useState('');
   const [dueDate, setDueDate] = useState(toDateInputValue(new Date()));
@@ -52,7 +52,7 @@ export default function TaskFormScreen() {
         amount: amountVal,
         note: note.trim() || null,
       });
-      router.back();
+      safeGoBack();
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {

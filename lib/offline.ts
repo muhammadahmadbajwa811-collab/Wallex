@@ -23,6 +23,10 @@ export async function listOfflineDrafts(): Promise<OfflineDraft[]> {
   return raw ? JSON.parse(raw) : [];
 }
 
+export async function clearOfflineDrafts(): Promise<void> {
+  await AsyncStorage.removeItem(DRAFTS_KEY);
+}
+
 export async function syncOfflineDrafts(userId: string): Promise<number> {
   const drafts = await listOfflineDrafts();
   if (!drafts.length) return 0;

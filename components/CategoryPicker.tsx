@@ -1,23 +1,28 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { CATEGORIES, getCategoryColor } from '@/constants/Categories';
-import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import { getCategoryColor } from '@/constants/Categories';
+import Colors from '@/constants/Colors';
+import { useCategoryOptions, useCustomCategoryColors } from '@/lib/useCategories';
 
 export function CategoryPicker({
   value,
   onChange,
+  type = 'expense',
 }: {
   value: string;
   onChange: (category: string) => void;
+  type?: 'expense' | 'income' | 'all';
 }) {
   const colors = Colors[useColorScheme()];
+  const options = useCategoryOptions(type);
+  const customColors = useCustomCategoryColors();
 
   return (
     <View style={styles.wrap}>
-      {CATEGORIES.map((category) => {
+      {options.map((category) => {
         const selected = value === category;
-        const accent = getCategoryColor(category);
+        const accent = customColors[category] ?? getCategoryColor(category);
         return (
           <Pressable
             key={category}

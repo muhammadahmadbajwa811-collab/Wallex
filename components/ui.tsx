@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { type ComponentProps } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -10,6 +10,7 @@ import {
   type TextInputProps,
   type ViewStyle,
 } from 'react-native';
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import type { AppColors } from '@/constants/Colors';
@@ -150,12 +151,34 @@ export function ErrorText({ message }: { message?: string | null }) {
   return <Text style={[styles.error, { color: colors.danger }]}>{message}</Text>;
 }
 
-export function EmptyState({ title, body }: { title: string; body: string }) {
+export function EmptyState({
+  title,
+  body,
+  icon,
+  actionLabel,
+  onAction,
+}: {
+  title: string;
+  body: string;
+  icon?: ComponentProps<typeof FontAwesome>['name'];
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
   const colors = useTheme();
   return (
     <View style={styles.empty}>
+      {icon ? (
+        <View style={[styles.emptyIcon, { backgroundColor: colors.primarySoft }]}>
+          <FontAwesome name={icon} size={26} color={colors.primary} />
+        </View>
+      ) : null}
       <Text style={[styles.emptyTitle, { color: colors.text }]}>{title}</Text>
       <Text style={[styles.emptyBody, { color: colors.textMuted }]}>{body}</Text>
+      {actionLabel && onAction ? (
+        <View style={styles.emptyAction}>
+          <PrimaryButton label={actionLabel} onPress={onAction} gradient />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -175,7 +198,7 @@ const styles = StyleSheet.create({
   },
   card: {
     borderWidth: 1,
-    borderRadius: 16,
+    borderRadius: 20,
     padding: 16,
   },
   title: {
@@ -221,6 +244,14 @@ const styles = StyleSheet.create({
     paddingVertical: 36,
     paddingHorizontal: 20,
   },
+  emptyIcon: {
+    width: 64,
+    height: 64,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
   emptyTitle: {
     fontSize: 18,
     fontWeight: '700',
@@ -230,6 +261,10 @@ const styles = StyleSheet.create({
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 20,
+  },
+  emptyAction: {
+    marginTop: 16,
+    alignSelf: 'stretch',
   },
   loading: {
     flex: 1,

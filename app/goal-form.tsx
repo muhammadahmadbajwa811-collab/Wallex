@@ -1,4 +1,4 @@
-import { Stack, useRouter } from 'expo-router';
+import { Stack } from 'expo-router';
 import { useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -18,10 +18,10 @@ import { useAuth } from '@/lib/auth';
 import { createGoal } from '@/lib/goals';
 import { toDateInputValue } from '@/lib/expenses';
 import { friendlyDbError } from '@/lib/profiles';
+import { safeGoBack } from '@/lib/uiFeedback';
 
 export default function GoalFormScreen() {
   const colors = Colors[useColorScheme()];
-  const router = useRouter();
   const { user } = useAuth();
   const [title, setTitle] = useState('');
   const [targetAmount, setTargetAmount] = useState('');
@@ -60,7 +60,7 @@ export default function GoalFormScreen() {
         deadline: hasDeadline ? deadline : null,
         note: note.trim() || null,
       });
-      router.back();
+      safeGoBack();
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {

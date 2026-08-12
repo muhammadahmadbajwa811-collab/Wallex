@@ -16,7 +16,6 @@ import {
   LoadingView,
   PrimaryButton,
 } from '@/components/ui';
-import { CATEGORIES } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import {
@@ -27,10 +26,12 @@ import {
 } from '@/lib/budgets';
 import { useAuth } from '@/lib/auth';
 import { friendlyDbError } from '@/lib/profiles';
+import { useCategoryOptions } from '@/lib/useCategories';
 
 export default function BudgetFormScreen() {
   const colors = Colors[useColorScheme()];
   const { user } = useAuth();
+  const expenseCategories = useCategoryOptions('expense');
   const [monthlyAmount, setMonthlyAmount] = useState('');
   const [categoryAmounts, setCategoryAmounts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -76,7 +77,7 @@ export default function BudgetFormScreen() {
     try {
       await upsertMonthlyBudget(user.id, monthly);
 
-      for (const cat of CATEGORIES) {
+      for (const cat of expenseCategories) {
         const raw = categoryAmounts[cat]?.trim();
         if (raw) {
           const amt = Number(raw);
@@ -116,7 +117,7 @@ export default function BudgetFormScreen() {
           />
 
           <Label>Category budgets (optional)</Label>
-          {CATEGORIES.filter((c) => c !== 'Salary').map((cat) => (
+          {expenseCategories.map((cat) => (
             <View key={cat} style={styles.catRow}>
               <Text style={[styles.catName, { color: colors.text }]}>{cat}</Text>
               <Field

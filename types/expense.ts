@@ -14,6 +14,10 @@ export type Expense = {
   account_id?: string | null;
   to_account_id?: string | null;
   receipt_path?: string | null;
+  /** Other person: receiver on expense, sender on income */
+  counterparty_name?: string | null;
+  /** Other person's bank/wallet (from ACCOUNT_PRESETS names) */
+  counterparty_bank?: string | null;
 };
 
 export type ExpenseCategory =
@@ -24,7 +28,9 @@ export type ExpenseCategory =
   | 'Health'
   | 'Entertainment'
   | 'Salary'
+  | 'Friends & family'
   | 'Other';
+
 
 export type ExpenseInsert = {
   amount: number;
@@ -36,6 +42,8 @@ export type ExpenseInsert = {
   account_id?: string | null;
   to_account_id?: string | null;
   receipt_path?: string | null;
+  counterparty_name?: string | null;
+  counterparty_bank?: string | null;
 };
 
 export type ExpenseUpdate = Partial<ExpenseInsert>;
@@ -84,4 +92,5 @@ export type Profile = {
   onboarding_done: boolean;
   notify_daily: boolean;
   notify_budget: boolean;
+  avatar_path?: string | null;
 };

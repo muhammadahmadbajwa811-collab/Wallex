@@ -79,9 +79,9 @@ export default function TabLayout() {
       <Tabs.Screen
         name="settings"
         options={{
-          title: 'Profile',
+          title: 'More',
           headerShown: false,
-          tabBarIcon: ({ color }) => <TabIcon name="user" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon name="ellipsis-h" color={color} />,
         }}
       />
     </Tabs>

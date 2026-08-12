@@ -1,4 +1,4 @@
-import { Stack, useRouter } from 'expo-router';
+import { Stack } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -24,10 +24,10 @@ import { listAccounts, transferBetweenAccounts } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { toDateInputValue } from '@/lib/expenses';
 import { friendlyDbError } from '@/lib/profiles';
+import { safeGoBack } from '@/lib/uiFeedback';
 
 export default function TransferFormScreen() {
   const colors = Colors[useColorScheme()];
-  const router = useRouter();
   const { user } = useAuth();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [fromId, setFromId] = useState<string | null>(null);
@@ -117,7 +117,7 @@ export default function TransferFormScreen() {
         note,
         date,
       });
-      router.back();
+      safeGoBack();
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {

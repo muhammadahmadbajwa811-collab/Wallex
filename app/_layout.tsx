@@ -9,6 +9,8 @@ import { StatusBar } from 'expo-status-bar';
 import 'react-native-reanimated';
 
 import { AuthGate } from '@/components/AuthGate';
+import { AppLockGate } from '@/components/AppLockGate';
+import { ModalHeaderBack } from '@/components/ModalHeaderBack';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { AuthProvider } from '@/lib/auth';
@@ -23,7 +25,6 @@ if (Platform.OS !== 'web') {
 
 export default function RootLayout() {
   const [loaded, error] = useFonts({
-    SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
     ...FontAwesome.font,
   });
 
@@ -71,7 +72,14 @@ const modalScreens = [
   { name: 'tasks', title: 'Tasks' },
   { name: 'task-form', title: 'New task' },
   { name: 'subscriptions', title: 'Subscriptions' },
+  { name: 'categories', title: 'Categories' },
+  { name: 'profile', title: 'Profile' },
+  { name: 'profile-name', title: 'Update name' },
+  { name: 'app-lock', title: 'App lock' },
+  { name: 'change-password', title: 'Change password' },
 ] as const;
+
+const HERO_BACK_SCREENS = new Set(['goals', 'tasks', 'subscriptions']);
 
 function RootLayoutNav() {
   const colorScheme = useColorScheme();
@@ -106,22 +114,31 @@ function RootLayoutNav() {
     <ThemeProvider value={navTheme}>
       <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
       <AuthGate>
-        <Stack screenOptions={{ headerShown: false }}>
-          <Stack.Screen name="index" />
-          <Stack.Screen name="(auth)" />
-          <Stack.Screen name="(tabs)" />
-          {modalScreens.map((screen) => (
-            <Stack.Screen
-              key={screen.name}
-              name={screen.name}
-              options={{
-                presentation: screen.name === 'onboarding' ? 'fullScreenModal' : 'modal',
-                headerShown: true,
-                title: screen.title,
-              }}
-            />
-          ))}
-        </Stack>
+        <AppLockGate>
+          <Stack screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="index" />
+            <Stack.Screen name="(auth)" />
+            <Stack.Screen name="(tabs)" />
+            {modalScreens.map((screen) => {
+              const useHeroBack = HERO_BACK_SCREENS.has(screen.name);
+              const isOnboarding = screen.name === 'onboarding';
+              return (
+                <Stack.Screen
+                  key={screen.name}
+                  name={screen.name}
+                  options={{
+                    presentation: isOnboarding ? 'fullScreenModal' : 'modal',
+                    headerShown: !useHeroBack && !isOnboarding,
+                    title: screen.title,
+                    headerBackTitle: 'Back',
+                    headerTintColor: colors.primary,
+                    headerLeft: useHeroBack || isOnboarding ? undefined : () => <ModalHeaderBack />,
+                  }}
+                />
+              );
+            })}
+          </Stack>
+        </AppLockGate>
       </AuthGate>
     </ThemeProvider>
   );

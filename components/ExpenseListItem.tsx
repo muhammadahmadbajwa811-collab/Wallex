@@ -6,14 +6,17 @@ import { getCategoryColor } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useCurrency } from '@/lib/currency';
+import { formatTransactionDescription } from '@/lib/expenses';
 import type { Expense } from '@/types/expense';
 
 export function ExpenseListItem({
   expense,
   onPress,
+  accountNames = {},
 }: {
   expense: Expense;
   onPress: () => void;
+  accountNames?: Record<string, string>;
 }) {
   const colors = Colors[useColorScheme()];
   const { formatMoney } = useCurrency();
@@ -25,6 +28,7 @@ export function ExpenseListItem({
     txType === 'income' ? colors.success : txType === 'transfer' ? colors.textMuted : colors.text;
 
   const prefix = txType === 'income' ? '+' : txType === 'transfer' ? '↔ ' : '';
+  const subtitle = formatTransactionDescription(expense, accountNames);
 
   return (
     <BouncePressable
@@ -47,8 +51,8 @@ export function ExpenseListItem({
           {expense.category}
           {txType === 'income' ? ' · Income' : txType === 'transfer' ? ' · Transfer' : ''}
         </Text>
-        <Text style={[styles.note, { color: colors.textMuted }]} numberOfLines={1}>
-          {expense.note?.trim() || format(parseISO(expense.spent_at), 'MMM d, yyyy')}
+        <Text style={[styles.note, { color: colors.textMuted }]} numberOfLines={2}>
+          {subtitle}
         </Text>
       </View>
       <View style={styles.right}>

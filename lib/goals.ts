@@ -43,15 +43,18 @@ export async function createGoal(input: {
   deadline?: string | null;
   note?: string | null;
 }): Promise<Goal> {
+  const saved = input.saved_amount ?? 0;
+  const status = saved >= input.target_amount && input.target_amount > 0 ? 'done' : 'open';
   const { data, error } = await supabase
     .from('goals')
     .insert({
       user_id: input.userId,
       title: input.title.trim(),
       target_amount: input.target_amount,
-      saved_amount: input.saved_amount ?? 0,
+      saved_amount: saved,
       deadline: input.deadline || null,
       note: input.note?.trim() || null,
+      status,
     })
     .select('*')
     .single();

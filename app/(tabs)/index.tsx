@@ -2,7 +2,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { LinearGradient } from 'expo-linear-gradient';
 import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -12,20 +12,24 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BouncePressable, FadeInView, PopInView, SlideUpView } from '@/components/Motion';
 import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { formatTimeDisplay } from '@/components/TimeField';
-import { CATEGORIES, getCategoryColor, getCategoryIcon } from '@/constants/Categories';
+import { getCategoryColor, getCategoryIcon, isIncomeOnlyCategory } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import { listAccounts, totalBalance } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
-import { getMonthlyBudget, processRecurringForCurrentMonth } from '@/lib/budgets';
+import { getMonthlyBudget, listCategoryBudgets, processRecurringForCurrentMonth } from '@/lib/budgets';
 import { useCurrency } from '@/lib/currency';
-import { getPeriodTotals, listExpensesInRange } from '@/lib/expenses';
-import { syncOfflineDrafts } from '@/lib/offline';
+import { getPeriodTotals, listExpensesInRange, formatTransactionDescription } from '@/lib/expenses';
+import { notifyBudgetWarning, refreshMoneyReminders } from '@/lib/notifications';
+import { clearOfflineDrafts, listOfflineDrafts, syncOfflineDrafts } from '@/lib/offline';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
-import type { Expense } from '@/types/expense';
+import type { Budget, Expense } from '@/types/expense';
+import { showMessage } from '@/lib/uiFeedback';
 
 function relativeDate(spentAt: string) {
   const today = format(new Date(), 'yyyy-MM-dd');
@@ -43,13 +47,34 @@ function formatTimeShort(spentTime: string) {
   }
 }
 
+function groupByDay(rows: Expense[]) {
+  const map = new Map<string, Expense[]>();
+  for (const row of rows) {
+    const key = row.spent_at;
+    const list = map.get(key) ?? [];
+    list.push(row);
+    map.set(key, list);
+  }
+  return Array.from(map.entries()).map(([date, items]) => ({
+    date,
+    label: relativeDate(date),
+    items,
+  }));
+}
+
 export default function HomeScreen() {
   const colors = Colors[useColorScheme()];
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { session, user } = useAuth();
   const { formatMoney } = useCurrency();
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [accountNames, setAccountNames] = useState<Record<string, string>>({});
+  const [netWorth, setNetWorth] = useState(0);
   const [budgetAmount, setBudgetAmount] = useState<number | null>(null);
+  const [categoryBudgets, setCategoryBudgets] = useState<Budget[]>([]);
+  const [pendingDrafts, setPendingDrafts] = useState(0);
+  const [syncingDrafts, setSyncingDrafts] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -70,10 +95,13 @@ export default function HomeScreen() {
         const rangeStart = format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd');
         const rangeEnd = format(endOfMonth(now), 'yyyy-MM-dd');
 
-        const [rangeRows, budget, profile] = await Promise.all([
+        const [rangeRows, budget, catBudgets, profile, accounts, drafts] = await Promise.all([
           listExpensesInRange(rangeStart, rangeEnd),
           getMonthlyBudget(user.id).catch(() => null),
+          listCategoryBudgets(user.id).catch(() => []),
           ensureProfile(user.id).catch(() => null),
+          listAccounts().catch(() => []),
+          listOfflineDrafts().catch(() => []),
         ]);
 
         const sorted = [...rangeRows].sort((a, b) => {
@@ -82,14 +110,41 @@ export default function HomeScreen() {
         });
 
         setExpenses(sorted);
+        setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
+        setNetWorth(totalBalance(accounts));
         setBudgetAmount(budget?.amount ?? null);
+        setCategoryBudgets(catBudgets);
+        setPendingDrafts(drafts.length);
         setDisplayName(profile?.display_name?.trim() || '');
         hasLoadedOnce.current = true;
         setLoading(false);
         setRefreshing(false);
 
+        const monthSpend = getPeriodTotals(sorted).month;
+        if (profile?.notify_budget !== false && budget?.amount) {
+          void notifyBudgetWarning(monthSpend, budget.amount, { userId: user.id }).catch(
+            () => undefined
+          );
+        }
+
         void processRecurringForCurrentMonth(user.id).catch(() => undefined);
-        void syncOfflineDrafts(user.id).catch(() => undefined);
+        void refreshMoneyReminders(user.id).catch(() => undefined);
+        const synced = await syncOfflineDrafts(user.id).catch(() => 0);
+        if (synced > 0) {
+          const [freshRows, left] = await Promise.all([
+            listExpensesInRange(rangeStart, rangeEnd),
+            listOfflineDrafts().catch(() => []),
+          ]);
+          const freshSorted = [...freshRows].sort((a, b) => {
+            if (a.spent_at === b.spent_at) return b.created_at.localeCompare(a.created_at);
+            return b.spent_at.localeCompare(a.spent_at);
+          });
+          setExpenses(freshSorted);
+          setPendingDrafts(left.length);
+        } else {
+          const left = await listOfflineDrafts().catch(() => []);
+          setPendingDrafts(left.length);
+        }
       } catch (err) {
         setError(friendlyDbError(err));
         setLoading(false);
@@ -106,15 +161,64 @@ export default function HomeScreen() {
   );
 
   const totals = getPeriodTotals(expenses);
-  const balance = totals.monthBalance;
+  const monthNet = totals.monthBalance;
+  const monthKeyStr = format(new Date(), 'yyyy-MM');
+  const categorySpend = expenses
+    .filter((e) => (e.type ?? 'expense') === 'expense' && e.spent_at.startsWith(monthKeyStr))
+    .reduce<Record<string, number>>((acc, e) => {
+      acc[e.category] = (acc[e.category] ?? 0) + Number(e.amount);
+      return acc;
+    }, {});
+
+  const activeCategories = useMemo(() => {
+    return Object.keys(categorySpend)
+      .filter((c) => !isIncomeOnlyCategory(c))
+      .sort((a, b) => (categorySpend[b] ?? 0) - (categorySpend[a] ?? 0));
+  }, [categorySpend]);
 
   const recent = expenses
     .filter((e) => e.type !== 'transfer')
     .filter((e) => (selectedCategory ? e.category === selectedCategory : true))
     .slice(0, 12);
 
+  const dayGroups = useMemo(() => groupByDay(recent), [recent]);
+
+  const budgetPct =
+    budgetAmount && budgetAmount > 0 ? Math.min(totals.month / budgetAmount, 1) : 0;
+  const budgetOver = Boolean(budgetAmount && totals.month > budgetAmount);
+
+  async function onRetryDrafts() {
+    if (!user) return;
+    setSyncingDrafts(true);
+    try {
+      const synced = await syncOfflineDrafts(user.id);
+      const left = await listOfflineDrafts();
+      setPendingDrafts(left.length);
+      if (synced > 0) {
+        showMessage('Synced', `${synced} waiting expense${synced === 1 ? '' : 's'} uploaded.`);
+        void load({ soft: true });
+      } else if (left.length) {
+        showMessage('Still waiting', 'Could not upload yet. Check your internet and try again.');
+      }
+    } catch (err) {
+      showMessage('Error', friendlyDbError(err));
+    } finally {
+      setSyncingDrafts(false);
+    }
+  }
+
+  async function onClearDrafts() {
+    await clearOfflineDrafts();
+    setPendingDrafts(0);
+    showMessage('Cleared', 'Waiting expenses were removed from this device.');
+  }
+
   const greetingName = displayName || user?.email?.split('@')[0] || 'there';
-  const greeting = greetingName.charAt(0).toUpperCase() + greetingName.slice(1);
+  const greeting = greetingName
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
 
   if (loading && !hasLoadedOnce.current) {
     return <LoadingView />;
@@ -139,24 +243,88 @@ export default function HomeScreen() {
             colors={[colors.gradientFrom, colors.gradientTo]}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
-            style={styles.hero}>
+            style={[styles.hero, { paddingTop: Math.max(insets.top, 12) + 12 }]}>
+            <View style={styles.heroGlow} />
             <View style={styles.heroTop}>
-              <Text style={styles.hey}>Hey {greeting}</Text>
-              <BouncePressable
+              <View style={{ flex: 1, marginRight: 12 }}>
+                <Text style={styles.hey} numberOfLines={1}>
+                  Hey {greeting}
+                </Text>
+                <Text style={styles.heroSub}>Here’s your month at a glance</Text>
+              </View>
+              <Pressable
                 onPress={() => router.push('/search')}
-                style={styles.heroIconBtn}>
-                <FontAwesome name="search" size={16} color="#fff" />
-              </BouncePressable>
+                hitSlop={12}
+                style={styles.heroIconBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Search transactions">
+                <FontAwesome name="search" size={18} color="#fff" />
+              </Pressable>
             </View>
-            <Text style={styles.balanceLabel}>Your balance</Text>
-            <Text style={styles.balanceValue}>{formatMoney(balance)}</Text>
+
+            <Text style={styles.primaryLabel}>This month</Text>
+            <Text style={styles.primaryValue} numberOfLines={1} adjustsFontSizeToFit>
+              {monthNet >= 0 ? '+' : ''}
+              {formatMoney(monthNet)}
+            </Text>
+
             {budgetAmount ? (
-              <Text style={styles.budgetHint}>
-                Budget {formatMoney(budgetAmount)} · spent {formatMoney(totals.month)}
-              </Text>
+              <View style={styles.budgetBlock}>
+                <View style={styles.budgetTop}>
+                  <Text style={styles.budgetLabel}>
+                    Spent {formatMoney(totals.month)} of {formatMoney(budgetAmount)}
+                  </Text>
+                  <Text style={styles.budgetPct}>
+                    {Math.round(Math.min((totals.month / budgetAmount) * 100, 999))}%
+                  </Text>
+                </View>
+                <View style={styles.budgetTrack}>
+                  <View
+                    style={[
+                      styles.budgetFill,
+                      {
+                        width: `${Math.round(budgetPct * 100)}%`,
+                        backgroundColor: budgetOver ? '#FFE8E0' : '#fff',
+                      },
+                    ]}
+                  />
+                </View>
+              </View>
             ) : null}
+
+            <Pressable
+              onPress={() => router.push('/(tabs)/accounts')}
+              style={styles.netWorthChip}
+              accessibilityRole="button"
+              accessibilityLabel="Open wallet">
+              <Text style={styles.netWorthLabel}>Net worth</Text>
+              <Text style={styles.netWorthValue} numberOfLines={1}>
+                {formatMoney(netWorth)}
+              </Text>
+              <FontAwesome name="chevron-right" size={10} color="rgba(255,255,255,0.85)" />
+            </Pressable>
           </LinearGradient>
         </FadeInView>
+
+        {pendingDrafts > 0 ? (
+          <View
+            style={[
+              styles.draftBanner,
+              { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+            ]}>
+            <Text style={{ color: colors.primaryDark, fontWeight: '700', flex: 1 }}>
+              {pendingDrafts} expense{pendingDrafts === 1 ? '' : 's'} waiting to upload
+            </Text>
+            <Pressable onPress={onRetryDrafts} disabled={syncingDrafts} hitSlop={8}>
+              <Text style={{ color: colors.primary, fontWeight: '800' }}>
+                {syncingDrafts ? '…' : 'Retry'}
+              </Text>
+            </Pressable>
+            <Pressable onPress={onClearDrafts} hitSlop={8} style={{ marginLeft: 14 }}>
+              <Text style={{ color: colors.textMuted, fontWeight: '700' }}>Clear</Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         <SlideUpView delay={30}>
           <View
@@ -193,64 +361,116 @@ export default function HomeScreen() {
           </View>
         </SlideUpView>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.pills}>
-          <Pressable
-            onPress={() => setSelectedCategory(null)}
+        {categoryBudgets.length > 0 ? (
+          <View
             style={[
-              styles.pill,
-              {
-                borderColor: !selectedCategory ? colors.primary : colors.border,
-                backgroundColor: !selectedCategory ? colors.primarySoft : colors.card,
-              },
+              styles.catBudgetCard,
+              { backgroundColor: colors.card, borderColor: colors.border },
             ]}>
-            <Text
-              style={{
-                color: !selectedCategory ? colors.primary : colors.textMuted,
-                fontWeight: '700',
-                fontSize: 13,
-              }}>
-              All
+            <Text style={[styles.sectionTitle, { color: colors.text, marginBottom: 12 }]}>
+              Category budgets
             </Text>
-          </Pressable>
-          {CATEGORIES.filter((c) => c !== 'Salary').map((cat) => {
-            const active = selectedCategory === cat;
-            return (
-              <Pressable
-                key={cat}
-                onPress={() => setSelectedCategory(active ? null : cat)}
-                style={[
-                  styles.pill,
-                  {
-                    borderColor: active ? colors.primary : colors.primary + '55',
-                    backgroundColor: active ? colors.primarySoft : colors.card,
-                  },
-                ]}>
-                <FontAwesome
-                  name={getCategoryIcon(cat)}
-                  size={12}
-                  color={active ? colors.primary : colors.textMuted}
-                />
-                <Text
-                  style={{
-                    color: active ? colors.primary : colors.text,
-                    fontWeight: '600',
-                    fontSize: 13,
-                  }}>
-                  {cat}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+            {categoryBudgets.map((b) => {
+              const spent = categorySpend[b.category ?? ''] ?? 0;
+              const limit = b.amount || 1;
+              const pct = Math.min(spent / limit, 1);
+              const over = spent > b.amount;
+              return (
+                <View key={b.id} style={styles.catBudgetRow}>
+                  <View style={styles.catBudgetTop}>
+                    <Text
+                      style={{ color: colors.text, fontWeight: '700', flex: 1 }}
+                      numberOfLines={1}>
+                      {b.category}
+                    </Text>
+                    <Text
+                      style={{
+                        color: over ? colors.danger : colors.textMuted,
+                        fontSize: 12,
+                        fontWeight: '700',
+                      }}>
+                      {formatMoney(spent)} / {formatMoney(b.amount)}
+                    </Text>
+                  </View>
+                  <View style={[styles.catBudgetTrack, { backgroundColor: colors.border }]}>
+                    <View
+                      style={[
+                        styles.catBudgetFill,
+                        {
+                          width: `${Math.round(pct * 100)}%`,
+                          backgroundColor: over ? colors.danger : colors.primary,
+                        },
+                      ]}
+                    />
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {activeCategories.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.pills}>
+            <Pressable
+              onPress={() => setSelectedCategory(null)}
+              style={[
+                styles.pill,
+                {
+                  borderColor: !selectedCategory ? colors.primary : colors.border,
+                  backgroundColor: !selectedCategory ? colors.primarySoft : colors.card,
+                },
+              ]}>
+              <Text
+                style={{
+                  color: !selectedCategory ? colors.primary : colors.textMuted,
+                  fontWeight: '700',
+                  fontSize: 13,
+                }}>
+                All
+              </Text>
+            </Pressable>
+            {activeCategories.map((cat) => {
+              const active = selectedCategory === cat;
+              return (
+                <Pressable
+                  key={cat}
+                  onPress={() => setSelectedCategory(active ? null : cat)}
+                  style={[
+                    styles.pill,
+                    {
+                      borderColor: active ? colors.primary : colors.border,
+                      backgroundColor: active ? colors.primarySoft : colors.card,
+                    },
+                  ]}>
+                  <FontAwesome
+                    name={getCategoryIcon(cat)}
+                    size={12}
+                    color={active ? colors.primary : colors.textMuted}
+                  />
+                  <Text
+                    style={{
+                      color: active ? colors.primary : colors.text,
+                      fontWeight: '600',
+                      fontSize: 13,
+                    }}>
+                    {cat}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
 
         <View style={styles.sectionHead}>
-          <Text style={[styles.sectionTitle, { color: colors.text }]}>Latest Transactions</Text>
-          <Pressable onPress={() => router.push('/search')}>
-            <Text style={{ color: colors.primary, fontWeight: '700' }}>See all</Text>
-          </Pressable>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>Latest</Text>
+          {recent.length > 0 ? (
+            <Pressable onPress={() => router.push('/search')} hitSlop={8}>
+              <Text style={{ color: colors.primary, fontWeight: '700' }}>See all</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         <ErrorText message={error} />
@@ -258,58 +478,74 @@ export default function HomeScreen() {
         <View style={[styles.txCard, { backgroundColor: colors.card }]}>
           {recent.length === 0 ? (
             <EmptyState
+              icon="credit-card"
               title="No transactions yet"
-              body="Tap + to add your first expense or income."
+              body="Add income or a transaction to start tracking this month."
             />
           ) : (
-            recent.map((expense, index) => {
-              const isIncome = expense.type === 'income';
-              const catColor = getCategoryColor(expense.category);
-              return (
-                <SlideUpView key={expense.id} index={Math.min(index, 6)} delay={60}>
-                  <BouncePressable
-                    onPress={() =>
-                      router.push({
-                        pathname: '/expense-form',
-                        params: { id: expense.id },
-                      })
-                    }
-                    style={[
-                      styles.txRow,
-                      index < recent.length - 1 && {
-                        borderBottomWidth: StyleSheet.hairlineWidth,
-                        borderBottomColor: colors.border,
-                      },
-                    ]}>
-                    <View style={[styles.txIcon, { backgroundColor: catColor + '22' }]}>
-                      <FontAwesome
-                        name={getCategoryIcon(expense.category)}
-                        size={16}
-                        color={catColor}
-                      />
-                    </View>
-                    <View style={styles.txMeta}>
-                      <Text style={[styles.txTitle, { color: colors.text }]} numberOfLines={1}>
-                        {expense.note?.trim() || expense.category}
-                      </Text>
+            dayGroups.map((group, groupIndex) => (
+              <View key={group.date}>
+                <Text
+                  style={[
+                    styles.dayLabel,
+                    { color: colors.textMuted },
+                    groupIndex > 0 && styles.dayLabelSpaced,
+                  ]}>
+                  {group.label}
+                </Text>
+                {group.items.map((expense, index) => {
+                  const isIncome = expense.type === 'income';
+                  const catColor = getCategoryColor(expense.category);
+                  const isLast =
+                    groupIndex === dayGroups.length - 1 && index === group.items.length - 1;
+                  return (
+                    <Pressable
+                      key={expense.id}
+                      onPress={() =>
+                        router.push({
+                          pathname: '/expense-form',
+                          params: { id: expense.id },
+                        })
+                      }
+                      style={({ pressed }) => [
+                        styles.txRow,
+                        { opacity: pressed ? 0.85 : 1 },
+                        !isLast &&
+                          index < group.items.length - 1 && {
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                            borderBottomColor: colors.border,
+                          },
+                      ]}>
+                      <View style={[styles.txIcon, { backgroundColor: catColor + '22' }]}>
+                        <FontAwesome
+                          name={getCategoryIcon(expense.category)}
+                          size={16}
+                          color={catColor}
+                        />
+                      </View>
+                      <View style={styles.txMeta}>
+                        <Text style={[styles.txTitle, { color: colors.text }]} numberOfLines={2}>
+                          {formatTransactionDescription(expense, accountNames)}
+                        </Text>
                         <Text style={{ color: colors.textMuted, fontSize: 12 }}>
-                          {relativeDate(expense.spent_at)}
+                          {expense.category}
                           {expense.spent_time ? ` · ${formatTimeShort(expense.spent_time)}` : ''}
                         </Text>
-                    </View>
-                    <Text
-                      style={{
-                        color: isIncome ? colors.success : colors.danger,
-                        fontWeight: '800',
-                        fontSize: 15,
-                      }}>
-                      {isIncome ? '+' : '-'}
-                      {formatMoney(expense.amount)}
-                    </Text>
-                  </BouncePressable>
-                </SlideUpView>
-              );
-            })
+                      </View>
+                      <Text
+                        style={{
+                          color: isIncome ? colors.success : colors.danger,
+                          fontWeight: '800',
+                          fontSize: 15,
+                        }}>
+                        {isIncome ? '+' : '-'}
+                        {formatMoney(expense.amount)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ))
           )}
         </View>
       </ScrollView>
@@ -339,11 +575,20 @@ export default function HomeScreen() {
               <BouncePressable
                 onPress={() => {
                   setFabOpen(false);
-                  router.push('/goals');
+                  router.push('/transfer-form');
                 }}
                 style={styles.fabMenuItem}>
-                <FontAwesome name="flag" size={18} color={colors.info} />
-                <Text style={{ color: colors.text, fontWeight: '600' }}>Goals</Text>
+                <FontAwesome name="exchange" size={18} color={colors.textMuted} />
+                <Text style={{ color: colors.text, fontWeight: '600' }}>Transfer</Text>
+              </BouncePressable>
+              <BouncePressable
+                onPress={() => {
+                  setFabOpen(false);
+                  router.push('/loan-form');
+                }}
+                style={styles.fabMenuItem}>
+                <FontAwesome name="users" size={18} color={colors.info} />
+                <Text style={{ color: colors.text, fontWeight: '600' }}>Add loan</Text>
               </BouncePressable>
             </View>
           </PopInView>
@@ -363,51 +608,101 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { paddingBottom: 120 },
   hero: {
-    paddingTop: 54,
     paddingHorizontal: 22,
-    paddingBottom: 56,
+    paddingBottom: 52,
+    overflow: 'hidden',
+  },
+  heroGlow: {
+    position: 'absolute',
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    top: -40,
+    right: -50,
   },
   heroTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 28,
+    alignItems: 'flex-start',
+    marginBottom: 22,
+    zIndex: 2,
   },
-  hey: { color: '#fff', fontSize: 28, fontWeight: '800' },
-  heroIconBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.4)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.12)',
-  },
-  balanceLabel: {
-    color: 'rgba(255,255,255,0.88)',
-    textAlign: 'center',
-    fontSize: 14,
+  hey: { color: '#fff', fontSize: 26, fontWeight: '800' },
+  heroSub: {
+    color: 'rgba(255,255,255,0.85)',
+    marginTop: 4,
+    fontSize: 13,
     fontWeight: '600',
   },
-  balanceValue: {
-    color: '#fff',
-    textAlign: 'center',
-    fontSize: 42,
-    fontWeight: '800',
-    marginTop: 6,
-    letterSpacing: -0.8,
+  heroIconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.18)',
   },
-  budgetHint: {
-    color: 'rgba(255,255,255,0.8)',
-    textAlign: 'center',
-    marginTop: 8,
-    fontSize: 12,
+  primaryLabel: {
+    color: 'rgba(255,255,255,0.88)',
+    fontSize: 13,
+    fontWeight: '600',
+    zIndex: 2,
+  },
+  primaryValue: {
+    color: '#fff',
+    fontSize: 40,
+    fontWeight: '800',
+    marginTop: 4,
+    letterSpacing: -0.8,
+    zIndex: 2,
+  },
+  budgetBlock: { marginTop: 16, zIndex: 2 },
+  budgetTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  budgetLabel: { color: 'rgba(255,255,255,0.88)', fontSize: 12, fontWeight: '600' },
+  budgetPct: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  budgetTrack: {
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: 'rgba(0,0,0,0.18)',
+    overflow: 'hidden',
+  },
+  budgetFill: { height: '100%', borderRadius: 999 },
+  netWorthChip: {
+    alignSelf: 'flex-start',
+    marginTop: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(0,0,0,0.16)',
+    borderRadius: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    zIndex: 2,
+  },
+  netWorthLabel: { color: 'rgba(255,255,255,0.8)', fontSize: 12, fontWeight: '700' },
+  netWorthValue: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  draftBanner: {
+    marginHorizontal: 16,
+    marginTop: 14,
+    marginBottom: 4,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   overviewCard: {
-    marginTop: -36,
-    marginHorizontal: 20,
-    borderRadius: 22,
+    marginTop: -28,
+    marginHorizontal: 16,
+    borderRadius: 20,
     paddingVertical: 18,
     paddingHorizontal: 8,
     flexDirection: 'row',
@@ -429,12 +724,23 @@ const styles = StyleSheet.create({
   },
   overviewLabel: { fontSize: 13, fontWeight: '700' },
   overviewValue: { fontSize: 20, fontWeight: '800' },
-  pills: { gap: 8, paddingHorizontal: 20, paddingTop: 18, paddingBottom: 6 },
+  catBudgetCard: {
+    marginHorizontal: 16,
+    marginTop: 14,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 16,
+  },
+  catBudgetRow: { marginBottom: 12 },
+  catBudgetTop: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
+  catBudgetTrack: { height: 8, borderRadius: 999, overflow: 'hidden' },
+  catBudgetFill: { height: '100%', borderRadius: 999 },
+  pills: { gap: 8, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 4 },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderRadius: 999,
     paddingHorizontal: 14,
     paddingVertical: 9,
@@ -443,28 +749,37 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    marginTop: 16,
+    paddingHorizontal: 16,
+    marginTop: 18,
     marginBottom: 10,
   },
-  sectionTitle: { fontSize: 18, fontWeight: '800' },
+  sectionTitle: { fontSize: 17, fontWeight: '800', letterSpacing: -0.2 },
   txCard: {
-    marginHorizontal: 20,
-    borderRadius: 22,
+    marginHorizontal: 16,
+    borderRadius: 20,
     paddingHorizontal: 14,
-    paddingVertical: 4,
+    paddingVertical: 8,
     marginBottom: 8,
   },
+  dayLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginTop: 6,
+    marginBottom: 2,
+  },
+  dayLabelSpaced: { marginTop: 14 },
   txRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 14,
+    paddingVertical: 12,
     gap: 12,
   },
   txIcon: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    width: 44,
+    height: 44,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },

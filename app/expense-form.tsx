@@ -17,6 +17,8 @@ import {
 import { CalendarField } from '@/components/CalendarField';
 import { TimeField, nowTimeValue } from '@/components/TimeField';
 import { CategoryPicker } from '@/components/CategoryPicker';
+import { AccountIcon } from '@/components/AccountIcon';
+import { BankPickerModal } from '@/components/BankPickerModal';
 import {
   ErrorText,
   Field,
@@ -26,6 +28,7 @@ import {
 } from '@/components/ui';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
+import { isIncomeOnlyCategory } from '@/constants/Categories';
 import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
@@ -39,7 +42,7 @@ import {
 } from '@/lib/expenses';
 import { saveOfflineDraft } from '@/lib/offline';
 import { friendlyDbError } from '@/lib/profiles';
-import { paramString, showMessage } from '@/lib/uiFeedback';
+import { paramString, safeGoBack, showMessage } from '@/lib/uiFeedback';
 import { supabase } from '@/lib/supabase';
 import type { TxType } from '@/types/expense';
 
@@ -63,8 +66,12 @@ export default function ExpenseFormScreen() {
   const [spentTime, setSpentTime] = useState(nowTimeValue());
   const [accountId, setAccountId] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [counterpartyName, setCounterpartyName] = useState('');
+  const [counterpartyBank, setCounterpartyBank] = useState<string | null>(null);
+  const [bankPickerOpen, setBankPickerOpen] = useState(false);
   const [receiptUri, setReceiptUri] = useState<string | null>(null);
   const [receiptPath, setReceiptPath] = useState<string | null>(null);
+  const [receiptDirty, setReceiptDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(editingId));
   const [saving, setSaving] = useState(false);
@@ -73,9 +80,18 @@ export default function ExpenseFormScreen() {
 
   useEffect(() => {
     listAccounts()
-      .then(setAccounts)
+      .then((data) => {
+        setAccounts(data);
+      })
       .catch(() => setAccounts([]));
   }, []);
+
+  // Always keep a real account selected when possible (create + legacy edits).
+  useEffect(() => {
+    if (loading) return;
+    if (accountId && accounts.some((a) => a.id === accountId)) return;
+    if (accounts.length > 0) setAccountId(accounts[0].id);
+  }, [loading, accountId, accounts]);
 
   useEffect(() => {
     if (!editingId) return;
@@ -96,7 +112,23 @@ export default function ExpenseFormScreen() {
         setSpentAt(expense.spent_at);
         setSpentTime(expense.spent_time?.slice(0, 5) || nowTimeValue());
         setAccountId(expense.account_id ?? null);
+        setCounterpartyName(expense.counterparty_name ?? '');
+        setCounterpartyBank(expense.counterparty_bank ?? null);
         setReceiptPath(expense.receipt_path ?? null);
+        if (expense.receipt_path) {
+          const { data, error: signedError } = await supabase.storage
+            .from('receipts')
+            .createSignedUrl(expense.receipt_path, 60 * 60);
+          if (!signedError && data?.signedUrl) {
+            setReceiptUri(data.signedUrl);
+          } else {
+            setReceiptUri(null);
+          }
+          setReceiptDirty(false);
+        } else {
+          setReceiptUri(null);
+          setReceiptDirty(false);
+        }
       } catch (err) {
         if (active) setError(friendlyDbError(err));
       } finally {
@@ -111,10 +143,11 @@ export default function ExpenseFormScreen() {
   async function pickReceipt() {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      quality: 0.8,
+      quality: 0.55,
     });
     if (!result.canceled && result.assets[0]) {
       setReceiptUri(result.assets[0].uri);
+      setReceiptDirty(true);
     }
   }
 
@@ -142,11 +175,19 @@ export default function ExpenseFormScreen() {
       setError('You must be logged in.');
       return;
     }
+    if (!accountId) {
+      setError('Select an account. Every transaction must belong to an account.');
+      return;
+    }
+    if (accounts.length === 0) {
+      setError('Add a wallet/account first from the Wallet tab.');
+      return;
+    }
 
     setSaving(true);
     try {
       let finalReceiptPath = receiptPath;
-      if (receiptUri) {
+      if (receiptDirty && receiptUri) {
         finalReceiptPath = await uploadReceipt(user.id, receiptUri);
       }
 
@@ -158,6 +199,8 @@ export default function ExpenseFormScreen() {
         spent_time: spentTime,
         type: txType,
         account_id: accountId,
+        counterparty_name: counterpartyName.trim() || null,
+        counterparty_bank: counterpartyBank,
         receipt_path: finalReceiptPath,
       };
 
@@ -166,13 +209,14 @@ export default function ExpenseFormScreen() {
       } else {
         await createExpense(user.id, payload);
       }
-      router.back();
+      safeGoBack();
     } catch (err) {
       const msg = friendlyDbError(err);
+      const lower = msg.toLowerCase();
       const isNetwork =
-        msg.toLowerCase().includes('network') ||
-        msg.toLowerCase().includes('fetch') ||
-        msg.toLowerCase().includes('failed');
+        /network request failed|failed to fetch|networkerror|offline|econnrefused|etimedout|enotfound/.test(
+          lower
+        );
       if (!editingId && isNetwork) {
         try {
           await saveOfflineDraft({
@@ -183,9 +227,11 @@ export default function ExpenseFormScreen() {
             spent_time: spentTime,
             type: txType,
             account_id: accountId,
+            counterparty_name: counterpartyName.trim() || null,
+            counterparty_bank: counterpartyBank,
           });
           Alert.alert('Saved offline', 'Transaction saved as draft and will sync when online.');
-          router.back();
+          safeGoBack();
           return;
         } catch {
           // fall through
@@ -244,7 +290,8 @@ export default function ExpenseFormScreen() {
                     key={t}
                     onPress={() => {
                       setTxType(t);
-                      if (t === 'income' && category === 'Food') setCategory('Salary');
+                      if (t === 'income') setCategory('Salary');
+                      else if (isIncomeOnlyCategory(category)) setCategory('Food');
                     }}
                     style={[
                       styles.typeChip,
@@ -281,23 +328,12 @@ export default function ExpenseFormScreen() {
           </View>
 
           <Label>Category</Label>
-          <CategoryPicker value={category} onChange={setCategory} />
+          <CategoryPicker value={category} onChange={setCategory} type={txType === 'income' ? 'income' : 'expense'} />
 
           {accounts.length > 0 ? (
             <>
-              <Label>Account (optional)</Label>
+              <Label>Account</Label>
               <View style={styles.accountRow}>
-                <Pressable
-                  onPress={() => setAccountId(null)}
-                  style={[
-                    styles.accountChip,
-                    {
-                      backgroundColor: !accountId ? colors.primary : colors.card,
-                      borderColor: !accountId ? colors.primary : colors.border,
-                    },
-                  ]}>
-                  <Text style={{ color: !accountId ? '#fff' : colors.text, fontSize: 13 }}>None</Text>
-                </Pressable>
                 {accounts.map((a) => {
                   const selected = accountId === a.id;
                   return (
@@ -307,11 +343,17 @@ export default function ExpenseFormScreen() {
                       style={[
                         styles.accountChip,
                         {
-                          backgroundColor: selected ? colors.primary : colors.card,
+                          backgroundColor: selected ? colors.primarySoft : colors.card,
                           borderColor: selected ? colors.primary : colors.border,
                         },
                       ]}>
-                      <Text style={{ color: selected ? '#fff' : colors.text, fontSize: 13 }}>
+                      <AccountIcon name={a.name} kind={a.kind} size={28} />
+                      <Text
+                        style={{
+                          color: selected ? colors.primaryDark : colors.text,
+                          fontSize: 13,
+                          fontWeight: '700',
+                        }}>
                         {a.name}
                       </Text>
                     </Pressable>
@@ -319,7 +361,60 @@ export default function ExpenseFormScreen() {
                 })}
               </View>
             </>
-          ) : null}
+          ) : (
+            <View style={[styles.noAccountBox, { borderColor: colors.border, backgroundColor: colors.card }]}>
+              <Text style={{ color: colors.text, fontWeight: '700', marginBottom: 6 }}>
+                Account required
+              </Text>
+              <Text style={{ color: colors.textMuted, marginBottom: 12, lineHeight: 20 }}>
+                Add a Cash, bank, or wallet account so you can track where money comes from and goes.
+              </Text>
+              <PrimaryButton
+                label="Add account"
+                variant="ghost"
+                onPress={() => router.push('/account-form')}
+              />
+            </View>
+          )}
+
+          <Label>
+            {txType === 'income' ? 'Sender name (optional)' : 'Receiver name (optional)'}
+          </Label>
+          <Field
+            value={counterpartyName}
+            onChangeText={setCounterpartyName}
+            placeholder="e.g. Ahmad"
+            autoCapitalize="words"
+          />
+
+          <Label>
+            {txType === 'income' ? 'Sender bank / wallet (optional)' : 'Receiver bank / wallet (optional)'}
+          </Label>
+          <Pressable
+            onPress={() => setBankPickerOpen(true)}
+            style={[
+              styles.bankField,
+              { borderColor: colors.border, backgroundColor: colors.card },
+            ]}>
+            <View style={styles.bankFieldLeft}>
+              {counterpartyBank ? (
+                <AccountIcon name={counterpartyBank} kind="bank" size={28} />
+              ) : null}
+              <Text
+                style={{
+                  color: counterpartyBank ? colors.text : colors.textMuted,
+                  fontSize: 16,
+                  fontWeight: '600',
+                  flex: 1,
+                }}
+                numberOfLines={1}>
+                {counterpartyBank || 'Select bank or wallet'}
+              </Text>
+            </View>
+            <Text style={{ color: colors.primary, fontWeight: '700' }}>
+              {counterpartyBank ? 'Change' : 'Choose'}
+            </Text>
+          </Pressable>
 
           <CalendarField value={spentAt} onChange={setSpentAt} />
           <TimeField value={spentTime} onChange={setSpentTime} />
@@ -335,12 +430,14 @@ export default function ExpenseFormScreen() {
 
           <Label>Receipt (optional)</Label>
           <PrimaryButton label="Pick image" variant="ghost" onPress={pickReceipt} />
-          {receiptUri || receiptPath ? (
+          {receiptUri ? (
             <Image
-              source={{ uri: receiptUri ?? undefined }}
+              source={{ uri: receiptUri }}
               style={styles.receiptPreview}
               resizeMode="cover"
             />
+          ) : receiptPath ? (
+            <Text style={{ color: colors.textMuted, marginBottom: 8 }}>Receipt attached</Text>
           ) : null}
 
           <ErrorText message={error} />
@@ -387,6 +484,14 @@ export default function ExpenseFormScreen() {
           </View>
         </View>
       </Modal>
+
+      <BankPickerModal
+        visible={bankPickerOpen}
+        title={txType === 'income' ? 'Sender bank / wallet' : 'Receiver bank / wallet'}
+        selected={counterpartyBank}
+        onClose={() => setBankPickerOpen(false)}
+        onSelect={setCounterpartyBank}
+      />
     </>
   );
 }
@@ -411,10 +516,36 @@ const styles = StyleSheet.create({
   },
   accountRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
   accountChip: {
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 12,
+    borderWidth: 1.5,
+    borderRadius: 14,
+    paddingHorizontal: 10,
     paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  bankField: {
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    marginBottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  bankFieldLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  noAccountBox: {
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 14,
   },
   receiptPreview: {
     width: '100%',
