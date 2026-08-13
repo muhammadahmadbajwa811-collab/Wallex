@@ -16,6 +16,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import type { AppColors } from '@/constants/Colors';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import { useScrollOnFocus } from '@/components/KeyboardScreen';
 
 function useTheme(): AppColors {
   const scheme = useColorScheme();
@@ -65,10 +66,15 @@ export function Label({ children }: { children: React.ReactNode }) {
 
 export function Field(props: TextInputProps) {
   const colors = useTheme();
+  const scrollOnFocus = useScrollOnFocus();
   return (
     <TextInput
       placeholderTextColor={colors.textMuted}
       {...props}
+      onFocus={(e) => {
+        scrollOnFocus();
+        props.onFocus?.(e);
+      }}
       style={[
         styles.input,
         {

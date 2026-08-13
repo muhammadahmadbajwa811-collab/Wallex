@@ -14,6 +14,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 
 import { ensureProfile, updateProfile } from '@/lib/profiles';
+import { clearSessionCache, setSessionCacheUser } from '@/lib/sessionCache';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -143,6 +144,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  useEffect(() => {
+    setSessionCacheUser(session?.user.id ?? null);
+  }, [session?.user.id]);
+
   // Complete OAuth / magic-link / email-confirm when the app is opened via deep link.
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -199,6 +204,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void Linking.getInitialURL().then((url) => void handleUrl(url));
     return () => sub.remove();
   }, []);
+
+  useEffect(() => {
+    setSessionCacheUser(session?.user.id ?? null);
+  }, [session?.user.id]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (!isSupabaseConfigured) {
@@ -344,6 +353,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    clearSessionCache();
     await supabase.auth.signOut();
   }, []);
 

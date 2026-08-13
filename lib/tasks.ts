@@ -1,3 +1,4 @@
+import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 
 export type FinancialTask = {
@@ -31,7 +32,7 @@ export async function listTasks(): Promise<FinancialTask[]> {
     .order('is_done', { ascending: true })
     .order('due_date', { ascending: true, nullsFirst: false });
   if (error) throw new Error(error.message);
-  return (data ?? []).map(mapTask);
+  return cacheSet('tasks', (data ?? []).map(mapTask));
 }
 
 export async function createTask(input: {
@@ -53,15 +54,18 @@ export async function createTask(input: {
     .select('*')
     .single();
   if (error) throw new Error(error.message);
+  cacheInvalidate('tasks');
   return mapTask(data);
 }
 
 export async function toggleTaskDone(id: string, is_done: boolean): Promise<void> {
   const { error } = await supabase.from('financial_tasks').update({ is_done }).eq('id', id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('tasks');
 }
 
 export async function deleteTask(id: string): Promise<void> {
   const { error } = await supabase.from('financial_tasks').delete().eq('id', id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('tasks');
 }

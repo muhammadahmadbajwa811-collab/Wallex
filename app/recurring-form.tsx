@@ -1,17 +1,9 @@
 import { Stack } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { CategoryPicker } from '@/components/CategoryPicker';
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
   ErrorText,
   Field,
@@ -28,6 +20,7 @@ import { createRecurring, listRecurring, setRecurringActive } from '@/lib/budget
 import { clampDayInput } from '@/lib/calendar';
 import { useAuth } from '@/lib/auth';
 import { friendlyDbError } from '@/lib/profiles';
+import { cacheGet } from '@/lib/sessionCache';
 import type { RecurringRule } from '@/types/expense';
 import { useCurrency } from '@/lib/currency';
 
@@ -35,15 +28,17 @@ export default function RecurringFormScreen() {
   const colors = Colors[useColorScheme()];
   const { user } = useAuth();
   const { formatMoney } = useCurrency();
-  const [rules, setRules] = useState<RecurringRule[]>([]);
-  const [accounts, setAccounts] = useState<Account[]>([]);
+  const cachedRules = cacheGet<RecurringRule[]>('recurring');
+  const cachedAccounts = cacheGet<Account[]>('accounts:false');
+  const [rules, setRules] = useState<RecurringRule[]>(cachedRules ?? []);
+  const [accounts, setAccounts] = useState<Account[]>(cachedAccounts ?? []);
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState('Bills');
   const [dayOfMonth, setDayOfMonth] = useState('1');
   const [type, setType] = useState<'expense' | 'income'>('expense');
   const [accountId, setAccountId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(cachedRules === undefined);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -128,10 +123,7 @@ export default function RecurringFormScreen() {
   return (
     <>
       <Stack.Screen options={{ title: 'Recurring' }} />
-      <KeyboardAvoidingView
-        style={[styles.flex, { backgroundColor: colors.background }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content}>
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           <Text style={[styles.section, { color: colors.text }]}>Existing rules</Text>
           {rules.length === 0 ? (
             <Text style={{ color: colors.textMuted, marginBottom: 16 }}>No recurring rules yet.</Text>
@@ -224,14 +216,12 @@ export default function RecurringFormScreen() {
 
           <ErrorText message={error} />
           <PrimaryButton label="Add recurring rule" onPress={onCreate} loading={saving} gradient />
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   content: { padding: 20, paddingBottom: 40 },
   section: { fontSize: 18, fontWeight: '700', marginBottom: 12 },
   ruleRow: {

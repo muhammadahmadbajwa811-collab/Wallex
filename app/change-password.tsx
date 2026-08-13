@@ -1,7 +1,8 @@
 import { Stack } from 'expo-router';
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from 'react-native';
+import { StyleSheet } from 'react-native';
 
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ErrorText, Field, Label, PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -43,14 +44,7 @@ export default function ChangePasswordScreen() {
   return (
     <>
       <Stack.Screen options={{ title: 'Change password' }} />
-      <KeyboardAvoidingView
-        style={[styles.flex, { backgroundColor: colors.background }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}>
-        <ScrollView
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag">
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           <Label>New password</Label>
           <Field
             value={password}
@@ -72,13 +66,11 @@ export default function ChangePasswordScreen() {
           />
           <ErrorText message={error} />
           <PrimaryButton label="Update password" onPress={onSave} loading={saving} gradient />
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   content: { flexGrow: 1, padding: 20, paddingBottom: 48 },
 });

@@ -3,13 +3,25 @@ import { format } from 'date-fns';
 import type { Budget, RecurringRule } from '@/types/expense';
 import { clampDayOfMonth, shouldPostToday } from '@/lib/calendar';
 import { createExpense } from '@/lib/expenses';
+import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 
 export function monthKey(date = new Date()) {
   return format(date, 'yyyy-MM');
 }
 
+function mapBudget(row: Record<string, unknown>, category: string | null): Budget {
+  return {
+    id: String(row.id),
+    user_id: String(row.user_id),
+    month_key: String(row.month_key),
+    amount: Number(row.amount),
+    category,
+  };
+}
+
 export async function getMonthlyBudget(userId: string, key = monthKey()): Promise<Budget | null> {
+  const cacheKey = `budget:month:${userId}:${key}`;
   const primary = await supabase
     .from('budgets')
     .select('*')
@@ -19,13 +31,7 @@ export async function getMonthlyBudget(userId: string, key = monthKey()): Promis
     .maybeSingle();
 
   if (!primary.error && primary.data) {
-    return {
-      id: String(primary.data.id),
-      user_id: String(primary.data.user_id),
-      month_key: String(primary.data.month_key),
-      amount: Number(primary.data.amount),
-      category: null,
-    };
+    return cacheSet(cacheKey, mapBudget(primary.data as Record<string, unknown>, null));
   }
 
   const fallback = await supabase
@@ -37,14 +43,8 @@ export async function getMonthlyBudget(userId: string, key = monthKey()): Promis
     .maybeSingle();
 
   if (fallback.error) throw new Error(fallback.error.message);
-  if (!fallback.data) return null;
-  return {
-    id: String(fallback.data.id),
-    user_id: String(fallback.data.user_id),
-    month_key: String(fallback.data.month_key),
-    amount: Number(fallback.data.amount),
-    category: null,
-  };
+  if (!fallback.data) return cacheSet(cacheKey, null);
+  return cacheSet(cacheKey, mapBudget(fallback.data as Record<string, unknown>, null));
 }
 
 export async function upsertMonthlyBudget(userId: string, amount: number, key = monthKey()) {
@@ -52,6 +52,7 @@ export async function upsertMonthlyBudget(userId: string, amount: number, key = 
   if (existing?.id) {
     const { error } = await supabase.from('budgets').update({ amount, category: '' }).eq('id', existing.id);
     if (error) throw new Error(error.message);
+    cacheInvalidate('budget');
     return;
   }
 
@@ -62,6 +63,7 @@ export async function upsertMonthlyBudget(userId: string, amount: number, key = 
     category: '',
   });
   if (error) throw new Error(error.message);
+  cacheInvalidate('budget');
 }
 
 export async function listCategoryBudgets(userId: string, key = monthKey()): Promise<Budget[]> {
@@ -73,7 +75,7 @@ export async function listCategoryBudgets(userId: string, key = monthKey()): Pro
     .not('category', 'is', null)
     .neq('category', '');
   if (error) throw new Error(error.message);
-  return (data ?? [])
+  const rows = (data ?? [])
     .map((row) => ({
       id: String(row.id),
       user_id: String(row.user_id),
@@ -82,6 +84,7 @@ export async function listCategoryBudgets(userId: string, key = monthKey()): Pro
       category: row.category == null ? null : String(row.category),
     }))
     .filter((row) => Boolean(row.category?.trim()));
+  return cacheSet(`budget:cats:${userId}:${key}`, rows);
 }
 
 export async function upsertCategoryBudget(
@@ -100,6 +103,7 @@ export async function upsertCategoryBudget(
     { onConflict: 'user_id,month_key,category' }
   );
   if (error) throw new Error(error.message);
+  cacheInvalidate('budget');
 }
 
 export async function listRecurring(): Promise<RecurringRule[]> {
@@ -108,19 +112,22 @@ export async function listRecurring(): Promise<RecurringRule[]> {
     .select('*')
     .order('created_at', { ascending: false });
   if (error) throw new Error(error.message);
-  return (data ?? []).map((row) => ({
-    id: String(row.id),
-    user_id: String(row.user_id),
-    title: String(row.title),
-    amount: Number(row.amount),
-    category: String(row.category),
-    account_id: row.account_id == null ? null : String(row.account_id),
-    type: row.type as 'expense' | 'income',
-    day_of_month: Number(row.day_of_month),
-    active: Boolean(row.active),
-    last_generated_month: row.last_generated_month == null ? null : String(row.last_generated_month),
-    is_subscription: Boolean(row.is_subscription),
-  }));
+  return cacheSet(
+    'recurring',
+    (data ?? []).map((row) => ({
+      id: String(row.id),
+      user_id: String(row.user_id),
+      title: String(row.title),
+      amount: Number(row.amount),
+      category: String(row.category),
+      account_id: row.account_id == null ? null : String(row.account_id),
+      type: row.type as 'expense' | 'income',
+      day_of_month: Number(row.day_of_month),
+      active: Boolean(row.active),
+      last_generated_month: row.last_generated_month == null ? null : String(row.last_generated_month),
+      is_subscription: Boolean(row.is_subscription),
+    }))
+  );
 }
 
 export async function createRecurring(input: {
@@ -144,6 +151,7 @@ export async function createRecurring(input: {
     is_subscription: input.is_subscription ?? false,
   });
   if (error) throw new Error(error.message);
+  cacheInvalidate('recurring');
 }
 
 export async function updateRecurring(input: {
@@ -172,16 +180,19 @@ export async function updateRecurring(input: {
     })
     .eq('id', input.id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('recurring');
 }
 
 export async function deleteRecurring(id: string): Promise<void> {
   const { error } = await supabase.from('recurring_rules').delete().eq('id', id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('recurring');
 }
 
 export async function setRecurringActive(id: string, active: boolean): Promise<void> {
   const { error } = await supabase.from('recurring_rules').update({ active }).eq('id', id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('recurring');
 }
 
 let recurringProcessing: Promise<void> | null = null;
@@ -230,6 +241,7 @@ export async function processRecurringForCurrentMonth(userId: string) {
         throw err;
       }
     }
+    cacheInvalidate('recurring');
   })().finally(() => {
     recurringProcessing = null;
   });

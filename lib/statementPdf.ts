@@ -1,4 +1,5 @@
 import { format, parseISO } from 'date-fns';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
@@ -17,6 +18,10 @@ export type StatementMeta = {
   periodLabel: string;
   currencyCode: string;
   generatedAt?: Date;
+  /** Shown under the brand, e.g. Account Statement */
+  docTitle?: string;
+  /** Download name without random ids, e.g. Expense-Tracker-Statement-13-Aug-2026.pdf */
+  filename?: string;
 };
 
 function escapeHtml(value: string) {
@@ -25,6 +30,35 @@ function escapeHtml(value: string) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+export function safeDownloadFilename(name: string) {
+  const trimmed = name.trim() || 'Expense-Tracker-Statement';
+  const withExt = /\.[a-z0-9]+$/i.test(trimmed) ? trimmed : `${trimmed}.pdf`;
+  return withExt
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
+    .replace(/[–—]/g, '-')
+    .replace(/,/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+async function shareNamedPdf(tempUri: string, filename: string, dialogTitle: string) {
+  const safeName = safeDownloadFilename(filename);
+  const dir = tempUri.slice(0, tempUri.lastIndexOf('/') + 1);
+  const dest = `${dir}${safeName}`;
+  if (dest !== tempUri) {
+    await FileSystem.deleteAsync(dest, { idempotent: true });
+    await FileSystem.moveAsync({ from: tempUri, to: dest });
+  }
+  if (await Sharing.isAvailableAsync()) {
+    await Sharing.shareAsync(dest, {
+      mimeType: 'application/pdf',
+      UTI: 'com.adobe.pdf',
+      dialogTitle,
+    });
+  }
 }
 
 function formatPlainAmount(amount: number) {
@@ -60,6 +94,7 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
   const incomeTotal = sumAmounts(onlyIncome(ordered));
   const expenseTotal = sumAmounts(onlyExpenses(ordered));
   const generated = meta.generatedAt ?? new Date();
+  const docTitle = meta.docTitle || 'Account Statement';
 
   const tableRows = ordered
     .map((item) => {
@@ -99,7 +134,7 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Account Statement</title>
+  <title>${escapeHtml(docTitle)} — Expense Tracker</title>
   <style>
     @page { margin: 24px 22px 28px; }
     * { box-sizing: border-box; }
@@ -116,7 +151,7 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
       font-size: 26px;
       font-weight: 800;
       letter-spacing: -0.4px;
-      color: #0f766e;
+      color: #FF6B5B;
       margin: 0;
     }
     .doc-title {
@@ -163,7 +198,7 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
       border-collapse: collapse;
     }
     thead th {
-      background: #0f766e;
+      background: #FF6B5B;
       color: #fff;
       font-size: 12px;
       font-weight: 700;
@@ -190,8 +225,8 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
       font-variant-numeric: tabular-nums;
       font-size: 12px;
     }
-    .credit { color: #0f766e; }
-    .debit { color: #111827; }
+    .credit { color: #16A34A; }
+    .debit { color: #DC2626; }
     .empty {
       text-align: center;
       color: #9ca3af;
@@ -212,7 +247,7 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
     }
     .footer-bar {
       margin-top: 16px;
-      background: #0f766e;
+      background: #FF6B5B;
       color: #fff;
       padding: 12px 14px;
       display: flex;
@@ -235,17 +270,17 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
 <body>
   <div class="sheet">
     <div class="brand">Expense Tracker</div>
-    <div class="doc-title">Account Statement</div>
+    <div class="doc-title">${escapeHtml(docTitle)}</div>
     <div class="holder">Name: <strong>${escapeHtml(meta.accountHolder)}</strong></div>
 
     <div class="summary">
       <div class="summary-card">
         <div class="summary-label">Total debit</div>
-        <div class="summary-value">${formatPlainAmount(expenseTotal)}</div>
+        <div class="summary-value debit">${formatPlainAmount(expenseTotal)}</div>
       </div>
       <div class="summary-card">
         <div class="summary-label">Total credit</div>
-        <div class="summary-value">${formatPlainAmount(incomeTotal)}</div>
+        <div class="summary-value credit">${formatPlainAmount(incomeTotal)}</div>
       </div>
     </div>
 
@@ -286,6 +321,9 @@ export async function exportStatsStatementPdf(
   accountNames: Record<string, string> = {}
 ) {
   const html = buildStatementHtml(rows, meta, accountNames);
+  const filename =
+    meta.filename ||
+    `Expense-Tracker-Statement-${format(meta.generatedAt ?? new Date(), 'd-MMM-yyyy')}.pdf`;
 
   if (Platform.OS === 'web') {
     await Print.printAsync({ html });
@@ -293,11 +331,5 @@ export async function exportStatsStatementPdf(
   }
 
   const file = await Print.printToFileAsync({ html, base64: false });
-  if (await Sharing.isAvailableAsync()) {
-    await Sharing.shareAsync(file.uri, {
-      mimeType: 'application/pdf',
-      UTI: 'com.adobe.pdf',
-      dialogTitle: 'Share account statement',
-    });
-  }
+  await shareNamedPdf(file.uri, filename, filename.replace(/\.pdf$/i, ''));
 }

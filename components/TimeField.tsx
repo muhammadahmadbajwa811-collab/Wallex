@@ -1,11 +1,13 @@
 import { format } from 'date-fns';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   LayoutChangeEvent,
+  PanResponder,
   Pressable,
   StyleSheet,
   Text,
   View,
+  type GestureResponderEvent,
 } from 'react-native';
 import Svg, { Circle, G, Line, Text as SvgText } from 'react-native-svg';
 
@@ -39,11 +41,6 @@ function toValue(hours24: number, minutes: number): string {
   return `${String(hours24).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
 
-function snapMinutes(raw: number, step = 5): number {
-  const snapped = Math.round(raw / step) * step;
-  return snapped === 60 ? 0 : snapped;
-}
-
 type ClockMode = 'hour' | 'minute';
 
 export function TimeField({
@@ -59,18 +56,34 @@ export function TimeField({
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<ClockMode>('hour');
   const [size, setSize] = useState(240);
+  const [dragAngle, setDragAngle] = useState<number | null>(null);
 
   const { hours24, minutes } = useMemo(() => parseTime(value), [value]);
   const isPm = hours24 >= 12;
   const hour12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
 
-  function setHour12(nextHour12: number, nextIsPm = isPm) {
-    const hour = nextHour12 === 12 ? (nextIsPm ? 12 : 0) : nextIsPm ? nextHour12 + 12 : nextHour12;
-    onChange(toValue(hour, minutes));
-  }
+  const clockRef = useRef<View>(null);
+  const originRef = useRef({ x: 0, y: 0, ready: false });
+  const modeRef = useRef(mode);
+  const hoursRef = useRef(hours24);
+  const minutesRef = useRef(minutes);
+  const isPmRef = useRef(isPm);
+  const sizeRef = useRef(size);
+  const onChangeRef = useRef(onChange);
+  const setModeRef = useRef(setMode);
+  const setDragAngleRef = useRef(setDragAngle);
+  modeRef.current = mode;
+  hoursRef.current = hours24;
+  minutesRef.current = minutes;
+  isPmRef.current = isPm;
+  sizeRef.current = size;
+  onChangeRef.current = onChange;
+  setModeRef.current = setMode;
+  setDragAngleRef.current = setDragAngle;
 
-  function setMinutes(next: number) {
-    onChange(toValue(hours24, snapMinutes(next)));
+  function setHour12(nextHour12: number, nextIsPm = isPmRef.current) {
+    const hour = nextHour12 === 12 ? (nextIsPm ? 12 : 0) : nextIsPm ? nextHour12 + 12 : nextHour12;
+    onChangeRef.current(toValue(hour, minutesRef.current));
   }
 
   function setAmPm(nextIsPm: boolean) {
@@ -85,25 +98,61 @@ export function TimeField({
     setSize(Math.min(260, Math.max(200, w)));
   }
 
-  function handleClockPress(locationX: number, locationY: number) {
-    const cx = size / 2;
-    const cy = size / 2;
-    const dx = locationX - cx;
-    const dy = locationY - cy;
+  function applyFromTouch(evt: GestureResponderEvent) {
+    const s = sizeRef.current;
+    const { locationX, locationY, pageX, pageY } = evt.nativeEvent;
+    const origin = originRef.current;
+    const x = origin.ready ? pageX - origin.x : locationX;
+    const y = origin.ready ? pageY - origin.y : locationY;
+    const cx = s / 2;
+    const cy = s / 2;
+    const dx = x - cx;
+    const dy = y - cy;
     let deg = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
     if (deg < 0) deg += 360;
+    setDragAngleRef.current(deg);
 
-    if (mode === 'hour') {
+    if (modeRef.current === 'hour') {
       let hour = Math.round(deg / 30) % 12;
       if (hour === 0) hour = 12;
       setHour12(hour);
-      setMode('minute');
     } else {
-      setMinutes(snapMinutes(Math.round(deg / 6) % 60));
+      const minute = Math.round(deg / 6) % 60;
+      onChangeRef.current(toValue(hoursRef.current, minute));
     }
   }
 
-  const handAngle = mode === 'hour' ? (hour12 % 12) * 30 : (minutes / 60) * 360;
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onStartShouldSetPanResponderCapture: () => true,
+      onMoveShouldSetPanResponderCapture: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
+      onPanResponderGrant: (evt) => {
+        clockRef.current?.measureInWindow((ox, oy) => {
+          originRef.current = { x: ox, y: oy, ready: true };
+        });
+        applyFromTouch(evt);
+      },
+      onPanResponderMove: (evt) => {
+        applyFromTouch(evt);
+      },
+      onPanResponderRelease: () => {
+        setDragAngleRef.current(null);
+        if (modeRef.current === 'hour') {
+          setModeRef.current('minute');
+        }
+      },
+      onPanResponderTerminate: () => {
+        setDragAngleRef.current(null);
+      },
+    })
+  ).current;
+
+  const snappedAngle = mode === 'hour' ? (hour12 % 12) * 30 : (minutes / 60) * 360;
+  const handAngle = dragAngle ?? snappedAngle;
   const radius = size / 2 - 18;
   const handLen = mode === 'hour' ? radius * 0.55 : radius * 0.72;
   const rad = ((handAngle - 90) * Math.PI) / 180;
@@ -200,10 +249,17 @@ export function TimeField({
         </View>
 
         <View style={styles.clockWrap} onLayout={onClockLayout}>
-          <Pressable
-            onPress={(e) => handleClockPress(e.nativeEvent.locationX, e.nativeEvent.locationY)}
+          <View
+            ref={clockRef}
+            collapsable={false}
+            {...panResponder.panHandlers}
+            onLayout={() => {
+              clockRef.current?.measureInWindow((ox, oy) => {
+                originRef.current = { x: ox, y: oy, ready: true };
+              });
+            }}
             style={{ width: size, height: size, alignSelf: 'center' }}>
-            <Svg width={size} height={size}>
+            <Svg width={size} height={size} pointerEvents="none">
               <Circle cx={size / 2} cy={size / 2} r={radius + 8} fill={colors.primarySoft} />
               <Circle
                 cx={size / 2}
@@ -226,10 +282,12 @@ export function TimeField({
                 const tr = ((angle - 90) * Math.PI) / 180;
                 const tx = size / 2 + radius * 0.78 * Math.cos(tr);
                 const ty = size / 2 + radius * 0.78 * Math.sin(tr);
+                const minuteTick = i === 0 ? 0 : i * 5;
+                const nearestMinute = Math.round(minutes / 5) * 5;
                 const selected =
                   mode === 'hour'
                     ? hour12 === (i === 0 ? 12 : i)
-                    : minutes === (i === 0 ? 0 : i * 5);
+                    : (nearestMinute === 60 ? 0 : nearestMinute) === minuteTick;
                 return (
                   <G key={`${mode}-${i}`}>
                     <Circle
@@ -262,11 +320,13 @@ export function TimeField({
               <Circle cx={size / 2} cy={size / 2} r={7} fill={colors.primary} />
               <Circle cx={handX} cy={handY} r={10} fill={colors.primary} />
             </Svg>
-          </Pressable>
+          </View>
         </View>
 
         <Text style={[styles.hint, { color: colors.textMuted }]}>
-          {mode === 'hour' ? 'Tap the clock to set the hour' : 'Tap to set minutes (5‑min steps)'}
+          {mode === 'hour'
+            ? 'Drag around the clock to set the hour'
+            : 'Keep dragging to set minutes'}
         </Text>
 
         <Pressable

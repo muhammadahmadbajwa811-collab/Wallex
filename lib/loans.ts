@@ -1,5 +1,6 @@
 import type { Loan } from '@/types/expense';
 import { adjustAccountBalance } from '@/lib/accounts';
+import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 
 function mapLoan(row: Record<string, unknown>): Loan {
@@ -24,7 +25,7 @@ export async function listLoans(): Promise<Loan[]> {
     .select('*')
     .order('created_at', { ascending: false });
   if (error) throw new Error(error.message);
-  return (data ?? []).map(mapLoan);
+  return cacheSet('loans', (data ?? []).map(mapLoan));
 }
 
 export async function getLoan(id: string): Promise<Loan | null> {
@@ -54,6 +55,7 @@ export async function updateLoan(input: {
     })
     .eq('id', input.id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('loans');
 }
 
 export async function createLoan(input: {
@@ -104,6 +106,7 @@ export async function createLoan(input: {
     }
   }
 
+  cacheInvalidate('loans');
   return mapLoan(data);
 }
 
@@ -148,6 +151,7 @@ export async function addLoanPayment(input: {
   } catch {
     // Keep the payment even if balance sync fails
   }
+  cacheInvalidate('loans');
 }
 
 export function loanTotals(loans: Loan[]) {

@@ -1,6 +1,6 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { Link, useRouter } from 'expo-router';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   Alert,
   Keyboard,
@@ -8,13 +8,13 @@ import {
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ErrorText, Field, Label, PrimaryButton, Subtitle, Title } from '@/components/ui';
 import { FadeInView, SlideUpView } from '@/components/Motion';
 import { GoogleAuthButton } from '@/components/GoogleAuthButton';
@@ -27,7 +27,6 @@ export default function LoginScreen() {
   const colors = Colors[useColorScheme()];
   const { signIn, configured, resendSignupOtp } = useAuth();
   const router = useRouter();
-  const scrollRef = useRef<ScrollView>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -35,10 +34,6 @@ export default function LoginScreen() {
   const [forgotOpen, setForgotOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [resetLoading, setResetLoading] = useState(false);
-
-  function scrollFieldIntoView() {
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
-  }
 
   async function onSubmit() {
     setError(null);
@@ -101,96 +96,84 @@ export default function LoginScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}>
-        <ScrollView
-          ref={scrollRef}
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          showsVerticalScrollIndicator={false}>
-          <FadeInView>
-            <LinearGradient
-              colors={[colors.gradientFrom, colors.gradientTo]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.hero}>
-              <Text style={styles.brand}>Expense Tracker</Text>
-              <Text style={styles.heroText}>
-                Track spending, income, accounts, and loans — all in one place.
-              </Text>
-            </LinearGradient>
-          </FadeInView>
+      <KeyboardScreen contentContainerStyle={styles.content}>
+        <FadeInView>
+          <LinearGradient
+            colors={[colors.gradientFrom, colors.gradientTo]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.hero}>
+            <Text style={styles.brand}>Expense Tracker</Text>
+            <Text style={styles.heroText}>
+              Track spending, income, accounts, and loans — all in one place.
+            </Text>
+          </LinearGradient>
+        </FadeInView>
 
-          <SlideUpView delay={80}>
-            <View style={styles.form}>
-              <Title>Welcome back</Title>
-              <Subtitle>Log in to sync your data securely in the cloud.</Subtitle>
+        <SlideUpView delay={80}>
+          <View style={styles.form}>
+            <Title>Welcome back</Title>
+            <Subtitle>Log in to sync your data securely in the cloud.</Subtitle>
 
-              {!configured ? (
-                <View
-                  style={[
-                    styles.banner,
-                    { backgroundColor: colors.primarySoft, borderColor: colors.primary },
-                  ]}>
-                  <Text style={{ color: colors.primaryDark, fontWeight: '600' }}>
-                    Add your Supabase URL and anon key to `.env` (see `.env.example`), then restart
-                    Expo.
-                  </Text>
-                </View>
-              ) : null}
+            {!configured ? (
+              <View
+                style={[
+                  styles.banner,
+                  { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                ]}>
+                <Text style={{ color: colors.primaryDark, fontWeight: '600' }}>
+                  Add your Supabase URL and anon key to `.env` (see `.env.example`), then restart
+                  Expo.
+                </Text>
+              </View>
+            ) : null}
 
-              <Label>Email</Label>
-              <Field
-                autoCapitalize="none"
-                autoComplete="email"
-                textContentType="emailAddress"
-                keyboardType="email-address"
-                value={email}
-                onChangeText={setEmail}
-                onFocus={scrollFieldIntoView}
-                placeholder="you@email.com"
-                returnKeyType="next"
-              />
+            <Label>Email</Label>
+            <Field
+              autoCapitalize="none"
+              autoComplete="email"
+              textContentType="emailAddress"
+              keyboardType="email-address"
+              value={email}
+              onChangeText={setEmail}
+              placeholder="you@email.com"
+              returnKeyType="next"
+            />
 
-              <Label>Password</Label>
-              <Field
-                secureTextEntry
-                autoComplete="password"
-                textContentType="password"
-                value={password}
-                onChangeText={setPassword}
-                onFocus={scrollFieldIntoView}
-                placeholder="Your password"
-                returnKeyType="done"
-                onSubmitEditing={onSubmit}
-              />
+            <Label>Password</Label>
+            <Field
+              secureTextEntry
+              autoComplete="password"
+              textContentType="password"
+              value={password}
+              onChangeText={setPassword}
+              placeholder="Your password"
+              returnKeyType="done"
+              onSubmitEditing={onSubmit}
+            />
 
-              <Pressable
-                onPress={() => {
-                  setResetEmail(email);
-                  setForgotOpen(true);
-                }}
-                style={styles.forgot}>
-                <Text style={{ color: colors.primary, fontWeight: '700' }}>Forgot password?</Text>
-              </Pressable>
+            <Pressable
+              onPress={() => {
+                setResetEmail(email);
+                setForgotOpen(true);
+              }}
+              style={styles.forgot}>
+              <Text style={{ color: colors.primary, fontWeight: '700' }}>Forgot password?</Text>
+            </Pressable>
 
-              <ErrorText message={error} />
-              <PrimaryButton label="Log in" onPress={onSubmit} loading={loading} gradient />
-              <GoogleAuthButton onError={setError} />
+            <ErrorText message={error} />
+            <PrimaryButton label="Log in" onPress={onSubmit} loading={loading} gradient />
+            <GoogleAuthButton onError={setError} />
 
-              <Text style={[styles.footer, { color: colors.textMuted }]}>
-                New here?{' '}
-                <Link href="/(auth)/signup" style={{ color: colors.primary, fontWeight: '700' }}>
-                  Create an account
-                </Link>
-              </Text>
-            </View>
-          </SlideUpView>
-        </ScrollView>
-      </KeyboardAvoidingView>
+            <Text style={[styles.footer, { color: colors.textMuted }]}>
+              New here?{' '}
+              <Link href="/(auth)/signup" style={{ color: colors.primary, fontWeight: '700' }}>
+                Create an account
+              </Link>
+            </Text>
+          </View>
+        </SlideUpView>
+      </KeyboardScreen>
 
       <Modal
         visible={forgotOpen}
@@ -229,7 +212,6 @@ export default function LoginScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  flex: { flex: 1 },
   content: { flexGrow: 1, paddingBottom: 48 },
   hero: {
     paddingHorizontal: 24,

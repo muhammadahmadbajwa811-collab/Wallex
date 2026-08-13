@@ -12,6 +12,10 @@ type CalendarProps = {
   onDayPress?: (day: { dateString: string }) => void;
   markedDates?: Record<string, { selected?: boolean; selectedColor?: string }>;
   theme?: Record<string, string | undefined>;
+  maxDate?: string;
+  minDate?: string;
+  disableAllTouchEventsForDisabledDays?: boolean;
+  enableSwipeMonths?: boolean;
 };
 
 export function CalendarField({
@@ -21,6 +25,8 @@ export function CalendarField({
   label = 'Date',
   clearable = false,
   emptyLabel = 'No date',
+  maxDate,
+  minDate,
 }: {
   value: string | null;
   onChange: (yyyyMmDd: string) => void;
@@ -28,6 +34,9 @@ export function CalendarField({
   label?: string;
   clearable?: boolean;
   emptyLabel?: string;
+  /** `yyyy-MM-dd` — later days are disabled. */
+  maxDate?: string;
+  minDate?: string;
 }) {
   const colors = Colors[useColorScheme()];
   const [open, setOpen] = useState(false);
@@ -72,7 +81,13 @@ export function CalendarField({
         {Calendar ? (
           <Calendar
             current={calendarValue}
+            minDate={minDate}
+            maxDate={maxDate}
+            enableSwipeMonths
+            disableAllTouchEventsForDisabledDays
             onDayPress={(day) => {
+              if (maxDate && day.dateString > maxDate) return;
+              if (minDate && day.dateString < minDate) return;
               onChange(day.dateString);
               setOpen(false);
             }}

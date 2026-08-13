@@ -1,13 +1,9 @@
 import { Stack } from 'expo-router';
 import { useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-} from 'react-native';
+import { StyleSheet } from 'react-native';
 
 import { CalendarField } from '@/components/CalendarField';
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ErrorText, Field, Label, PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -63,10 +59,7 @@ export default function TaskFormScreen() {
   return (
     <>
       <Stack.Screen options={{ title: 'New task' }} />
-      <KeyboardAvoidingView
-        style={[styles.flex, { backgroundColor: colors.background }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content}>
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           <Label>Title</Label>
           <Field value={title} onChangeText={setTitle} placeholder="e.g. Pay electricity bill" />
 
@@ -91,13 +84,11 @@ export default function TaskFormScreen() {
 
           <ErrorText message={error} />
           <PrimaryButton label="Save task" onPress={onSave} loading={saving} gradient />
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   content: { padding: 20, paddingBottom: 40 },
 });

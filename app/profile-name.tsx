@@ -1,12 +1,8 @@
 import { Stack } from 'expo-router';
 import { useEffect, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-} from 'react-native';
+import { StyleSheet } from 'react-native';
 
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ErrorText, Field, Label, PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -56,10 +52,7 @@ export default function ProfileNameScreen() {
   return (
     <>
       <Stack.Screen options={{ title: 'Update name' }} />
-      <KeyboardAvoidingView
-        style={[styles.flex, { backgroundColor: colors.background }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content}>
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           <Label>Display name</Label>
           <Field
             value={displayName}
@@ -70,13 +63,11 @@ export default function ProfileNameScreen() {
           />
           <ErrorText message={error} />
           <PrimaryButton label="Save name" onPress={onSave} loading={saving} gradient />
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   content: { padding: 20, paddingBottom: 40 },
 });

@@ -3,12 +3,12 @@ import { useMemo, useState } from 'react';
 import {
   Alert,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ScreenHero } from '@/components/ScreenHero';
 import { ErrorText, Field, Label, PrimaryButton } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -74,10 +74,7 @@ export default function CategoriesScreen() {
   return (
     <>
       <Stack.Screen options={{ title: 'Categories' }} />
-      <ScrollView
-        style={[styles.container, { backgroundColor: colors.background }]}
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled">
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
         <ScreenHero title="Categories" subtitle="Add your own labels like Rent or Fuel" compact showBack />
 
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -170,13 +167,12 @@ export default function CategoriesScreen() {
             ))}
           </View>
         </View>
-      </ScrollView>
+      </KeyboardScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
   content: { paddingBottom: 40 },
   card: {
     marginHorizontal: 16,

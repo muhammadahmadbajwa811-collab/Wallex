@@ -17,7 +17,8 @@ import { Card, Field, PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
-import { exportAllExpensesCsv } from '@/lib/export';
+import { useCurrency } from '@/lib/currency';
+import { exportAllUserData } from '@/lib/export';
 import {
   deleteOwnAccount,
   ensureProfile,
@@ -45,6 +46,7 @@ function authProviderLabel(user: { app_metadata?: { provider?: string }; identit
 export default function ProfileScreen() {
   const colors = Colors[useColorScheme()];
   const { user, signOut } = useAuth();
+  const { currency } = useCurrency();
   const router = useRouter();
   const [displayName, setDisplayName] = useState('');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -109,8 +111,12 @@ export default function ProfileScreen() {
   async function onExport() {
     setExporting(true);
     try {
-      await exportAllExpensesCsv();
-      showMessage('Exported', 'Your expenses file is ready.');
+      await exportAllUserData({
+        accountHolder: displayName || user?.email?.split('@')[0] || 'Account holder',
+        email: user?.email,
+        currencyCode: currency,
+      });
+      showMessage('Exported', 'Your PDF statement and CSV backup are ready.');
     } catch (err) {
       showMessage('Error', friendlyDbError(err));
     } finally {

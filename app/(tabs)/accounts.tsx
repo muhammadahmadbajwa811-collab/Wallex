@@ -28,6 +28,7 @@ import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
 import { formatTransactionDescription, listExpensesForAccount } from '@/lib/expenses';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
+import { cacheGet } from '@/lib/sessionCache';
 import type { Expense } from '@/types/expense';
 
 function kindLabel(kind: Account['kind']) {
@@ -60,9 +61,10 @@ export default function AccountsScreen() {
   const router = useRouter();
   const { user } = useAuth();
   const { formatMoney } = useCurrency();
-  const [accounts, setAccounts] = useState<Account[]>([]);
+  const cachedAccounts = cacheGet<Account[]>('accounts:false');
+  const [accounts, setAccounts] = useState<Account[]>(cachedAccounts ?? []);
   const [holderName, setHolderName] = useState('Card holder');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(cachedAccounts === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [menuAccount, setMenuAccount] = useState<Account | null>(null);
@@ -108,7 +110,6 @@ export default function AccountsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      setLoading(true);
       load();
     }, [load])
   );
@@ -187,7 +188,13 @@ export default function AccountsScreen() {
       return;
     }
     let alive = true;
-    setActivityLoading(true);
+    const cached = cacheGet<Expense[]>(`expenses:account:${activeAccount.id}:8`);
+    if (cached) {
+      setActivity(cached);
+      setActivityLoading(false);
+    } else {
+      setActivityLoading(true);
+    }
     listExpensesForAccount(activeAccount.id, 8)
       .then((rows) => {
         if (alive) setActivity(rows);
@@ -309,8 +316,8 @@ export default function AccountsScreen() {
               <View style={[styles.emptyIcon, { backgroundColor: colors.primarySoft }]}>
                 <FontAwesome name="credit-card" size={28} color={colors.primary} />
               </View>
-              <EmptyState
-                title="No accounts yet"
+            <EmptyState
+              title="No accounts yet"
                 body="Add your first bank, wallet, or cash account — it’ll show as a card here."
               />
               <PrimaryButton
@@ -477,10 +484,10 @@ export default function AccountsScreen() {
                               style={[
                                 styles.activityRow,
                                 index < activity.length - 1 && {
-                                  borderBottomWidth: StyleSheet.hairlineWidth,
-                                  borderBottomColor: colors.border,
-                                },
-                              ]}>
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: colors.border,
+                    },
+                  ]}>
                               <View
                                 style={[
                                   styles.activityIcon,
@@ -491,7 +498,7 @@ export default function AccountsScreen() {
                                   size={14}
                                   color={catColor}
                                 />
-                              </View>
+                  </View>
                               <View style={{ flex: 1 }}>
                                 <Text
                                   style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}
@@ -502,8 +509,8 @@ export default function AccountsScreen() {
                                   {tx.spent_at}
                                   {isTransfer ? ' · Transfer' : ''}
                                 </Text>
-                              </View>
-                              <Text
+                  </View>
+                  <Text
                                 style={{
                                   color: isIncome
                                     ? colors.success
@@ -515,12 +522,12 @@ export default function AccountsScreen() {
                                 }}>
                                 {isTransfer ? '' : isIncome ? '+' : '-'}
                                 {formatMoney(tx.amount)}
-                              </Text>
-                            </Pressable>
+                  </Text>
+                  </Pressable>
                           );
                         })
                       )}
-                    </View>
+                </View>
                   ) : null}
                 </>
               )}
@@ -561,12 +568,12 @@ export default function AccountsScreen() {
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.sheetTitle, { color: colors.text }]} numberOfLines={1}>
                     {menuAccount.name}
-                  </Text>
-                  <Text style={[styles.sheetSub, { color: colors.textMuted }]}>
-                    {confirmDelete
-                      ? 'This permanently deletes the account. Transactions stay, but lose this account link.'
+            </Text>
+            <Text style={[styles.sheetSub, { color: colors.textMuted }]}>
+              {confirmDelete
+                ? 'This permanently deletes the account. Transactions stay, but lose this account link.'
                       : `${kindLabel(menuAccount.kind)} · ${formatMoney(menuAccount.balance)}`}
-                  </Text>
+            </Text>
                 </View>
               </View>
             ) : null}

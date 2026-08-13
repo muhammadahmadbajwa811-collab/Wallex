@@ -4,11 +4,9 @@ import { useEffect, useState } from 'react';
 import {
   Alert,
   Image,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -19,6 +17,7 @@ import { TimeField, nowTimeValue } from '@/components/TimeField';
 import { CategoryPicker } from '@/components/CategoryPicker';
 import { AccountIcon } from '@/components/AccountIcon';
 import { BankPickerModal } from '@/components/BankPickerModal';
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
   ErrorText,
   Field,
@@ -277,10 +276,7 @@ export default function ExpenseFormScreen() {
   return (
     <>
       <Stack.Screen options={{ title }} />
-      <KeyboardAvoidingView
-        style={[styles.flex, { backgroundColor: colors.background }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           {!editingId ? (
             <View style={styles.typeRow}>
               {(['expense', 'income'] as const).map((t) => {
@@ -416,7 +412,7 @@ export default function ExpenseFormScreen() {
             </Text>
           </Pressable>
 
-          <CalendarField value={spentAt} onChange={setSpentAt} />
+          <CalendarField value={spentAt} onChange={setSpentAt} maxDate={toDateInputValue(new Date())} />
           <TimeField value={spentTime} onChange={setSpentTime} />
 
           <Label>Note (optional)</Label>
@@ -453,8 +449,7 @@ export default function ExpenseFormScreen() {
               <PrimaryButton label="Delete" variant="danger" onPress={onDelete} loading={deleting} />
             </View>
           ) : null}
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardScreen>
 
       <Modal
         visible={confirmDeleteOpen}

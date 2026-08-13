@@ -1,3 +1,4 @@
+import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 
 export type Goal = {
@@ -32,7 +33,7 @@ export async function listGoals(): Promise<Goal[]> {
     .select('*')
     .order('created_at', { ascending: false });
   if (error) throw new Error(error.message);
-  return (data ?? []).map(mapGoal);
+  return cacheSet('goals', (data ?? []).map(mapGoal));
 }
 
 export async function createGoal(input: {
@@ -59,6 +60,7 @@ export async function createGoal(input: {
     .select('*')
     .single();
   if (error) throw new Error(error.message);
+  cacheInvalidate('goals');
   return mapGoal(data);
 }
 
@@ -73,11 +75,13 @@ export async function addToGoal(id: string, amount: number): Promise<void> {
     .update({ saved_amount: saved, status })
     .eq('id', id);
   if (up) throw new Error(up.message);
+  cacheInvalidate('goals');
 }
 
 export async function deleteGoal(id: string): Promise<void> {
   const { error } = await supabase.from('goals').delete().eq('id', id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('goals');
 }
 
 export function goalProgress(goal: Goal): number {

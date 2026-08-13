@@ -18,6 +18,7 @@ import { BouncePressable, FadeInView, PopInView, SlideUpView } from '@/component
 import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { formatTimeDisplay } from '@/components/TimeField';
 import { getCategoryColor, getCategoryIcon, isIncomeOnlyCategory } from '@/constants/Categories';
+import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts, totalBalance } from '@/lib/accounts';
@@ -28,6 +29,7 @@ import { getPeriodTotals, listExpensesInRange, formatTransactionDescription } fr
 import { notifyBudgetWarning, refreshMoneyReminders } from '@/lib/notifications';
 import { clearOfflineDrafts, listOfflineDrafts, syncOfflineDrafts } from '@/lib/offline';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
+import { cacheGet } from '@/lib/sessionCache';
 import type { Budget, Expense } from '@/types/expense';
 import { showMessage } from '@/lib/uiFeedback';
 
@@ -62,26 +64,53 @@ function groupByDay(rows: Expense[]) {
   }));
 }
 
+function sortExpensesNewest(rows: Expense[]) {
+  return [...rows].sort((a, b) => {
+    if (a.spent_at === b.spent_at) return b.created_at.localeCompare(a.created_at);
+    return b.spent_at.localeCompare(a.spent_at);
+  });
+}
+
 export default function HomeScreen() {
   const colors = Colors[useColorScheme()];
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { session, user } = useAuth();
   const { formatMoney } = useCurrency();
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [accountNames, setAccountNames] = useState<Record<string, string>>({});
-  const [netWorth, setNetWorth] = useState(0);
-  const [budgetAmount, setBudgetAmount] = useState<number | null>(null);
-  const [categoryBudgets, setCategoryBudgets] = useState<Budget[]>([]);
+  const now = new Date();
+  const rangeStart = format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd');
+  const rangeEnd = format(endOfMonth(now), 'yyyy-MM-dd');
+  const monthKeyNow = format(now, 'yyyy-MM');
+  const cachedExpenses = cacheGet<Expense[]>(`expenses:${rangeStart}:${rangeEnd}`);
+  const cachedAccounts = cacheGet<Account[]>('accounts:false');
+  const cachedBudget = user
+    ? cacheGet<Budget | null>(`budget:month:${user.id}:${monthKeyNow}`)
+    : undefined;
+  const cachedCatBudgets = user
+    ? cacheGet<Budget[]>(`budget:cats:${user.id}:${monthKeyNow}`)
+    : undefined;
+  const hasSnapshot = cachedExpenses !== undefined || cachedAccounts !== undefined;
+
+  const [expenses, setExpenses] = useState<Expense[]>(() =>
+    cachedExpenses ? sortExpensesNewest(cachedExpenses) : []
+  );
+  const [accountNames, setAccountNames] = useState<Record<string, string>>(() =>
+    cachedAccounts ? Object.fromEntries(cachedAccounts.map((a) => [a.id, a.name])) : {}
+  );
+  const [netWorth, setNetWorth] = useState(() => (cachedAccounts ? totalBalance(cachedAccounts) : 0));
+  const [budgetAmount, setBudgetAmount] = useState<number | null>(
+    cachedBudget === undefined ? null : cachedBudget?.amount ?? null
+  );
+  const [categoryBudgets, setCategoryBudgets] = useState<Budget[]>(cachedCatBudgets ?? []);
   const [pendingDrafts, setPendingDrafts] = useState(0);
   const [syncingDrafts, setSyncingDrafts] = useState(false);
   const [displayName, setDisplayName] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!hasSnapshot);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const hasLoadedOnce = useRef(false);
+  const hasLoadedOnce = useRef(hasSnapshot);
 
   const load = useCallback(
     async (opts?: { soft?: boolean }) => {
@@ -104,10 +133,7 @@ export default function HomeScreen() {
           listOfflineDrafts().catch(() => []),
         ]);
 
-        const sorted = [...rangeRows].sort((a, b) => {
-          if (a.spent_at === b.spent_at) return b.created_at.localeCompare(a.created_at);
-          return b.spent_at.localeCompare(a.spent_at);
-        });
+        const sorted = sortExpensesNewest(rangeRows);
 
         setExpenses(sorted);
         setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
@@ -135,10 +161,7 @@ export default function HomeScreen() {
             listExpensesInRange(rangeStart, rangeEnd),
             listOfflineDrafts().catch(() => []),
           ]);
-          const freshSorted = [...freshRows].sort((a, b) => {
-            if (a.spent_at === b.spent_at) return b.created_at.localeCompare(a.created_at);
-            return b.spent_at.localeCompare(a.spent_at);
-          });
+          const freshSorted = sortExpensesNewest(freshRows);
           setExpenses(freshSorted);
           setPendingDrafts(left.length);
         } else {

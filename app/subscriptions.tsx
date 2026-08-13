@@ -37,6 +37,7 @@ import { createRecurring, deleteRecurring, listRecurring, setRecurringActive, up
 import { clampDayInput } from '@/lib/calendar';
 import { useCurrency } from '@/lib/currency';
 import { friendlyDbError } from '@/lib/profiles';
+import { cacheGet } from '@/lib/sessionCache';
 import { confirmAction } from '@/lib/uiFeedback';
 import type { RecurringRule } from '@/types/expense';
 
@@ -48,9 +49,13 @@ export default function SubscriptionsScreen() {
   const colors = Colors[useColorScheme()];
   const { user } = useAuth();
   const { formatMoney } = useCurrency();
-  const [rules, setRules] = useState<RecurringRule[]>([]);
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedRules = cacheGet<RecurringRule[]>('recurring');
+  const cachedAccounts = cacheGet<Account[]>('accounts:false');
+  const [rules, setRules] = useState<RecurringRule[]>(() =>
+    (cachedRules ?? []).filter(isSubscription)
+  );
+  const [accounts, setAccounts] = useState<Account[]>(cachedAccounts ?? []);
+  const [loading, setLoading] = useState(cachedRules === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -86,7 +91,6 @@ export default function SubscriptionsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      setLoading(true);
       load();
     }, [load])
   );

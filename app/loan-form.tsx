@@ -1,17 +1,9 @@
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { CalendarField } from '@/components/CalendarField';
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
   ErrorText,
   Field,
@@ -235,6 +227,10 @@ export default function LoanFormScreen() {
       setError('Choose an account for this payment.');
       return;
     }
+    if (paidAt > toDateInputValue(new Date())) {
+      setError('Payment date cannot be in the future.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -272,10 +268,7 @@ export default function LoanFormScreen() {
     return (
       <>
         <Stack.Screen options={{ title: `Payment — ${loan.person_name}` }} />
-        <KeyboardAvoidingView
-          style={[styles.flex, { backgroundColor: colors.background }]}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <ScrollView contentContainerStyle={styles.content}>
+        <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
             <Text style={[styles.remaining, { color: colors.textMuted }]}>
               Remaining: {formatMoney(loan.remaining)}
             </Text>
@@ -291,15 +284,19 @@ export default function LoanFormScreen() {
               colors={colors}
             />
 
-            <CalendarField value={paidAt} onChange={setPaidAt} label="Payment date" />
+            <CalendarField
+              value={paidAt}
+              onChange={setPaidAt}
+              label="Payment date"
+              maxDate={toDateInputValue(new Date())}
+            />
 
             <Label>Note (optional)</Label>
             <Field value={note} onChangeText={setNote} placeholder="Payment note" />
 
             <ErrorText message={error} />
             <PrimaryButton label="Record payment" onPress={onSavePayment} loading={saving} gradient />
-          </ScrollView>
-        </KeyboardAvoidingView>
+        </KeyboardScreen>
       </>
     );
   }
@@ -320,10 +317,7 @@ export default function LoanFormScreen() {
     return (
       <>
         <Stack.Screen options={{ title: 'Edit loan' }} />
-        <KeyboardAvoidingView
-          style={[styles.flex, { backgroundColor: colors.background }]}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
             <Text style={[styles.remaining, { color: colors.textMuted }]}>
               {direction === 'lent' ? 'Lent' : 'Borrowed'} · {formatMoney(loan.amount)} original ·{' '}
               {formatMoney(loan.remaining)} left
@@ -354,8 +348,7 @@ export default function LoanFormScreen() {
 
             <ErrorText message={error} />
             <PrimaryButton label="Save changes" onPress={onSaveEdit} loading={saving} gradient />
-          </ScrollView>
-        </KeyboardAvoidingView>
+        </KeyboardScreen>
       </>
     );
   }
@@ -363,10 +356,7 @@ export default function LoanFormScreen() {
   return (
     <>
       <Stack.Screen options={{ title: 'Add loan' }} />
-      <KeyboardAvoidingView
-        style={[styles.flex, { backgroundColor: colors.background }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           <Label>Person</Label>
           <Field value={personName} onChangeText={setPersonName} placeholder="Who lent/borrowed?" />
 
@@ -448,8 +438,7 @@ export default function LoanFormScreen() {
 
           <ErrorText message={error} />
           <PrimaryButton label="Create loan" onPress={onSaveCreate} loading={saving} gradient />
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardScreen>
     </>
   );
 }

@@ -1,17 +1,10 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { Link, useRouter } from 'expo-router';
-import { useRef, useState } from 'react';
-import {
-  Keyboard,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { useState } from 'react';
+import { Keyboard, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ErrorText, Field, Label, PrimaryButton, Subtitle, Title } from '@/components/ui';
 import { GoogleAuthButton } from '@/components/GoogleAuthButton';
 import Colors from '@/constants/Colors';
@@ -24,16 +17,11 @@ export default function SignupScreen() {
   const colors = Colors[useColorScheme()];
   const { signUp } = useAuth();
   const router = useRouter();
-  const scrollRef = useRef<ScrollView>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-
-  function scrollFieldIntoView() {
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
-  }
 
   async function onSubmit() {
     setError(null);
@@ -79,87 +67,73 @@ export default function SignupScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}>
-        <ScrollView
-          ref={scrollRef}
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          showsVerticalScrollIndicator={false}>
-          <LinearGradient
-            colors={[colors.gradientFrom, colors.accent]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.hero}>
-            <Text style={styles.heroTitle}>Join free</Text>
-            <Text style={styles.heroSub}>Cloud sync · budgets · accounts · loans</Text>
-          </LinearGradient>
+      <KeyboardScreen contentContainerStyle={styles.content}>
+        <LinearGradient
+          colors={[colors.gradientFrom, colors.accent]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.hero}>
+          <Text style={styles.heroTitle}>Join free</Text>
+          <Text style={styles.heroSub}>Cloud sync · budgets · accounts · loans</Text>
+        </LinearGradient>
 
-          <View style={styles.form}>
-            <Title>Create account</Title>
-            <Subtitle>Track spending, income, and budgets in one place.</Subtitle>
+        <View style={styles.form}>
+          <Title>Create account</Title>
+          <Subtitle>Track spending, income, and budgets in one place.</Subtitle>
 
-            <Label>Email</Label>
-            <Field
-              autoCapitalize="none"
-              keyboardType="email-address"
-              autoComplete="email"
-              textContentType="emailAddress"
-              value={email}
-              onChangeText={setEmail}
-              onFocus={scrollFieldIntoView}
-              placeholder="you@email.com"
-              returnKeyType="next"
-            />
+          <Label>Email</Label>
+          <Field
+            autoCapitalize="none"
+            keyboardType="email-address"
+            autoComplete="email"
+            textContentType="emailAddress"
+            value={email}
+            onChangeText={setEmail}
+            placeholder="you@email.com"
+            returnKeyType="next"
+          />
 
-            <Label>Password</Label>
-            <Field
-              secureTextEntry
-              autoComplete="new-password"
-              textContentType="newPassword"
-              value={password}
-              onChangeText={setPassword}
-              onFocus={scrollFieldIntoView}
-              placeholder={PASSWORD_HINT}
-              returnKeyType="next"
-            />
+          <Label>Password</Label>
+          <Field
+            secureTextEntry
+            autoComplete="new-password"
+            textContentType="newPassword"
+            value={password}
+            onChangeText={setPassword}
+            placeholder={PASSWORD_HINT}
+            returnKeyType="next"
+          />
 
-            <Label>Confirm password</Label>
-            <Field
-              secureTextEntry
-              autoComplete="new-password"
-              textContentType="newPassword"
-              value={confirm}
-              onChangeText={setConfirm}
-              onFocus={scrollFieldIntoView}
-              placeholder="Repeat password"
-              returnKeyType="done"
-              onSubmitEditing={onSubmit}
-            />
+          <Label>Confirm password</Label>
+          <Field
+            secureTextEntry
+            autoComplete="new-password"
+            textContentType="newPassword"
+            value={confirm}
+            onChangeText={setConfirm}
+            placeholder="Repeat password"
+            returnKeyType="done"
+            onSubmitEditing={onSubmit}
+          />
 
-            <ErrorText message={error} />
-            <PrimaryButton label="Sign up" onPress={onSubmit} loading={loading} gradient />
-            <GoogleAuthButton label="Sign up with Google" onError={setError} />
+          <ErrorText message={error} />
+          <PrimaryButton label="Sign up" onPress={onSubmit} loading={loading} gradient />
+          <GoogleAuthButton label="Sign up with Google" onError={setError} />
 
-            <Text style={[styles.footer, { color: colors.textMuted }]}>
-              Already have an account?{' '}
-              <Link href="/(auth)/login" style={{ color: colors.primary, fontWeight: '700' }}>
-                Log in
-              </Link>
-            </Text>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+          <Text style={[styles.footer, { color: colors.textMuted }]}>
+            Already have an account?{' '}
+            <Link href="/(auth)/login" style={{ color: colors.primary, fontWeight: '700' }}>
+              Log in
+            </Link>
+          </Text>
+        </View>
+      </KeyboardScreen>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  flex: { flex: 1 },
   content: { flexGrow: 1, paddingBottom: 48 },
   hero: {
     marginHorizontal: 24,

@@ -39,9 +39,11 @@ import {
   listExpensesInRange,
   onlyExpenses,
   onlyIncome,
+  peekCachedExpensesInRange,
   sumAmounts,
 } from '@/lib/expenses';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
+import { cacheGet } from '@/lib/sessionCache';
 import type { Expense } from '@/types/expense';
 
 type Period = 'daily' | 'weekly' | 'monthly';
@@ -95,9 +97,14 @@ export default function SummaryScreen() {
   const [period, setPeriod] = useState<Period>('daily');
   const [tab, setTab] = useState<TabType>('expenses');
   const [month, setMonth] = useState(() => startOfMonth(new Date()));
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [accountNames, setAccountNames] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
+  const todayKey = format(startOfDay(new Date()), 'yyyy-MM-dd');
+  const cachedToday = peekCachedExpensesInRange(todayKey, todayKey);
+  const cachedAccounts = cacheGet<{ id: string; name: string }[]>('accounts:false');
+  const [expenses, setExpenses] = useState<Expense[]>(cachedToday ?? []);
+  const [accountNames, setAccountNames] = useState<Record<string, string>>(() =>
+    cachedAccounts ? Object.fromEntries(cachedAccounts.map((a) => [a.id, a.name])) : {}
+  );
+  const [loading, setLoading] = useState(cachedToday === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -122,6 +129,13 @@ export default function SummaryScreen() {
         end = format(endOfMonth(month), 'yyyy-MM-dd');
       }
 
+      const cachedRows = peekCachedExpensesInRange(start, end);
+      if (cachedRows) setExpenses(cachedRows);
+      const cachedAccts = cacheGet<{ id: string; name: string }[]>('accounts:false');
+      if (cachedAccts) {
+        setAccountNames(Object.fromEntries(cachedAccts.map((a) => [a.id, a.name])));
+      }
+
       const [data, accounts] = await Promise.all([
         listExpensesInRange(start, end),
         listAccounts().catch(() => []),
@@ -139,7 +153,6 @@ export default function SummaryScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      setLoading(true);
       load();
     }, [load])
   );
@@ -281,6 +294,12 @@ export default function SummaryScreen() {
         'Account holder';
 
       const { exportStatsStatementPdf } = await import('@/lib/statementPdf');
+      const filename =
+        period === 'daily'
+          ? `Expense-Tracker-Statement-${format(new Date(), 'd-MMM-yyyy')}.pdf`
+          : period === 'weekly'
+            ? `Expense-Tracker-Statement-${format(startOfWeek(new Date(), { weekStartsOn: 1 }), 'd-MMM')}-to-${format(endOfWeek(new Date(), { weekStartsOn: 1 }), 'd-MMM-yyyy')}.pdf`
+            : `Expense-Tracker-Statement-${format(month, 'MMMM-yyyy')}.pdf`;
       await exportStatsStatementPdf(
         expenses,
         {
@@ -288,6 +307,7 @@ export default function SummaryScreen() {
           email: user?.email,
           periodLabel: periodSubtitle,
           currencyCode: currency,
+          filename,
         },
         accountNames
       );

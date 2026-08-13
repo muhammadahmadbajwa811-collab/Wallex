@@ -26,14 +26,16 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { useCurrency } from '@/lib/currency';
 import { addToGoal, deleteGoal, goalProgress, listGoals, type Goal } from '@/lib/goals';
 import { friendlyDbError } from '@/lib/profiles';
+import { cacheGet } from '@/lib/sessionCache';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
 
 export default function GoalsScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const { formatMoney } = useCurrency();
-  const [goals, setGoals] = useState<Goal[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedGoals = cacheGet<Goal[]>('goals');
+  const [goals, setGoals] = useState<Goal[]>(cachedGoals ?? []);
+  const [loading, setLoading] = useState(cachedGoals === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedGoal, setSelectedGoal] = useState<Goal | null>(null);
@@ -55,7 +57,6 @@ export default function GoalsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      setLoading(true);
       load();
     }, [load])
   );

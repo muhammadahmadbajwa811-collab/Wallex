@@ -3,10 +3,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
   Keyboard,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -15,6 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ErrorText, PrimaryButton, Subtitle, Title } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -36,7 +34,6 @@ export default function VerifyEmailScreen() {
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
   const [cooldown, setCooldown] = useState(RESEND_SECONDS);
-  const scrollRef = useRef<ScrollView>(null);
   const inputRefs = useRef<(TextInputType | null)[]>([]);
   const submittingRef = useRef(false);
 
@@ -137,112 +134,98 @@ export default function VerifyEmailScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}>
-        <ScrollView
-          ref={scrollRef}
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          showsVerticalScrollIndicator={false}>
-          <LinearGradient
-            colors={[colors.gradientFrom, colors.accent]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.hero}>
-            <Text style={styles.heroTitle}>Verify email</Text>
-            <Text style={styles.heroSub}>Enter the 6-digit code we sent you</Text>
-          </LinearGradient>
+      <KeyboardScreen contentContainerStyle={styles.content}>
+        <LinearGradient
+          colors={[colors.gradientFrom, colors.accent]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.hero}>
+          <Text style={styles.heroTitle}>Verify email</Text>
+          <Text style={styles.heroSub}>Enter the 6-digit code we sent you</Text>
+        </LinearGradient>
 
-          <View style={styles.form}>
-            <Title>Check your inbox</Title>
-            <Subtitle>
-              We sent a confirmation code to{'\n'}
-              <Text style={{ fontWeight: '700', color: colors.text }}>{email}</Text>
-            </Subtitle>
+        <View style={styles.form}>
+          <Title>Check your inbox</Title>
+          <Subtitle>
+            We sent a confirmation code to{'\n'}
+            <Text style={{ fontWeight: '700', color: colors.text }}>{email}</Text>
+          </Subtitle>
 
-            <Text style={[styles.label, { color: colors.text }]}>Confirmation code</Text>
-            <View style={styles.otpRow}>
-              {digits.map((digit, index) => {
-                const focusedHint = digit || index === digits.findIndex((d) => !d);
-                return (
-                  <TextInput
-                    key={index}
-                    ref={(el) => {
-                      inputRefs.current[index] = el;
-                    }}
-                    value={digit}
-                    onChangeText={(t) => updateDigit(index, t)}
-                    onKeyPress={({ nativeEvent }) => onKeyPress(index, nativeEvent.key)}
-                    onFocus={() => {
-                      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
-                    }}
-                    keyboardType="number-pad"
-                    textContentType={index === 0 ? 'oneTimeCode' : 'none'}
-                    autoComplete={index === 0 ? 'one-time-code' : 'off'}
-                    maxLength={index === 0 ? OTP_LENGTH : 1}
-                    selectTextOnFocus
-                    style={[
-                      styles.otpBox,
-                      {
-                        color: colors.text,
-                        backgroundColor: colors.card,
-                        borderColor: focusedHint ? colors.primary : colors.border,
-                      },
-                    ]}
-                  />
-                );
-              })}
-            </View>
-
-            <ErrorText message={error} />
-            <PrimaryButton
-              label={loading ? 'Verifying…' : 'Confirm email'}
-              onPress={() => onVerify()}
-              loading={loading}
-              gradient
-            />
-
-            <View style={styles.resendBlock}>
-              {cooldown > 0 ? (
-                <View
+          <Text style={[styles.label, { color: colors.text }]}>Confirmation code</Text>
+          <View style={styles.otpRow}>
+            {digits.map((digit, index) => {
+              const focusedHint = digit || index === digits.findIndex((d) => !d);
+              return (
+                <TextInput
+                  key={index}
+                  ref={(el) => {
+                    inputRefs.current[index] = el;
+                  }}
+                  value={digit}
+                  onChangeText={(t) => updateDigit(index, t)}
+                  onKeyPress={({ nativeEvent }) => onKeyPress(index, nativeEvent.key)}
+                  keyboardType="number-pad"
+                  textContentType={index === 0 ? 'oneTimeCode' : 'none'}
+                  autoComplete={index === 0 ? 'one-time-code' : 'off'}
+                  maxLength={index === 0 ? OTP_LENGTH : 1}
+                  selectTextOnFocus
                   style={[
-                    styles.timerChip,
-                    { backgroundColor: colors.primarySoft, borderColor: colors.primary },
-                  ]}>
-                  <Text style={[styles.timerText, { color: colors.primary }]}>{timerLabel}</Text>
-                  <Text style={{ color: colors.textMuted, fontSize: 13, marginTop: 2 }}>
-                    Resend available after timer
-                  </Text>
-                </View>
-              ) : (
-                <Pressable onPress={onResend} disabled={resending} style={styles.resend}>
-                  <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 15 }}>
-                    {resending ? 'Sending…' : 'Resend code'}
-                  </Text>
-                </Pressable>
-              )}
-            </View>
-
-            <Text style={[styles.hint, { color: colors.textMuted }]}>
-              No email? Check spam, wait for the timer, then resend. Gmail SMTP can delay a minute.
-            </Text>
-
-            <Pressable onPress={() => router.replace('/(auth)/login')} style={styles.back}>
-              <Text style={{ color: colors.textMuted, fontWeight: '600' }}>Back to log in</Text>
-            </Pressable>
+                    styles.otpBox,
+                    {
+                      color: colors.text,
+                      backgroundColor: colors.card,
+                      borderColor: focusedHint ? colors.primary : colors.border,
+                    },
+                  ]}
+                />
+              );
+            })}
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+
+          <ErrorText message={error} />
+          <PrimaryButton
+            label={loading ? 'Verifying…' : 'Confirm email'}
+            onPress={() => onVerify()}
+            loading={loading}
+            gradient
+          />
+
+          <View style={styles.resendBlock}>
+            {cooldown > 0 ? (
+              <View
+                style={[
+                  styles.timerChip,
+                  { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                ]}>
+                <Text style={[styles.timerText, { color: colors.primary }]}>{timerLabel}</Text>
+                <Text style={{ color: colors.textMuted, fontSize: 13, marginTop: 2 }}>
+                  Resend available after timer
+                </Text>
+              </View>
+            ) : (
+              <Pressable onPress={onResend} disabled={resending} style={styles.resend}>
+                <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 15 }}>
+                  {resending ? 'Sending…' : 'Resend code'}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+
+          <Text style={[styles.hint, { color: colors.textMuted }]}>
+            No email? Check spam, wait for the timer, then resend. Gmail SMTP can delay a minute.
+          </Text>
+
+          <Pressable onPress={() => router.replace('/(auth)/login')} style={styles.back}>
+            <Text style={{ color: colors.textMuted, fontWeight: '600' }}>Back to log in</Text>
+          </Pressable>
+        </View>
+      </KeyboardScreen>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  flex: { flex: 1 },
   content: { flexGrow: 1, paddingBottom: 48 },
   hero: {
     marginHorizontal: 24,

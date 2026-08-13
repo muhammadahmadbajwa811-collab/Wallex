@@ -11,7 +11,7 @@ import type { ThemeMode } from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
 import { CURRENCIES, getCurrencyInfo, useCurrency, type CurrencyCode } from '@/lib/currency';
-import { exportAllExpensesCsv } from '@/lib/export';
+import { exportAllUserData } from '@/lib/export';
 import { clearOnboardingComplete } from '@/lib/onboarding';
 import { ensureProfile, updateProfile, friendlyDbError } from '@/lib/profiles';
 import { ensureNotificationPermissions, scheduleDailyExpenseReminder } from '@/lib/notifications';
@@ -142,8 +142,14 @@ export default function SettingsScreen() {
   async function onExport() {
     setExporting(true);
     try {
-      await exportAllExpensesCsv();
-      showMessage('Exported', 'Your expenses file is ready.');
+      const profile = user ? await ensureProfile(user.id).catch(() => null) : null;
+      await exportAllUserData({
+        accountHolder:
+          profile?.display_name?.trim() || user?.email?.split('@')[0] || 'Account holder',
+        email: user?.email,
+        currencyCode: currency,
+      });
+      showMessage('Exported', 'Your PDF statement and CSV backup are ready.');
     } catch (err) {
       showMessage('Error', friendlyDbError(err));
     } finally {

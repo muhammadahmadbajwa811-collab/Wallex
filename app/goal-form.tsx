@@ -1,16 +1,9 @@
 import { Stack } from 'expo-router';
 import { useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-} from 'react-native';
+import { StyleSheet, Switch, Text, View } from 'react-native';
 
 import { CalendarField } from '@/components/CalendarField';
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ErrorText, Field, Label, PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -71,10 +64,7 @@ export default function GoalFormScreen() {
   return (
     <>
       <Stack.Screen options={{ title: 'New goal' }} />
-      <KeyboardAvoidingView
-        style={[styles.flex, { backgroundColor: colors.background }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content}>
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           <Label>Goal title</Label>
           <Field value={title} onChangeText={setTitle} placeholder="e.g. Emergency fund" />
 
@@ -117,14 +107,12 @@ export default function GoalFormScreen() {
 
           <ErrorText message={error} />
           <PrimaryButton label="Save goal" onPress={onSave} loading={saving} gradient />
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   content: { padding: 20, paddingBottom: 40 },
   switchRow: {
     flexDirection: 'row',

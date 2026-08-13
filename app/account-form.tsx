@@ -1,15 +1,8 @@
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
   ErrorText,
   Field,
@@ -137,10 +130,7 @@ export default function AccountFormScreen() {
   return (
     <>
       <Stack.Screen options={{ title: isEdit ? 'Edit account' : 'Add account' }} />
-      <KeyboardAvoidingView
-        style={[styles.flex, { backgroundColor: colors.background }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           {!isEdit ? (
             <>
               <Label>Choose bank or wallet</Label>
@@ -261,14 +251,12 @@ export default function AccountFormScreen() {
             loading={saving}
             gradient
           />
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   content: { padding: 20, paddingBottom: 40 },
   editHeader: {
     flexDirection: 'row',

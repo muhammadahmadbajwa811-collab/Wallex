@@ -1,16 +1,9 @@
 import { Stack } from 'expo-router';
 import { useEffect, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { CalendarField } from '@/components/CalendarField';
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
   ErrorText,
   Field,
@@ -106,6 +99,10 @@ export default function TransferFormScreen() {
       setError('You must be logged in.');
       return;
     }
+    if (date > toDateInputValue(new Date())) {
+      setError('Date cannot be in the future.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -128,10 +125,7 @@ export default function TransferFormScreen() {
   return (
     <>
       <Stack.Screen options={{ title: 'Transfer' }} />
-      <KeyboardAvoidingView
-        style={[styles.flex, { backgroundColor: colors.background }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           {accounts.length < 2 ? (
             <Text style={{ color: colors.textMuted, marginBottom: 16 }}>
               Add at least two accounts to transfer between them.
@@ -146,7 +140,7 @@ export default function TransferFormScreen() {
           <Label>Amount</Label>
           <Field value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0" />
 
-          <CalendarField value={date} onChange={setDate} />
+          <CalendarField value={date} onChange={setDate} maxDate={toDateInputValue(new Date())} />
 
           <Label>Note (optional)</Label>
           <Field value={note} onChangeText={setNote} placeholder="Transfer note" />
@@ -159,14 +153,12 @@ export default function TransferFormScreen() {
             disabled={accounts.length < 2}
             gradient
           />
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardScreen>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   content: { padding: 20, paddingBottom: 40 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
   chip: {

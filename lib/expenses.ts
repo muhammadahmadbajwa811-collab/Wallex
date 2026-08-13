@@ -9,6 +9,7 @@ import {
 } from 'date-fns';
 
 import { adjustAccountBalance } from '@/lib/accounts';
+import { cacheFindByPrefix, cacheGet, cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 import type { Expense, ExpenseInsert, ExpenseUpdate, TxType } from '@/types/expense';
 
@@ -76,7 +77,29 @@ export async function listExpenses(limit = 150): Promise<Expense[]> {
     .limit(limit);
 
   if (error) throw new Error(error.message);
-  return (data ?? []).map(mapExpense);
+  return cacheSet(`expenses:recent:${limit}`, (data ?? []).map(mapExpense));
+}
+
+/** Full ledger for backups. Not cached. */
+export async function listAllExpenses(max = 10000): Promise<Expense[]> {
+  const pageSize = 1000;
+  const all: Expense[] = [];
+  let from = 0;
+  while (all.length < max) {
+    const to = Math.min(from + pageSize - 1, max - 1);
+    const { data, error } = await supabase
+      .from('expenses')
+      .select('*')
+      .order('spent_at', { ascending: false })
+      .order('created_at', { ascending: false })
+      .range(from, to);
+    if (error) throw new Error(error.message);
+    const rows = (data ?? []).map(mapExpense);
+    all.push(...rows);
+    if (rows.length < pageSize) break;
+    from += pageSize;
+  }
+  return all;
 }
 
 export async function listExpensesInRange(startDate: string, endDate: string): Promise<Expense[]> {
@@ -88,7 +111,24 @@ export async function listExpensesInRange(startDate: string, endDate: string): P
     .order('spent_at', { ascending: true });
 
   if (error) throw new Error(error.message);
-  return (data ?? []).map(mapExpense);
+  return cacheSet(`expenses:${startDate}:${endDate}`, (data ?? []).map(mapExpense));
+}
+
+/** Instant paint from a previous fetch. Still refresh with listExpensesInRange. */
+export function peekCachedExpensesInRange(startDate: string, endDate: string): Expense[] | undefined {
+  const exact = cacheGet<Expense[]>(`expenses:${startDate}:${endDate}`);
+  if (exact) return exact;
+  const isDate = /^\d{4}-\d{2}-\d{2}$/;
+  for (const [key, value] of cacheFindByPrefix('expenses')) {
+    const parts = key.split(':');
+    if (parts.length !== 3 || !isDate.test(parts[1]) || !isDate.test(parts[2])) continue;
+    if (parts[1] <= startDate && parts[2] >= endDate && Array.isArray(value)) {
+      return (value as Expense[]).filter(
+        (row) => row.spent_at >= startDate && row.spent_at <= endDate
+      );
+    }
+  }
+  return undefined;
 }
 
 /** Recent ledger rows linked to an account (as source or transfer destination). */
@@ -101,7 +141,7 @@ export async function listExpensesForAccount(accountId: string, limit = 12): Pro
     .order('created_at', { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
-  return (data ?? []).map(mapExpense);
+  return cacheSet(`expenses:account:${accountId}:${limit}`, (data ?? []).map(mapExpense));
 }
 
 export async function searchExpenses(input: {
@@ -208,6 +248,7 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
     // Keep the saved transaction even if balance sync fails
   }
 
+  cacheInvalidate('expenses');
   return mapExpense(data);
 }
 
@@ -275,6 +316,7 @@ export async function updateExpense(id: string, input: ExpenseUpdate): Promise<E
     // Keep the saved transaction even if balance sync fails
   }
 
+  cacheInvalidate('expenses');
   return updated;
 }
 
@@ -300,6 +342,7 @@ export async function deleteExpense(id: string): Promise<void> {
       // Balance reverse is best-effort
     }
   }
+  cacheInvalidate('expenses');
 }
 
 export function onlyExpenses(rows: Expense[]) {
@@ -398,6 +441,9 @@ export function validateExpenseInput(input: {
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.spent_at)) {
     return 'Pick a valid date.';
+  }
+  if (input.spent_at > toDateInputValue(new Date())) {
+    return 'Date cannot be in the future.';
   }
   return null;
 }

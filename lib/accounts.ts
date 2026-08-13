@@ -1,4 +1,5 @@
 import type { Account, AccountKind } from '@/constants/Banks';
+import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 
 function mapAccount(row: Record<string, unknown>): Account {
@@ -18,7 +19,7 @@ export async function listAccounts(includeArchived = false): Promise<Account[]> 
   if (!includeArchived) query = query.eq('is_archived', false);
   const { data, error } = await query;
   if (error) throw new Error(error.message);
-  return (data ?? []).map(mapAccount);
+  return cacheSet(`accounts:${includeArchived}`, (data ?? []).map(mapAccount));
 }
 
 export async function createAccount(input: {
@@ -38,6 +39,7 @@ export async function createAccount(input: {
     .select('*')
     .single();
   if (error) throw new Error(error.message);
+  cacheInvalidate('accounts');
   return mapAccount(data);
 }
 
@@ -66,11 +68,13 @@ export async function updateAccount(input: {
     })
     .eq('id', input.id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('accounts');
 }
 
 export async function updateAccountBalance(id: string, balance: number): Promise<void> {
   const { error } = await supabase.from('accounts').update({ balance }).eq('id', id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('accounts');
 }
 
 export async function adjustAccountBalance(id: string, delta: number): Promise<void> {
@@ -84,11 +88,13 @@ export async function adjustAccountBalance(id: string, delta: number): Promise<v
 export async function archiveAccount(id: string): Promise<void> {
   const { error } = await supabase.from('accounts').update({ is_archived: true }).eq('id', id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('accounts');
 }
 
 export async function deleteAccount(id: string): Promise<void> {
   const { error } = await supabase.from('accounts').delete().eq('id', id);
   if (error) throw new Error(error.message);
+  cacheInvalidate('accounts');
 }
 
 export async function transferBetweenAccounts(input: {
@@ -114,6 +120,7 @@ export async function transferBetweenAccounts(input: {
     to_account_id: input.toId,
   });
   if (error) throw new Error(error.message);
+  cacheInvalidate('expenses');
 
   try {
     await adjustAccountBalance(input.fromId, -input.amount);

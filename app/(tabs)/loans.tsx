@@ -19,6 +19,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { listLoans, loanTotals } from '@/lib/loans';
 import { useCurrency } from '@/lib/currency';
 import { friendlyDbError } from '@/lib/profiles';
+import { cacheGet } from '@/lib/sessionCache';
 import { confirmAction } from '@/lib/uiFeedback';
 import type { Loan } from '@/types/expense';
 
@@ -29,9 +30,10 @@ export default function LoansScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { formatMoney } = useCurrency();
-  const [loans, setLoans] = useState<Loan[]>([]);
+  const cachedLoans = cacheGet<Loan[]>('loans');
+  const [loans, setLoans] = useState<Loan[]>(cachedLoans ?? []);
   const [section, setSection] = useState<Section>('lent');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(cachedLoans === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,7 +52,6 @@ export default function LoansScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      setLoading(true);
       load();
     }, [load])
   );

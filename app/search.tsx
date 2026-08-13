@@ -139,8 +139,14 @@ export default function SearchScreen() {
             value={startDate || toDateInputValue(new Date(new Date().getFullYear(), 0, 1))}
             onChange={setStartDate}
             label="From date"
+            maxDate={toDateInputValue(new Date())}
           />
-          <CalendarField value={endDate} onChange={setEndDate} label="To date" />
+          <CalendarField
+            value={endDate}
+            onChange={setEndDate}
+            label="To date"
+            maxDate={toDateInputValue(new Date())}
+          />
 
           <Pressable
             onPress={runSearch}

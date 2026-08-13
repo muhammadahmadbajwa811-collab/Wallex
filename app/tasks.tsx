@@ -25,6 +25,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { useCurrency } from '@/lib/currency';
 import { deleteTask, listTasks, toggleTaskDone, type FinancialTask } from '@/lib/tasks';
 import { friendlyDbError } from '@/lib/profiles';
+import { cacheGet } from '@/lib/sessionCache';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
 
 function formatDueDate(due: string | null) {
@@ -96,8 +97,9 @@ export default function TasksScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const { formatMoney } = useCurrency();
-  const [tasks, setTasks] = useState<FinancialTask[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedTasks = cacheGet<FinancialTask[]>('tasks');
+  const [tasks, setTasks] = useState<FinancialTask[]>(cachedTasks ?? []);
+  const [loading, setLoading] = useState(cachedTasks === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -116,7 +118,6 @@ export default function TasksScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      setLoading(true);
       load();
     }, [load])
   );

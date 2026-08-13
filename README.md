@@ -57,7 +57,10 @@ npm install
    - `supabase/schema_v6_profile.sql` (avatars + delete account)
    - `supabase/schema_v7_day_of_month.sql`
    - `supabase/schema_v8_counterparty.sql` (receiver/sender name + bank on transactions)
+   - `supabase/schema_v9_security.sql` (function search_path + delete-account grants)
+   - `supabase/schema_v10_security.sql` (clears SECURITY DEFINER advisor warnings)
 3. **Project Settings → API** → copy Project URL and anon key
+4. **Authentication → Attack Protection** → enable **Leaked password protection**
 4. Auth → Email: enable Email (for easy testing, turn off “Confirm email”)
 5. **Google sign-in (optional):** see `.env.example` — enable Google in Supabase Auth Providers, create a Google Cloud **Web** OAuth client, and add redirect URLs including `https://YOUR_PROJECT_REF.supabase.co/auth/v1/callback` and `expensetracker://auth/callback`
 
