@@ -36,6 +36,10 @@ export const CATEGORY_COLORS: Record<string, string> = Object.fromEntries(
 );
 
 export function getCategoryColor(category: string, fallback = '#64748B'): string {
+  if (category === 'Transfer') return '#64748B';
+  if (category === 'Account opened') return '#16A34A';
+  if (category === 'Account closed') return '#64748B';
+  if (category === 'Balance adjustment') return '#7C3AED';
   if (CATEGORY_COLORS[category]) return CATEGORY_COLORS[category];
   // Stable tint for custom / unknown category names
   const palette = ['#7C3AED', '#EA580C', '#0891B2', '#BE185D', '#4F46E5', '#CA8A04', '#0F766E'];
@@ -47,6 +51,18 @@ export function getCategoryColor(category: string, fallback = '#64748B'): string
 }
 
 export function getCategoryIcon(category: string): ComponentProps<typeof FontAwesome>['name'] {
+  if (category === 'Transfer') return 'exchange';
+  if (category === 'Account opened') return 'plus-square';
+  if (category === 'Account closed') return 'minus-square-o';
+  if (category === 'Balance adjustment') return 'adjust';
   const found = DEFAULT_CATEGORIES.find((c) => c.name === category);
   return found?.icon ?? 'tag';
+}
+
+export function isAccountLifecycleCategory(category: string): boolean {
+  return category === 'Account opened' || category === 'Account closed';
+}
+
+export function isBalanceAdjustmentCategory(category: string): boolean {
+  return category === 'Balance adjustment';
 }

@@ -33,7 +33,7 @@ import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
-import { listAccounts } from '@/lib/accounts';
+import { listAccounts, savingsFlagMap } from '@/lib/accounts';
 import {
   formatTransactionDescription,
   listExpensesInRange,
@@ -104,6 +104,7 @@ export default function SummaryScreen() {
   const [accountNames, setAccountNames] = useState<Record<string, string>>(() =>
     cachedAccounts ? Object.fromEntries(cachedAccounts.map((a) => [a.id, a.name])) : {}
   );
+  const [savingsIds, setSavingsIds] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(cachedToday === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -142,6 +143,7 @@ export default function SummaryScreen() {
       ]);
       setExpenses(data);
       setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
+      setSavingsIds(savingsFlagMap(accounts));
       setFocusLabel(null);
     } catch (err) {
       setError(friendlyDbError(err));
@@ -266,10 +268,10 @@ export default function SummaryScreen() {
       averageValue,
       biggestAmount: biggest ? Number(biggest.amount) : 0,
       biggestLabel: biggest
-        ? formatTransactionDescription(biggest, accountNames)
+        ? formatTransactionDescription(biggest, accountNames, savingsIds)
         : '—',
     };
-  }, [breakdown, filteredRows, period, periodTotal, chartPoints, month, accountNames]);
+  }, [breakdown, filteredRows, period, periodTotal, chartPoints, month, accountNames, savingsIds]);
 
   const timeline = useMemo(
     () => (period === 'daily' ? sortByTimeDesc(filteredRows) : []),
@@ -588,7 +590,7 @@ export default function SummaryScreen() {
                       </View>
                       <View style={styles.txMeta}>
                         <Text style={[styles.txTitle, { color: colors.text }]} numberOfLines={2}>
-                          {formatTransactionDescription(item, accountNames)}
+                          {formatTransactionDescription(item, accountNames, savingsIds)}
                         </Text>
                         <Text style={{ color: colors.textMuted, fontSize: 12, fontWeight: '600' }}>
                           {timeLabel} · {item.category}

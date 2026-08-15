@@ -13,7 +13,7 @@ import { ExpenseListItem } from '@/components/ExpenseListItem';
 import { ErrorText, Field, Label, LoadingView } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts } from '@/lib/accounts';
+import { listAccounts, savingsFlagMap } from '@/lib/accounts';
 import { searchExpenses, toDateInputValue } from '@/lib/expenses';
 import { friendlyDbError } from '@/lib/profiles';
 import { useCategoryOptions } from '@/lib/useCategories';
@@ -37,6 +37,7 @@ export default function SearchScreen() {
   const [endDate, setEndDate] = useState(toDateInputValue(new Date()));
   const [results, setResults] = useState<Expense[]>([]);
   const [accountNames, setAccountNames] = useState<Record<string, string>>({});
+  const [savingsIds, setSavingsIds] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
@@ -54,10 +55,11 @@ export default function SearchScreen() {
           startDate: startDate || undefined,
           endDate: endDate || undefined,
         }),
-        listAccounts().catch(() => []),
+        listAccounts(true).catch(() => []),
       ]);
       setResults(rows);
       setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
+      setSavingsIds(savingsFlagMap(accounts));
     } catch (err) {
       setError(friendlyDbError(err));
       setResults([]);
@@ -173,6 +175,7 @@ export default function SearchScreen() {
               <ExpenseListItem
                 expense={item}
                 accountNames={accountNames}
+                savingsIds={savingsIds}
                 onPress={() =>
                   router.push({ pathname: '/expense-form', params: { id: item.id } })
                 }

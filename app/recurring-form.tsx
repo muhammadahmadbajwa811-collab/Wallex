@@ -2,6 +2,7 @@ import { Stack } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
+import { AccountIcon } from '@/components/AccountIcon';
 import { CategoryPicker } from '@/components/CategoryPicker';
 import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
@@ -15,7 +16,7 @@ import type { Account } from '@/constants/Banks';
 import { isIncomeOnlyCategory } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts } from '@/lib/accounts';
+import { listAccounts, preferredSpendAccountId } from '@/lib/accounts';
 import { createRecurring, listRecurring, setRecurringActive } from '@/lib/budgets';
 import { clampDayInput } from '@/lib/calendar';
 import { useAuth } from '@/lib/auth';
@@ -61,7 +62,7 @@ export default function RecurringFormScreen() {
 
   useEffect(() => {
     if (accounts.length > 0 && !accountId) {
-      setAccountId(accounts[0].id);
+      setAccountId(preferredSpendAccountId(accounts));
     }
   }, [accounts, accountId]);
 
@@ -92,8 +93,8 @@ export default function RecurringFormScreen() {
       setError('Day of month must be 1–31.');
       return;
     }
-    if (accounts.length > 0 && !accountId) {
-      setError('Choose an account for this rule.');
+    if (!accountId) {
+      setError(accounts.length === 0 ? 'Add a wallet account first.' : 'Choose an account for this rule.');
       return;
     }
 
@@ -205,8 +206,10 @@ export default function RecurringFormScreen() {
                         borderColor: accountId === a.id ? colors.primary : colors.border,
                       },
                     ]}>
+                    <AccountIcon name={a.name} kind={a.kind} size={22} iconPath={a.icon_path} />
                     <Text style={{ color: accountId === a.id ? '#fff' : colors.text, fontSize: 13 }}>
                       {a.name}
+                      {a.is_savings ? ' · Savings' : ''}
                     </Text>
                   </Pressable>
                 ))}
@@ -247,5 +250,8 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
 });

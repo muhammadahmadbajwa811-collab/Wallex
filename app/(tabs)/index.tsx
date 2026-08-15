@@ -17,11 +17,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BouncePressable, FadeInView, PopInView, SlideUpView } from '@/components/Motion';
 import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { formatTimeDisplay } from '@/components/TimeField';
-import { getCategoryColor, getCategoryIcon, isIncomeOnlyCategory } from '@/constants/Categories';
+import { getCategoryColor, getCategoryIcon, isBalanceAdjustmentCategory, isIncomeOnlyCategory } from '@/constants/Categories';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts, totalBalance } from '@/lib/accounts';
+import { listAccounts, savingsFlagMap, splitWallet } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { getMonthlyBudget, listCategoryBudgets, processRecurringForCurrentMonth } from '@/lib/budgets';
 import { useCurrency } from '@/lib/currency';
@@ -82,7 +82,7 @@ export default function HomeScreen() {
   const rangeEnd = format(endOfMonth(now), 'yyyy-MM-dd');
   const monthKeyNow = format(now, 'yyyy-MM');
   const cachedExpenses = cacheGet<Expense[]>(`expenses:${rangeStart}:${rangeEnd}`);
-  const cachedAccounts = cacheGet<Account[]>('accounts:false');
+  const cachedAccounts = cacheGet<Account[]>('accounts:true') ?? cacheGet<Account[]>('accounts:false');
   const cachedBudget = user
     ? cacheGet<Budget | null>(`budget:month:${user.id}:${monthKeyNow}`)
     : undefined;
@@ -97,7 +97,14 @@ export default function HomeScreen() {
   const [accountNames, setAccountNames] = useState<Record<string, string>>(() =>
     cachedAccounts ? Object.fromEntries(cachedAccounts.map((a) => [a.id, a.name])) : {}
   );
-  const [netWorth, setNetWorth] = useState(() => (cachedAccounts ? totalBalance(cachedAccounts) : 0));
+  const [savingsIds, setSavingsIds] = useState<Record<string, boolean>>(() =>
+    cachedAccounts ? savingsFlagMap(cachedAccounts) : {}
+  );
+  const [wallet, setWallet] = useState(() =>
+    cachedAccounts
+      ? splitWallet(cachedAccounts)
+      : { total: 0, available: 0, savings: 0, hasSavings: false }
+  );
   const [budgetAmount, setBudgetAmount] = useState<number | null>(
     cachedBudget === undefined ? null : cachedBudget?.amount ?? null
   );
@@ -129,7 +136,7 @@ export default function HomeScreen() {
           getMonthlyBudget(user.id).catch(() => null),
           listCategoryBudgets(user.id).catch(() => []),
           ensureProfile(user.id).catch(() => null),
-          listAccounts().catch(() => []),
+          listAccounts(true),
           listOfflineDrafts().catch(() => []),
         ]);
 
@@ -137,7 +144,8 @@ export default function HomeScreen() {
 
         setExpenses(sorted);
         setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
-        setNetWorth(totalBalance(accounts));
+        setSavingsIds(savingsFlagMap(accounts));
+        setWallet(splitWallet(accounts));
         setBudgetAmount(budget?.amount ?? null);
         setCategoryBudgets(catBudgets);
         setPendingDrafts(drafts.length);
@@ -153,17 +161,33 @@ export default function HomeScreen() {
           );
         }
 
-        void processRecurringForCurrentMonth(user.id).catch(() => undefined);
+        void processRecurringForCurrentMonth(user.id)
+          .then(async (posted) => {
+            if (posted < 1) return;
+            const fresh = await listAccounts(true);
+            setWallet(splitWallet(fresh));
+            setAccountNames(Object.fromEntries(fresh.map((a) => [a.id, a.name])));
+            setSavingsIds(savingsFlagMap(fresh));
+            const rangeRows2 = await listExpensesInRange(rangeStart, rangeEnd);
+            setExpenses(sortExpensesNewest(rangeRows2));
+          })
+          .catch(() => undefined);
         void refreshMoneyReminders(user.id).catch(() => undefined);
         const synced = await syncOfflineDrafts(user.id).catch(() => 0);
         if (synced > 0) {
-          const [freshRows, left] = await Promise.all([
+          const [freshRows, left, freshAccounts] = await Promise.all([
             listExpensesInRange(rangeStart, rangeEnd),
             listOfflineDrafts().catch(() => []),
+            listAccounts(true).catch(() => null),
           ]);
           const freshSorted = sortExpensesNewest(freshRows);
           setExpenses(freshSorted);
           setPendingDrafts(left.length);
+          if (freshAccounts) {
+            setWallet(splitWallet(freshAccounts));
+            setAccountNames(Object.fromEntries(freshAccounts.map((a) => [a.id, a.name])));
+            setSavingsIds(savingsFlagMap(freshAccounts));
+          }
         } else {
           const left = await listOfflineDrafts().catch(() => []);
           setPendingDrafts(left.length);
@@ -187,7 +211,12 @@ export default function HomeScreen() {
   const monthNet = totals.monthBalance;
   const monthKeyStr = format(new Date(), 'yyyy-MM');
   const categorySpend = expenses
-    .filter((e) => (e.type ?? 'expense') === 'expense' && e.spent_at.startsWith(monthKeyStr))
+    .filter(
+      (e) =>
+        (e.type ?? 'expense') === 'expense' &&
+        e.spent_at.startsWith(monthKeyStr) &&
+        !isBalanceAdjustmentCategory(e.category)
+    )
     .reduce<Record<string, number>>((acc, e) => {
       acc[e.category] = (acc[e.category] ?? 0) + Number(e.amount);
       return acc;
@@ -200,7 +229,6 @@ export default function HomeScreen() {
   }, [categorySpend]);
 
   const recent = expenses
-    .filter((e) => e.type !== 'transfer')
     .filter((e) => (selectedCategory ? e.category === selectedCategory : true))
     .slice(0, 12);
 
@@ -320,10 +348,24 @@ export default function HomeScreen() {
               style={styles.netWorthChip}
               accessibilityRole="button"
               accessibilityLabel="Open wallet">
-              <Text style={styles.netWorthLabel}>Net worth</Text>
-              <Text style={styles.netWorthValue} numberOfLines={1}>
-                {formatMoney(netWorth)}
-              </Text>
+              <View style={{ flex: 1 }}>
+                <View style={styles.netWorthTop}>
+                  <Text style={styles.netWorthLabel}>Net worth</Text>
+                  <Text style={styles.netWorthValue} numberOfLines={1}>
+                    {formatMoney(wallet.total)}
+                  </Text>
+                </View>
+                {wallet.hasSavings ? (
+                  <View style={styles.netWorthSplit}>
+                    <Text style={styles.netWorthSplitText}>
+                      Available {formatMoney(wallet.available)}
+                    </Text>
+                    <Text style={styles.netWorthSplitText}>
+                      Savings {formatMoney(wallet.savings)}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
               <FontAwesome name="chevron-right" size={10} color="rgba(255,255,255,0.85)" />
             </Pressable>
           </LinearGradient>
@@ -518,9 +560,16 @@ export default function HomeScreen() {
                 </Text>
                 {group.items.map((expense, index) => {
                   const isIncome = expense.type === 'income';
+                  const isTransfer = expense.type === 'transfer';
                   const catColor = getCategoryColor(expense.category);
                   const isLast =
                     groupIndex === dayGroups.length - 1 && index === group.items.length - 1;
+                  const amountColor = isIncome
+                    ? colors.success
+                    : isTransfer
+                      ? colors.textMuted
+                      : colors.danger;
+                  const amountPrefix = isIncome ? '+' : isTransfer ? '↔ ' : '-';
                   return (
                     <Pressable
                       key={expense.id}
@@ -548,7 +597,7 @@ export default function HomeScreen() {
                       </View>
                       <View style={styles.txMeta}>
                         <Text style={[styles.txTitle, { color: colors.text }]} numberOfLines={2}>
-                          {formatTransactionDescription(expense, accountNames)}
+                          {formatTransactionDescription(expense, accountNames, savingsIds)}
                         </Text>
                         <Text style={{ color: colors.textMuted, fontSize: 12 }}>
                           {expense.category}
@@ -557,11 +606,11 @@ export default function HomeScreen() {
                       </View>
                       <Text
                         style={{
-                          color: isIncome ? colors.success : colors.danger,
+                          color: amountColor,
                           fontWeight: '800',
                           fontSize: 15,
                         }}>
-                        {isIncome ? '+' : '-'}
+                        {amountPrefix}
                         {formatMoney(expense.amount)}
                       </Text>
                     </Pressable>
@@ -698,7 +747,7 @@ const styles = StyleSheet.create({
   },
   budgetFill: { height: '100%', borderRadius: 999 },
   netWorthChip: {
-    alignSelf: 'flex-start',
+    alignSelf: 'stretch',
     marginTop: 16,
     flexDirection: 'row',
     alignItems: 'center',
@@ -709,8 +758,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     zIndex: 2,
   },
+  netWorthTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
   netWorthLabel: { color: 'rgba(255,255,255,0.8)', fontSize: 12, fontWeight: '700' },
   netWorthValue: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  netWorthSplit: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginTop: 6,
+  },
+  netWorthSplitText: { color: 'rgba(255,255,255,0.82)', fontSize: 11, fontWeight: '700' },
   draftBanner: {
     marginHorizontal: 16,
     marginTop: 14,

@@ -8,7 +8,8 @@ import {
   startOfWeek,
 } from 'date-fns';
 
-import { adjustAccountBalance } from '@/lib/accounts';
+import { isAccountLifecycleCategory, isBalanceAdjustmentCategory } from '@/constants/Categories';
+import { applyBalanceMoves, assertAccountUsable, assertSufficientFunds, roundMoney } from '@/lib/accounts';
 import { cacheFindByPrefix, cacheGet, cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 import type { Expense, ExpenseInsert, ExpenseUpdate, TxType } from '@/types/expense';
@@ -35,7 +36,8 @@ function mapExpense(row: Record<string, unknown>): Expense {
 /** Statement-style description: note + from/to parties when present. */
 export function formatTransactionDescription(
   item: Expense,
-  accountNames: Record<string, string> = {}
+  accountNames: Record<string, string> = {},
+  savingsIds: Record<string, boolean> = {}
 ): string {
   const note = item.note?.trim() || item.category;
   const myAccount =
@@ -48,6 +50,11 @@ export function formatTransactionDescription(
       : otherName || otherBank || null;
 
   const type = item.type ?? 'expense';
+  if (isBalanceAdjustmentCategory(item.category)) {
+    const parts = [item.note?.trim() || item.category];
+    if (myAccount) parts.push(myAccount);
+    return parts.join(' · ');
+  }
   const parts: string[] = [note];
 
   if (type === 'income') {
@@ -57,12 +64,20 @@ export function formatTransactionDescription(
     if (myAccount) parts.push(`From: ${myAccount}`);
     if (other) parts.push(`To: ${other}`);
   } else if (type === 'transfer') {
+    if (item.category === 'Account opened' || item.category === 'Account closed') {
+      return item.note?.trim() || item.category;
+    }
     const toName =
       item.to_account_id && accountNames[item.to_account_id]
         ? accountNames[item.to_account_id]
         : null;
     if (myAccount) parts.push(`From: ${myAccount}`);
     if (toName) parts.push(`To: ${toName}`);
+    const fromSav = Boolean(item.account_id && savingsIds[item.account_id]);
+    const toSav = Boolean(item.to_account_id && savingsIds[item.to_account_id]);
+    const noteLower = note.toLowerCase();
+    if (!fromSav && toSav && !noteLower.includes('saved')) parts.push('Saved');
+    if (fromSav && !toSav && !noteLower.includes('used savings')) parts.push('Used savings');
   }
 
   return parts.join(' · ');
@@ -179,15 +194,83 @@ export async function getExpense(id: string): Promise<Expense | null> {
   return data ? mapExpense(data) : null;
 }
 
-async function applyAccountDelta(type: TxType, accountId: string | null | undefined, amount: number, reverse = false) {
-  if (!accountId) return;
-  const sign = reverse ? -1 : 1;
-  if (type === 'expense') await adjustAccountBalance(accountId, -amount * sign);
-  if (type === 'income') await adjustAccountBalance(accountId, amount * sign);
+function addDelta(map: Map<string, number>, accountId: string | null | undefined, delta: number) {
+  if (!accountId || !delta) return;
+  map.set(accountId, roundMoney((map.get(accountId) ?? 0) + delta));
+}
+
+function ledgerDeltas(row: {
+  type?: TxType;
+  amount: number;
+  account_id?: string | null;
+  to_account_id?: string | null;
+}): Map<string, number> {
+  const map = new Map<string, number>();
+  const type = row.type ?? 'expense';
+  const amount = roundMoney(row.amount);
+  if (type === 'transfer') {
+    // Opening/closing records are transfers with no destination — they must not move money.
+    if (row.account_id && row.to_account_id) {
+      addDelta(map, row.account_id, -amount);
+      addDelta(map, row.to_account_id, amount);
+    }
+    return map;
+  }
+  if (type === 'expense') addDelta(map, row.account_id, -amount);
+  if (type === 'income') addDelta(map, row.account_id, amount);
+  return map;
+}
+
+function movesFromDeltas(map: Map<string, number>): { id: string; delta: number }[] {
+  return [...map.entries()].map(([id, delta]) => ({ id, delta }));
+}
+
+async function assertLedgerAffordable(
+  existing: Expense | null,
+  next: {
+    type?: TxType;
+    amount: number;
+    account_id?: string | null;
+    to_account_id?: string | null;
+  }
+) {
+  const net = new Map<string, number>();
+  if (existing) {
+    for (const [id, delta] of ledgerDeltas(existing)) {
+      addDelta(net, id, -delta);
+    }
+  }
+  for (const [id, delta] of ledgerDeltas(next)) {
+    addDelta(net, id, delta);
+  }
+  for (const [id, delta] of net) {
+    if (Math.abs(delta) < 0.001) continue;
+    await assertAccountUsable(id);
+    if (delta < -0.001) {
+      await assertSufficientFunds(id, -delta);
+    }
+  }
 }
 
 export async function createExpense(userId: string, input: ExpenseInsert): Promise<Expense> {
   const type = input.type ?? 'expense';
+  if ((type === 'expense' || type === 'income') && !input.account_id) {
+    throw new Error('Select an account. Every transaction must belong to an account.');
+  }
+  if (
+    type === 'transfer' &&
+    input.account_id &&
+    input.to_account_id &&
+    input.account_id === input.to_account_id
+  ) {
+    throw new Error('You cannot transfer from an account to the same account.');
+  }
+  await assertLedgerAffordable(null, {
+    type,
+    amount: input.amount,
+    account_id: input.account_id,
+    to_account_id: input.to_account_id,
+  });
   const baseRow: Record<string, unknown> = {
     user_id: userId,
     amount: input.amount,
@@ -202,69 +285,98 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
     counterparty_bank: input.counterparty_bank?.trim() || null,
   };
 
+  const undo = await applyBalanceMoves(
+    movesFromDeltas(
+      ledgerDeltas({
+        type,
+        amount: input.amount,
+        account_id: input.account_id,
+        to_account_id: input.to_account_id,
+      })
+    )
+  );
+
   let data: Record<string, unknown> | null = null;
   let error: { message: string } | null = null;
 
-  const withTime = await supabase
-    .from('expenses')
-    .insert({ ...baseRow, spent_time: input.spent_time || null })
-    .select('*')
-    .single();
-
-  if (
-    withTime.error &&
-    /spent_time|counterparty_name|counterparty_bank/i.test(withTime.error.message)
-  ) {
-    const slim = { ...baseRow };
-    if (/spent_time/i.test(withTime.error.message)) {
-      // already omitted from slim
-    }
-    if (/counterparty_name|counterparty_bank/i.test(withTime.error.message)) {
-      delete slim.counterparty_name;
-      delete slim.counterparty_bank;
-    }
-    const payload = /spent_time/i.test(withTime.error.message)
-      ? slim
-      : { ...slim, spent_time: input.spent_time || null };
-    const fallback = await supabase.from('expenses').insert(payload).select('*').single();
-    data = fallback.data as Record<string, unknown> | null;
-    error = fallback.error;
-  } else {
-    data = withTime.data as Record<string, unknown> | null;
-    error = withTime.error;
-  }
-
-  if (error) throw new Error(error.message);
-  if (!data) throw new Error('Failed to create expense');
-
   try {
-    if (type === 'transfer' && input.account_id && input.to_account_id) {
-      await adjustAccountBalance(input.account_id, -input.amount);
-      await adjustAccountBalance(input.to_account_id, input.amount);
+    const withTime = await supabase
+      .from('expenses')
+      .insert({ ...baseRow, spent_time: input.spent_time || null })
+      .select('*')
+      .single();
+
+    if (
+      withTime.error &&
+      /spent_time|counterparty_name|counterparty_bank/i.test(withTime.error.message)
+    ) {
+      const slim = { ...baseRow };
+      if (/counterparty_name|counterparty_bank/i.test(withTime.error.message)) {
+        delete slim.counterparty_name;
+        delete slim.counterparty_bank;
+      }
+      const payload = /spent_time/i.test(withTime.error.message)
+        ? slim
+        : { ...slim, spent_time: input.spent_time || null };
+      const fallback = await supabase.from('expenses').insert(payload).select('*').single();
+      data = fallback.data as Record<string, unknown> | null;
+      error = fallback.error;
     } else {
-      await applyAccountDelta(type, input.account_id, input.amount);
+      data = withTime.data as Record<string, unknown> | null;
+      error = withTime.error;
     }
-  } catch {
-    // Keep the saved transaction even if balance sync fails
+
+    if (error) throw new Error(error.message);
+    if (!data) throw new Error('Failed to create expense');
+  } catch (err) {
+    await undo();
+    throw err;
   }
 
   cacheInvalidate('expenses');
   return mapExpense(data);
 }
 
-async function applyExpenseAccountEffects(expense: Expense, reverse = false) {
-  if (expense.type === 'transfer' && expense.account_id && expense.to_account_id) {
-    const sign = reverse ? -1 : 1;
-    await adjustAccountBalance(expense.account_id, -expense.amount * sign);
-    await adjustAccountBalance(expense.to_account_id, expense.amount * sign);
-    return;
-  }
-  await applyAccountDelta(expense.type ?? 'expense', expense.account_id, expense.amount, reverse);
-}
-
 export async function updateExpense(id: string, input: ExpenseUpdate): Promise<Expense> {
   const existing = await getExpense(id);
   if (!existing) throw new Error('Expense not found');
+  if (
+    existing.type === 'transfer' ||
+    isAccountLifecycleCategory(existing.category) ||
+    isBalanceAdjustmentCategory(existing.category)
+  ) {
+    throw new Error('This record cannot be edited. Delete it instead if you need to undo it.');
+  }
+  if (!existing.account_id) {
+    throw new Error(
+      'This old transaction has no account. Delete it instead — saving it would change a wallet that never recorded it.'
+    );
+  }
+
+  const next = {
+    type: input.type ?? existing.type,
+    amount: input.amount ?? existing.amount,
+    account_id: input.account_id !== undefined ? input.account_id : existing.account_id,
+    to_account_id: input.to_account_id !== undefined ? input.to_account_id : existing.to_account_id,
+  };
+  if (
+    next.type === 'transfer' &&
+    next.account_id &&
+    next.to_account_id &&
+    next.account_id === next.to_account_id
+  ) {
+    throw new Error('You cannot transfer from an account to the same account.');
+  }
+  await assertLedgerAffordable(existing, next);
+
+  const net = new Map<string, number>();
+  for (const [accountId, delta] of ledgerDeltas(existing)) {
+    addDelta(net, accountId, -delta);
+  }
+  for (const [accountId, delta] of ledgerDeltas(next)) {
+    addDelta(net, accountId, delta);
+  }
+  const undo = await applyBalanceMoves(movesFromDeltas(net));
 
   const payload: Record<string, unknown> = {};
   if (input.amount != null) payload.amount = input.amount;
@@ -283,74 +395,76 @@ export async function updateExpense(id: string, input: ExpenseUpdate): Promise<E
     payload.counterparty_bank = input.counterparty_bank?.trim() || null;
   }
 
-  // Persist first so a failed update never leaves balances reversed.
   let data: Record<string, unknown> | null = null;
   let error: { message: string } | null = null;
 
-  const first = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
-  if (
-    first.error &&
-    /spent_time|counterparty_name|counterparty_bank/i.test(first.error.message)
-  ) {
-    if (/spent_time/i.test(first.error.message)) delete payload.spent_time;
-    if (/counterparty_name|counterparty_bank/i.test(first.error.message)) {
-      delete payload.counterparty_name;
-      delete payload.counterparty_bank;
-    }
-    const retry = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
-    data = retry.data as Record<string, unknown> | null;
-    error = retry.error;
-  } else {
-    data = first.data as Record<string, unknown> | null;
-    error = first.error;
-  }
-
-  if (error) throw new Error(error.message);
-  if (!data) throw new Error('Failed to update expense');
-
-  const updated = mapExpense(data);
   try {
-    await applyExpenseAccountEffects(existing, true);
-    await applyExpenseAccountEffects(updated);
-  } catch {
-    // Keep the saved transaction even if balance sync fails
+    const first = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
+    if (
+      first.error &&
+      /spent_time|counterparty_name|counterparty_bank/i.test(first.error.message)
+    ) {
+      if (/spent_time/i.test(first.error.message)) delete payload.spent_time;
+      if (/counterparty_name|counterparty_bank/i.test(first.error.message)) {
+        delete payload.counterparty_name;
+        delete payload.counterparty_bank;
+      }
+      const retry = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
+      data = retry.data as Record<string, unknown> | null;
+      error = retry.error;
+    } else {
+      data = first.data as Record<string, unknown> | null;
+      error = first.error;
+    }
+
+    if (error) throw new Error(error.message);
+    if (!data) throw new Error('Failed to update expense');
+  } catch (err) {
+    await undo();
+    throw err;
   }
 
   cacheInvalidate('expenses');
-  return updated;
+  return mapExpense(data);
 }
 
 export async function deleteExpense(id: string): Promise<void> {
   const existing = await getExpense(id);
+  const reverseMoves = existing
+    ? movesFromDeltas(
+        ledgerDeltas({
+          type: existing.type,
+          amount: existing.amount,
+          account_id: existing.account_id,
+          to_account_id: existing.to_account_id,
+        })
+      ).map((move) => ({ id: move.id, delta: -move.delta }))
+    : [];
+  const undo = await applyBalanceMoves(reverseMoves, { allowArchived: true, allowMissing: true });
 
-  // Delete first so UI always succeeds even if balance reverse fails
-  const { data, error } = await supabase.from('expenses').delete().eq('id', id).select('id');
-  if (error) throw new Error(error.message);
-  if (!data?.length) {
-    throw new Error('Could not delete this transaction. It may already be gone, or you may not have permission.');
-  }
-
-  if (existing) {
-    try {
-      if (existing.type === 'transfer' && existing.account_id && existing.to_account_id) {
-        await adjustAccountBalance(existing.account_id, existing.amount);
-        await adjustAccountBalance(existing.to_account_id, -existing.amount);
-      } else {
-        await applyAccountDelta(existing.type ?? 'expense', existing.account_id, existing.amount, true);
-      }
-    } catch {
-      // Balance reverse is best-effort
+  try {
+    const { data, error } = await supabase.from('expenses').delete().eq('id', id).select('id');
+    if (error) throw new Error(error.message);
+    if (!data?.length) {
+      throw new Error(
+        'Could not delete this transaction. It may already be gone, or you may not have permission.'
+      );
     }
+  } catch (err) {
+    await undo();
+    throw err;
   }
   cacheInvalidate('expenses');
 }
 
 export function onlyExpenses(rows: Expense[]) {
-  return rows.filter((r) => (r.type ?? 'expense') === 'expense');
+  return rows.filter(
+    (r) => (r.type ?? 'expense') === 'expense' && !isBalanceAdjustmentCategory(r.category)
+  );
 }
 
 export function onlyIncome(rows: Expense[]) {
-  return rows.filter((r) => r.type === 'income');
+  return rows.filter((r) => r.type === 'income' && !isBalanceAdjustmentCategory(r.category));
 }
 
 export function sumAmounts(expenses: Expense[]): number {

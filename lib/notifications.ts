@@ -41,6 +41,12 @@ const DAILY_ID = 'daily-expense-reminder';
 const SUB_PREFIX = 'sub-due:';
 const LOAN_PREFIX = 'loan-due:';
 const ANDROID_CHANNEL_ID = 'expense-tracker-reminders';
+const ANDROID_NOTIF_COLOR = '#FF6B5B';
+
+function androidNotificationContent() {
+  if (Platform.OS !== 'android') return {};
+  return { color: ANDROID_NOTIF_COLOR };
+}
 
 function currentMonthKey() {
   return format(new Date(), 'yyyy-MM');
@@ -53,6 +59,7 @@ async function ensureAndroidChannel() {
       name: 'Reminders',
       importance: AndroidImportance.DEFAULT,
       vibrationPattern: [0, 250, 250, 250],
+      lightColor: ANDROID_NOTIF_COLOR,
     });
   } catch {
     // Channel APIs unavailable in some environments.
@@ -128,12 +135,13 @@ export async function scheduleDailyExpenseReminder(
       content: {
         title: 'Log today’s spending',
         body: 'A quick check-in keeps your wallet accurate.',
-        ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
+        ...androidNotificationContent(),
       },
       trigger: {
         type: SchedulableTriggerInputTypes.DAILY,
         hour: 20,
         minute: 0,
+        ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
       },
     });
     return true;
@@ -173,9 +181,9 @@ export async function notifyBudgetWarning(
           tier === '100'
             ? 'You’ve hit this month’s budget. Review spending before adding more.'
             : 'You’ve used over 80% of this month’s budget.',
-        ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
+        ...androidNotificationContent(),
       },
-      trigger: null,
+      trigger: Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : null,
     });
     if (opts?.userId) {
       await AsyncStorage.setItem(budgetAlertStorageKey(opts.userId, tier), '1');
@@ -246,11 +254,12 @@ export async function refreshMoneyReminders(userId: string) {
         content: {
           title: 'Subscription due',
           body: `${rule.title} bills today.`,
-          ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
+          ...androidNotificationContent(),
         },
         trigger: {
           type: SchedulableTriggerInputTypes.DATE,
           date: fire,
+          ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
         },
       }).catch(() => undefined);
     }
@@ -272,11 +281,12 @@ export async function refreshMoneyReminders(userId: string) {
             loan.direction === 'lent'
               ? `${loan.person_name} owes you — due today.`
               : `Payment to ${loan.person_name} is due today.`,
-          ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
+          ...androidNotificationContent(),
         },
         trigger: {
           type: SchedulableTriggerInputTypes.DATE,
           date: fire,
+          ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
         },
       }).catch(() => undefined);
     }

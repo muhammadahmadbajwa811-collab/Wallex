@@ -2,6 +2,7 @@ import { format } from 'date-fns';
 
 import type { Budget, RecurringRule } from '@/types/expense';
 import { clampDayOfMonth, shouldPostToday } from '@/lib/calendar';
+import { getAccount } from '@/lib/accounts';
 import { createExpense } from '@/lib/expenses';
 import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
@@ -140,6 +141,9 @@ export async function createRecurring(input: {
   day_of_month: number;
   is_subscription?: boolean;
 }) {
+  if (!input.account_id) {
+    throw new Error('Choose an account for this rule.');
+  }
   const { error } = await supabase.from('recurring_rules').insert({
     user_id: input.userId,
     title: input.title.trim(),
@@ -168,6 +172,9 @@ export async function updateRecurring(input: {
   if (input.day_of_month < 1 || input.day_of_month > 31) {
     throw new Error('Day of month must be 1–31.');
   }
+  if (!input.account_id) {
+    throw new Error('Choose an account for this rule.');
+  }
 
   const { error } = await supabase
     .from('recurring_rules')
@@ -195,22 +202,27 @@ export async function setRecurringActive(id: string, active: boolean): Promise<v
   cacheInvalidate('recurring');
 }
 
-let recurringProcessing: Promise<void> | null = null;
+let recurringProcessing: Promise<number> | null = null;
 
-export async function processRecurringForCurrentMonth(userId: string) {
+export async function processRecurringForCurrentMonth(userId: string): Promise<number> {
   if (recurringProcessing) return recurringProcessing;
 
-  recurringProcessing = (async () => {
+  const run = (async () => {
     const key = monthKey();
     const rules = await listRecurring();
     const active = rules.filter((r) => r.active && r.last_generated_month !== key);
     const today = new Date();
+    let posted = 0;
 
     for (const rule of active) {
       // Bill day 31 → last day of short months (Netflix/Spotify style).
       if (!shouldPostToday(rule.day_of_month, today)) continue;
 
       const dueDay = clampDayOfMonth(today.getFullYear(), today.getMonth() + 1, rule.day_of_month);
+
+      if (!rule.account_id) continue;
+      const account = await getAccount(rule.account_id);
+      if (!account || account.is_archived) continue;
 
       // Claim this month first so concurrent home focuses cannot double-post.
       const claim = await supabase
@@ -232,19 +244,20 @@ export async function processRecurringForCurrentMonth(userId: string) {
           type: rule.type,
           account_id: rule.account_id,
         });
-      } catch (err) {
-        // Allow a later retry if the expense insert failed after claiming.
+        posted += 1;
+      } catch {
+        // Allow a later retry. Do not abort the rest of this month's rules.
         await supabase
           .from('recurring_rules')
           .update({ last_generated_month: rule.last_generated_month })
           .eq('id', rule.id);
-        throw err;
       }
     }
     cacheInvalidate('recurring');
+    return posted;
   })().finally(() => {
     recurringProcessing = null;
   });
-
-  return recurringProcessing;
+  recurringProcessing = run;
+  return run;
 }

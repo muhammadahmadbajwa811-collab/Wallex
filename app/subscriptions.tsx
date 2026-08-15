@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 
+import { AccountIcon } from '@/components/AccountIcon';
 import { CategoryPicker } from '@/components/CategoryPicker';
 import { SlideUpView } from '@/components/Motion';
 import { ScreenHero } from '@/components/ScreenHero';
@@ -31,7 +32,7 @@ import {
   type SubscriptionPreset,
 } from '@/constants/SubscriptionPresets';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts } from '@/lib/accounts';
+import { listAccounts, preferredSpendAccountId } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { createRecurring, deleteRecurring, listRecurring, setRecurringActive, updateRecurring } from '@/lib/budgets';
 import { clampDayInput } from '@/lib/calendar';
@@ -79,7 +80,7 @@ export default function SubscriptionsScreen() {
       setRules(data.filter(isSubscription));
       setAccounts(accts);
       if (accts.length > 0) {
-        setAccountId((prev) => prev ?? accts[0].id);
+        setAccountId((prev) => prev ?? preferredSpendAccountId(accts));
       }
     } catch (err) {
       setError(friendlyDbError(err));
@@ -191,8 +192,10 @@ export default function SubscriptionsScreen() {
       setError('Day of month must be 1–31.');
       return;
     }
-    if (accounts.length > 0 && !accountId) {
-      setError('Choose an account for this subscription.');
+    if (!accountId) {
+      setError(
+        accounts.length === 0 ? 'Add a wallet account first.' : 'Choose an account for this subscription.'
+      );
       return;
     }
 
@@ -413,6 +416,7 @@ export default function SubscriptionsScreen() {
                               borderColor: accountId === a.id ? colors.primary : colors.border,
                             },
                           ]}>
+                          <AccountIcon name={a.name} kind={a.kind} size={22} iconPath={a.icon_path} />
                           <Text
                             style={{
                               color: accountId === a.id ? '#fff' : colors.text,
@@ -420,6 +424,7 @@ export default function SubscriptionsScreen() {
                               fontWeight: '600',
                             }}>
                             {a.name}
+                            {a.is_savings ? ' · Savings' : ''}
                           </Text>
                         </Pressable>
                       ))}
@@ -623,6 +628,9 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   listHeading: {
     fontSize: 17,

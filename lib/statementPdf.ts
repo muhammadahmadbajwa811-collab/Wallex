@@ -4,6 +4,7 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 
+import { isBalanceAdjustmentCategory } from '@/constants/Categories';
 import type { Expense } from '@/types/expense';
 import {
   formatTransactionDescription,
@@ -90,7 +91,9 @@ function sortChronological(rows: Expense[]) {
 }
 
 function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: Record<string, string>) {
-  const ordered = sortChronological(rows.filter((r) => r.type !== 'transfer'));
+  const ordered = sortChronological(
+    rows.filter((r) => r.type !== 'transfer' && !isBalanceAdjustmentCategory(r.category))
+  );
   const incomeTotal = sumAmounts(onlyIncome(ordered));
   const expenseTotal = sumAmounts(onlyExpenses(ordered));
   const generated = meta.generatedAt ?? new Date();

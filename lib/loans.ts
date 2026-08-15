@@ -1,5 +1,5 @@
 import type { Loan } from '@/types/expense';
-import { adjustAccountBalance } from '@/lib/accounts';
+import { adjustAccountBalance, assertSufficientFunds } from '@/lib/accounts';
 import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 
@@ -78,6 +78,10 @@ export async function createLoan(input: {
   const status: Loan['status'] =
     remaining <= 0 ? 'paid' : remaining < input.amount ? 'partial' : 'open';
 
+  if (input.account_id && input.adjustBalance !== false && input.direction === 'lent') {
+    await assertSufficientFunds(input.account_id, input.amount);
+  }
+
   const { data, error } = await supabase
     .from('loans')
     .insert({
@@ -125,6 +129,9 @@ export async function addLoanPayment(input: {
   if (!input.account_id) {
     throw new Error('Choose an account for this payment.');
   }
+  if (input.loan.direction === 'borrowed') {
+    await assertSufficientFunds(input.account_id, input.amount);
+  }
 
   const { error: payError } = await supabase.from('loan_payments').insert({
     loan_id: input.loan.id,
@@ -145,7 +152,6 @@ export async function addLoanPayment(input: {
   if (error) throw new Error(error.message);
 
   try {
-    // lent repaid => money comes back; borrowed repaid => money leaves
     const delta = input.loan.direction === 'lent' ? input.amount : -input.amount;
     await adjustAccountBalance(input.account_id, delta);
   } catch {

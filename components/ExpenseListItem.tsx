@@ -13,10 +13,12 @@ export function ExpenseListItem({
   expense,
   onPress,
   accountNames = {},
+  savingsIds = {},
 }: {
   expense: Expense;
   onPress: () => void;
   accountNames?: Record<string, string>;
+  savingsIds?: Record<string, boolean>;
 }) {
   const colors = Colors[useColorScheme()];
   const { formatMoney } = useCurrency();
@@ -28,7 +30,7 @@ export function ExpenseListItem({
     txType === 'income' ? colors.success : txType === 'transfer' ? colors.textMuted : colors.text;
 
   const prefix = txType === 'income' ? '+' : txType === 'transfer' ? '↔ ' : '';
-  const subtitle = formatTransactionDescription(expense, accountNames);
+  const subtitle = formatTransactionDescription(expense, accountNames, savingsIds);
 
   return (
     <BouncePressable

@@ -1,6 +1,6 @@
 import * as ImagePicker from 'expo-image-picker';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   Image,
@@ -27,10 +27,11 @@ import {
 } from '@/components/ui';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
-import { isIncomeOnlyCategory } from '@/constants/Categories';
+import { isAccountLifecycleCategory, isBalanceAdjustmentCategory, isIncomeOnlyCategory } from '@/constants/Categories';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts } from '@/lib/accounts';
+import { getAccount, listAccounts, preferredSpendAccountId, roundMoney } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
+import { useCurrency } from '@/lib/currency';
 import {
   createExpense,
   deleteExpense,
@@ -51,6 +52,7 @@ export default function ExpenseFormScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const { user } = useAuth();
+  const { formatMoney } = useCurrency();
   const params = useLocalSearchParams<{ id?: string | string[]; type?: string | string[] }>();
   const editingId = paramString(params.id);
   const typeParam = paramString(params.type);
@@ -77,20 +79,47 @@ export default function ExpenseFormScreen() {
   const [deleting, setDeleting] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
-  useEffect(() => {
-    listAccounts()
-      .then((data) => {
-        setAccounts(data);
-      })
-      .catch(() => setAccounts([]));
-  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      listAccounts()
+        .then((data) => {
+          if (!active) return;
+          setAccounts((prev) => {
+            const keep = prev.find((a) => a.id === accountId && !data.some((x) => x.id === a.id));
+            return keep ? [...data, keep] : data;
+          });
+        })
+        .catch((err) => {
+          if (active) setError(friendlyDbError(err));
+        });
+      return () => {
+        active = false;
+      };
+    }, [accountId])
+  );
 
-  // Always keep a real account selected when possible (create + legacy edits).
+  // Keep a real account selected on create. Never reassign while editing.
   useEffect(() => {
-    if (loading) return;
+    if (loading || editingId) return;
     if (accountId && accounts.some((a) => a.id === accountId)) return;
-    if (accounts.length > 0) setAccountId(accounts[0].id);
-  }, [loading, accountId, accounts]);
+    const preferred = preferredSpendAccountId(accounts);
+    if (preferred) setAccountId(preferred);
+  }, [loading, editingId, accountId, accounts]);
+
+  useEffect(() => {
+    if (!editingId || !accountId) return;
+    let active = true;
+    getAccount(accountId)
+      .then((acc) => {
+        if (!active || !acc) return;
+        setAccounts((prev) => (prev.some((a) => a.id === acc.id) ? prev : [...prev, acc]));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [editingId, accountId]);
 
   useEffect(() => {
     if (!editingId) return;
@@ -139,6 +168,17 @@ export default function ExpenseFormScreen() {
     };
   }, [editingId]);
 
+  const isTransferRecord = txType === 'transfer';
+  const isLifecycle = isAccountLifecycleCategory(category);
+  const isAdjustment = isBalanceAdjustmentCategory(category);
+  const linkedAccount = accounts.find((a) => a.id === accountId);
+  const accountArchived = Boolean(linkedAccount?.is_archived);
+  const accountMissing = Boolean(editingId && !loading && !accountId);
+  const isLockedRecord = Boolean(
+    editingId &&
+      (isTransferRecord || isLifecycle || isAdjustment || accountArchived || accountMissing)
+  );
+
   async function pickReceipt() {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
@@ -165,6 +205,10 @@ export default function ExpenseFormScreen() {
 
   async function onSave() {
     setError(null);
+    if (isLockedRecord) {
+      setError('This record cannot be edited. Delete it instead if you need to undo it.');
+      return;
+    }
     const validationError = validateExpenseInput({ amount, category, spent_at: spentAt });
     if (validationError) {
       setError(validationError);
@@ -181,6 +225,13 @@ export default function ExpenseFormScreen() {
     if (accounts.length === 0) {
       setError('Add a wallet/account first from the Wallet tab.');
       return;
+    }
+    if (!editingId && txType === 'expense' && linkedAccount) {
+      const spend = roundMoney(Number(amount));
+      if (spend > roundMoney(linkedAccount.balance) + 0.001) {
+        setError(`Insufficient balance. Available ${formatMoney(linkedAccount.balance)}.`);
+        return;
+      }
     }
 
     setSaving(true);
@@ -268,7 +319,11 @@ export default function ExpenseFormScreen() {
   if (loading) return <LoadingView />;
 
   const title = editingId
-    ? 'Edit transaction'
+    ? isLifecycle || isAdjustment
+      ? category
+      : isTransferRecord
+        ? 'Transfer'
+        : 'Edit transaction'
     : txType === 'income'
       ? 'Add income'
       : 'Add expense';
@@ -305,13 +360,29 @@ export default function ExpenseFormScreen() {
             </View>
           ) : null}
 
+          {isLifecycle || isAdjustment || isTransferRecord || accountArchived || accountMissing ? (
+            <Text style={{ color: colors.textMuted, marginBottom: 14, lineHeight: 20 }}>
+              {isLifecycle
+                ? 'This is an account record. Deleting it does not change your wallet balance.'
+                : isAdjustment
+                  ? 'This is a balance correction. Deleting it reverses the correction on this account. It does not count as income or spending.'
+                  : isTransferRecord
+                    ? 'This is a transfer between your accounts. Delete it to move the money back. It cannot be edited.'
+                    : accountMissing
+                      ? 'This old transaction has no account. Deleting it does not change wallet balances.'
+                      : 'This account is archived. Restore it from Wallet before changing this transaction.'}
+            </Text>
+          ) : null}
+
           <Label>Amount</Label>
           <Field
             value={amount}
             onChangeText={setAmount}
             keyboardType="decimal-pad"
             placeholder="0.00"
+            editable={!isLockedRecord}
           />
+          {isLockedRecord ? null : (
           <View style={styles.quickRow}>
             {QUICK_AMOUNTS.map((q) => (
               <Pressable
@@ -322,9 +393,14 @@ export default function ExpenseFormScreen() {
               </Pressable>
             ))}
           </View>
+          )}
 
           <Label>Category</Label>
-          <CategoryPicker value={category} onChange={setCategory} type={txType === 'income' ? 'income' : 'expense'} />
+          {isLockedRecord ? (
+            <Text style={{ color: colors.text, fontWeight: '700', marginBottom: 14 }}>{category}</Text>
+          ) : (
+            <CategoryPicker value={category} onChange={setCategory} type={txType === 'income' ? 'income' : 'expense'} />
+          )}
 
           {accounts.length > 0 ? (
             <>
@@ -335,27 +411,49 @@ export default function ExpenseFormScreen() {
                   return (
                     <Pressable
                       key={a.id}
-                      onPress={() => setAccountId(a.id)}
+                      onPress={() => {
+                        if (!isLockedRecord) setAccountId(a.id);
+                      }}
                       style={[
                         styles.accountChip,
                         {
                           backgroundColor: selected ? colors.primarySoft : colors.card,
                           borderColor: selected ? colors.primary : colors.border,
+                          opacity: isLockedRecord && !selected ? 0.55 : 1,
                         },
                       ]}>
-                      <AccountIcon name={a.name} kind={a.kind} size={28} />
-                      <Text
-                        style={{
-                          color: selected ? colors.primaryDark : colors.text,
-                          fontSize: 13,
-                          fontWeight: '700',
-                        }}>
-                        {a.name}
-                      </Text>
+                      <AccountIcon name={a.name} kind={a.kind} size={28} iconPath={a.icon_path} />
+                      <View>
+                        <Text
+                          style={{
+                            color: selected ? colors.primaryDark : colors.text,
+                            fontSize: 13,
+                            fontWeight: '700',
+                          }}>
+                          {a.name}
+                        </Text>
+                        <Text
+                          style={{
+                            color: selected ? colors.primaryDark : colors.textMuted,
+                            fontSize: 11,
+                            fontWeight: '600',
+                            marginTop: 1,
+                          }}>
+                          {formatMoney(a.balance)}
+                          {a.is_archived ? ' · Archived' : a.is_savings ? ' · Savings' : ''}
+                        </Text>
+                      </View>
                     </Pressable>
                   );
                 })}
               </View>
+              {accounts.find((a) => a.id === accountId)?.is_savings ? (
+                <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: -8, marginBottom: 12, lineHeight: 17 }}>
+                  {txType === 'income'
+                    ? 'This income will land in savings.'
+                    : 'This spends from savings. Prefer a transfer out if you are moving money to spend.'}
+                </Text>
+              ) : null}
             </>
           ) : (
             <View style={[styles.noAccountBox, { borderColor: colors.border, backgroundColor: colors.card }]}>
@@ -381,13 +479,16 @@ export default function ExpenseFormScreen() {
             onChangeText={setCounterpartyName}
             placeholder="e.g. Ahmad"
             autoCapitalize="words"
+            editable={!isLockedRecord}
           />
 
           <Label>
             {txType === 'income' ? 'Sender bank / wallet (optional)' : 'Receiver bank / wallet (optional)'}
           </Label>
           <Pressable
-            onPress={() => setBankPickerOpen(true)}
+            onPress={() => {
+              if (!isLockedRecord) setBankPickerOpen(true);
+            }}
             style={[
               styles.bankField,
               { borderColor: colors.border, backgroundColor: colors.card },
@@ -412,8 +513,15 @@ export default function ExpenseFormScreen() {
             </Text>
           </Pressable>
 
-          <CalendarField value={spentAt} onChange={setSpentAt} maxDate={toDateInputValue(new Date())} />
-          <TimeField value={spentTime} onChange={setSpentTime} />
+          <CalendarField
+            value={spentAt}
+            onChange={isLockedRecord ? () => undefined : setSpentAt}
+            maxDate={toDateInputValue(new Date())}
+          />
+          <TimeField
+            value={spentTime}
+            onChange={isLockedRecord ? () => undefined : setSpentTime}
+          />
 
           <Label>Note (optional)</Label>
           <Field
@@ -421,11 +529,16 @@ export default function ExpenseFormScreen() {
             onChangeText={setNote}
             placeholder="e.g. groceries, salary"
             multiline
+            editable={!isLockedRecord}
             style={{ minHeight: 80, textAlignVertical: 'top' }}
           />
 
-          <Label>Receipt (optional)</Label>
-          <PrimaryButton label="Pick image" variant="ghost" onPress={pickReceipt} />
+          {isLockedRecord ? null : (
+            <>
+              <Label>Receipt (optional)</Label>
+              <PrimaryButton label="Pick image" variant="ghost" onPress={pickReceipt} />
+            </>
+          )}
           {receiptUri ? (
             <Image
               source={{ uri: receiptUri }}
@@ -437,12 +550,14 @@ export default function ExpenseFormScreen() {
           ) : null}
 
           <ErrorText message={error} />
+          {isLockedRecord ? null : (
           <PrimaryButton
             label={editingId ? 'Save changes' : txType === 'income' ? 'Add income' : 'Add expense'}
             onPress={onSave}
             loading={saving}
             gradient
           />
+          )}
 
           {editingId ? (
             <View style={styles.deleteWrap}>
@@ -461,7 +576,15 @@ export default function ExpenseFormScreen() {
           <View style={[styles.deleteSheet, { backgroundColor: colors.card, borderColor: colors.border }]}>
             <Text style={[styles.deleteTitle, { color: colors.text }]}>Delete transaction?</Text>
             <Text style={[styles.deleteBody, { color: colors.textMuted }]}>
-              This cannot be undone. The amount will also be reversed on the linked account if any.
+              {isLifecycle
+                ? 'This cannot be undone. Wallet balances stay the same.'
+                : isAdjustment
+                  ? 'This cannot be undone. The correction will be reversed on this account.'
+                  : isTransferRecord
+                    ? 'This cannot be undone. The money will move back. The destination account needs enough left to cover it.'
+                    : accountMissing
+                      ? 'This cannot be undone. Wallet balances stay the same because this transaction has no account.'
+                      : 'This cannot be undone. The amount will be reversed on the linked account.'}
             </Text>
             <PrimaryButton
               label={deleting ? 'Deleting…' : 'Yes, delete'}

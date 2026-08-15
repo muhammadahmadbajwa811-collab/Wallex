@@ -13,7 +13,14 @@ import {
   verifyPin,
 } from '@/lib/appLock';
 
-export function AppLockGate({ children }: { children: React.ReactNode }) {
+export function AppLockGate({
+  children,
+  deferPrompt = false,
+}: {
+  children: React.ReactNode;
+  /** Skip the biometric sheet until the cold-start splash has finished. */
+  deferPrompt?: boolean;
+}) {
   const colors = Colors[useColorScheme()];
   const { session } = useAuth();
   const [checking, setChecking] = useState(true);
@@ -47,7 +54,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         setLocked(!unlocked);
         setChecking(false);
       }
-      if (!unlocked && bio) {
+      if (!unlocked && bio && !deferPrompt) {
         const ok = await tryBiometricUnlock();
         if (active && ok) setLocked(false);
       }
@@ -55,7 +62,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [session]);
+  }, [session, deferPrompt]);
 
   async function onUnlock() {
     setError(null);

@@ -2,6 +2,7 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
+import { AccountIcon } from '@/components/AccountIcon';
 import { CalendarField } from '@/components/CalendarField';
 import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
@@ -14,7 +15,7 @@ import {
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts } from '@/lib/accounts';
+import { listAccounts, preferredSpendAccountId } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { addLoanPayment, createLoan, getLoan, updateLoan } from '@/lib/loans';
 import { friendlyDbError } from '@/lib/profiles';
@@ -60,8 +61,10 @@ function AccountChips({
               borderColor: accountId === a.id ? colors.primary : colors.border,
             },
           ]}>
+          <AccountIcon name={a.name} kind={a.kind} size={22} iconPath={a.icon_path} />
           <Text style={{ color: accountId === a.id ? '#fff' : colors.text, fontSize: 13 }}>
             {a.name}
+            {a.is_savings ? ' · Savings' : ''}
           </Text>
         </Pressable>
       ))}
@@ -99,7 +102,7 @@ export default function LoanFormScreen() {
       .then((list) => {
         setAccounts(list);
         if (list.length > 0) {
-          setAccountId((prev) => prev ?? list[0].id);
+          setAccountId((prev) => prev ?? preferredSpendAccountId(list));
         }
       })
       .catch(() => setAccounts([]));
@@ -460,6 +463,9 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   toggleRow: {
     flexDirection: 'row',

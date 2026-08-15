@@ -1,7 +1,8 @@
-import { Stack } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { AccountIcon } from '@/components/AccountIcon';
 import { CalendarField } from '@/components/CalendarField';
 import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
@@ -13,17 +14,22 @@ import {
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts, transferBetweenAccounts } from '@/lib/accounts';
+import { listAccounts, roundMoney, transferBetweenAccounts } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
+import { useCurrency } from '@/lib/currency';
 import { toDateInputValue } from '@/lib/expenses';
 import { friendlyDbError } from '@/lib/profiles';
-import { safeGoBack } from '@/lib/uiFeedback';
+import { paramString, safeGoBack } from '@/lib/uiFeedback';
 
 export default function TransferFormScreen() {
   const colors = Colors[useColorScheme()];
   const { user } = useAuth();
+  const { formatMoney } = useCurrency();
+  const params = useLocalSearchParams<{ from?: string | string[]; move?: string | string[] }>();
+  const fromParam = paramString(params.from);
+  const moveAll = paramString(params.move) === 'all';
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [fromId, setFromId] = useState<string | null>(null);
+  const [fromId, setFromId] = useState<string | null>(fromParam ?? null);
   const [toId, setToId] = useState<string | null>(null);
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
@@ -31,54 +37,129 @@ export default function TransferFormScreen() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      listAccounts()
+        .then((data) => {
+          if (!active) return;
+          setError(null);
+          setAccounts(data);
+        })
+        .catch((err) => {
+          if (active) {
+            setAccounts([]);
+            setError(friendlyDbError(err));
+          }
+        });
+      return () => {
+        active = false;
+      };
+    }, [])
+  );
+
   useEffect(() => {
-    listAccounts()
-      .then((data) => {
-        setAccounts(data);
-        if (data.length >= 2) {
-          setFromId(data[0].id);
-          setToId(data[1].id);
-        } else if (data.length === 1) {
-          setFromId(data[0].id);
-        }
-      })
-      .catch(() => setAccounts([]));
-  }, []);
+    if (accounts.length === 0) return;
+    setFromId((currentFrom) => {
+      if (currentFrom && accounts.some((a) => a.id === currentFrom)) return currentFrom;
+      if (fromParam && accounts.some((a) => a.id === fromParam)) return fromParam;
+      return accounts.find((a) => a.kind === 'cash')?.id ?? accounts[0]?.id ?? null;
+    });
+  }, [accounts, fromParam]);
+
+  useEffect(() => {
+    if (accounts.length < 2) {
+      setToId(null);
+      return;
+    }
+    setToId((currentTo) => {
+      if (currentTo && currentTo !== fromId && accounts.some((a) => a.id === currentTo)) {
+        return currentTo;
+      }
+      return accounts.find((a) => a.id !== fromId)?.id ?? null;
+    });
+  }, [accounts, fromId]);
+
+  useEffect(() => {
+    if (!moveAll || !fromId) return;
+    const source = accounts.find((a) => a.id === fromId);
+    if (source && source.balance > 0) {
+      setAmount((amt) => (amt.trim() ? amt : String(source.balance)));
+    }
+  }, [moveAll, fromId, accounts]);
+
+  function pickAccount(which: 'from' | 'to', id: string) {
+    const currentFrom = fromId;
+    const currentTo = toId;
+    if (which === 'from') {
+      if (id === currentTo) setToId(currentFrom);
+      const prev = accounts.find((a) => a.id === currentFrom);
+      setFromId(id);
+      if (
+        moveAll &&
+        prev &&
+        amount.trim() &&
+        Math.abs(Number(amount) - Number(prev.balance)) < 0.001
+      ) {
+        const next = accounts.find((a) => a.id === id);
+        setAmount(next && next.balance > 0 ? String(next.balance) : '');
+      }
+      return;
+    }
+    if (id === currentFrom) setFromId(currentTo);
+    setToId(id);
+  }
 
   function AccountPicker({
     label,
     value,
     onChange,
-    exclude,
   }: {
     label: string;
     value: string | null;
     onChange: (id: string) => void;
-    exclude?: string | null;
   }) {
     return (
       <>
         <Label>{label}</Label>
         <View style={styles.chipRow}>
-          {accounts
-            .filter((a) => a.id !== exclude)
-            .map((a) => {
-              const selected = value === a.id;
-              return (
-                <Pressable
-                  key={a.id}
-                  onPress={() => onChange(a.id)}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: selected ? colors.primary : colors.card,
-                      borderColor: selected ? colors.primary : colors.border,
-                    },
-                  ]}>
-                  <Text style={{ color: selected ? '#fff' : colors.text, fontSize: 13 }}>{a.name}</Text>
-                </Pressable>
-              );
-            })}
+          {accounts.map((a) => {
+            const selected = value === a.id;
+            return (
+              <Pressable
+                key={a.id}
+                onPress={() => onChange(a.id)}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: selected ? colors.primary : colors.card,
+                    borderColor: selected ? colors.primary : colors.border,
+                  },
+                ]}>
+                <AccountIcon name={a.name} kind={a.kind} size={22} iconPath={a.icon_path} />
+                <View>
+                  <Text
+                    style={{
+                      color: selected ? '#fff' : colors.text,
+                      fontSize: 13,
+                      fontWeight: '700',
+                    }}>
+                    {a.name}
+                  </Text>
+                  <Text
+                    style={{
+                      color: selected ? 'rgba(255,255,255,0.9)' : colors.textMuted,
+                      fontSize: 11,
+                      fontWeight: '600',
+                      marginTop: 1,
+                    }}>
+                    {formatMoney(a.balance)}
+                    {a.is_savings ? ' · Savings' : ''}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
         </View>
       </>
     );
@@ -91,8 +172,18 @@ export default function TransferFormScreen() {
       setError('Select from and to accounts.');
       return;
     }
+    if (fromId === toId) {
+      setError('You cannot transfer from an account to the same account.');
+      return;
+    }
     if (!amount.trim() || Number.isNaN(amt) || amt <= 0) {
       setError('Enter a valid amount.');
+      return;
+    }
+    const fromAcc = accounts.find((a) => a.id === fromId);
+    const toAcc = accounts.find((a) => a.id === toId);
+    if (fromAcc && roundMoney(amt) > roundMoney(fromAcc.balance) + 0.001) {
+      setError(`Insufficient balance. Available ${formatMoney(fromAcc.balance)}.`);
       return;
     }
     if (!user) {
@@ -103,6 +194,11 @@ export default function TransferFormScreen() {
       setError('Date cannot be in the future.');
       return;
     }
+    let transferNote = note.trim();
+    if (!transferNote) {
+      if (!fromAcc?.is_savings && toAcc?.is_savings) transferNote = 'Saved';
+      else if (fromAcc?.is_savings && !toAcc?.is_savings) transferNote = 'Used savings';
+    }
 
     setSaving(true);
     try {
@@ -111,7 +207,7 @@ export default function TransferFormScreen() {
         fromId,
         toId,
         amount: amt,
-        note,
+        note: transferNote,
         date,
       });
       safeGoBack();
@@ -121,6 +217,8 @@ export default function TransferFormScreen() {
       setSaving(false);
     }
   }
+
+  const fromAccount = accounts.find((a) => a.id === fromId);
 
   return (
     <>
@@ -132,13 +230,18 @@ export default function TransferFormScreen() {
             </Text>
           ) : (
             <>
-              <AccountPicker label="From" value={fromId} onChange={setFromId} exclude={toId} />
-              <AccountPicker label="To" value={toId} onChange={setToId} exclude={fromId} />
+              <AccountPicker label="From" value={fromId} onChange={(id) => pickAccount('from', id)} />
+              <AccountPicker label="To" value={toId} onChange={(id) => pickAccount('to', id)} />
             </>
           )}
 
           <Label>Amount</Label>
           <Field value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0" />
+          {fromAccount ? (
+            <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: -8, marginBottom: 12 }}>
+              Available {formatMoney(fromAccount.balance)}
+            </Text>
+          ) : null}
 
           <CalendarField value={date} onChange={setDate} maxDate={toDateInputValue(new Date())} />
 
@@ -150,7 +253,7 @@ export default function TransferFormScreen() {
             label="Transfer"
             onPress={onSave}
             loading={saving}
-            disabled={accounts.length < 2}
+            disabled={accounts.length < 2 || fromId === toId}
             gradient
           />
       </KeyboardScreen>
@@ -163,8 +266,11 @@ const styles = StyleSheet.create({
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
   chip: {
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
 });

@@ -1,3 +1,5 @@
+import type { ImageSourcePropType } from 'react-native';
+
 import type { AccountKind } from '@/constants/Banks';
 
 export type AccountBrand = {
@@ -10,20 +12,22 @@ export type AccountBrand = {
   bg: string;
   /** Foreground / text */
   fg: string;
+  logo?: ImageSourcePropType;
 };
 
 /**
  * Brand marks for Pakistani banks & wallets.
- * Uses official-inspired colors + monograms (not trademarked logo artwork).
+ * Official logos where the user supplied them; Cash Wallet uses an original mark.
  */
 export const ACCOUNT_BRANDS: AccountBrand[] = [
   {
-    keys: ['cash wallet', 'cash', 'my wallet', 'wallet cash', 'pocket', 'physical wallet'],
+    keys: ['cash wallet', 'my wallet', 'wallet cash', 'pocket', 'physical wallet', 'cash'],
     label: 'Cash Wallet',
     short: 'CW',
     kind: 'cash',
-    bg: '#1B7A4E',
+    bg: '#FF6B5B',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/cash-wallet.png'),
   },
   {
     keys: ['jazzcash', 'jazz cash'],
@@ -32,6 +36,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'wallet',
     bg: '#E31C23',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/jazzcash.png'),
   },
   {
     keys: ['easypaisa', 'easy paisa'],
@@ -40,54 +45,61 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'wallet',
     bg: '#00A651',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/easypaisa.png'),
   },
   {
     keys: ['sadapay', 'sada pay'],
     label: 'SadaPay',
     short: 'SP',
     kind: 'wallet',
-    bg: '#6C2BD9',
+    bg: '#2CC4B0',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/sadapay.png'),
   },
   {
     keys: ['nayapay', 'naya pay'],
     label: 'NayaPay',
     short: 'NP',
     kind: 'wallet',
-    bg: '#0B5FFF',
+    bg: '#F04010',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/nayapay.png'),
   },
   {
     keys: ['hbl', 'habib bank'],
     label: 'HBL',
     short: 'HBL',
     kind: 'bank',
-    bg: '#008C45',
+    bg: '#00A58E',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/hbl.png'),
   },
   {
     keys: ['ubl', 'united bank'],
     label: 'UBL',
     short: 'UBL',
     kind: 'bank',
-    bg: '#00A651',
+    bg: '#0A4A6E',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/ubl.png'),
   },
   {
     keys: ['mcb'],
     label: 'MCB',
     short: 'MCB',
     kind: 'bank',
-    bg: '#5B2C8A',
+    bg: '#1E4B9B',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/mcb.png'),
   },
   {
     keys: ['allied bank', 'allied', 'abl'],
     label: 'Allied Bank',
     short: 'ABL',
     kind: 'bank',
-    bg: '#C8102E',
+    bg: '#F36F21',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/allied.png'),
   },
   {
     keys: ['meezan bank', 'meezan'],
@@ -96,30 +108,34 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#6B2D5B',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/meezan.png'),
   },
   {
     keys: ['bank alfalah', 'alfalah'],
     label: 'Bank Alfalah',
     short: 'BAFL',
     kind: 'bank',
-    bg: '#E87722',
+    bg: '#D02020',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/alfalah.png'),
   },
   {
     keys: ['habib metro', 'habibmetropolitan', 'habib metro bank'],
     label: 'Habib Metro',
     short: 'HMB',
     kind: 'bank',
-    bg: '#0033A0',
+    bg: '#1B7A3D',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/habibmetro.png'),
   },
   {
-    keys: ['bank of punjab', 'bop', 'punjab'],
+    keys: ['bank of punjab', 'bop'],
     label: 'Bank of Punjab',
     short: 'BOP',
     kind: 'bank',
     bg: '#9B1B30',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/bop.png'),
   },
   {
     keys: ['national bank', 'nbp', 'national bank (nbp)'],
@@ -128,78 +144,79 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#006633',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/nbp.png'),
   },
   {
     keys: ['faysal bank', 'faysal'],
     label: 'Faysal Bank',
     short: 'FBL',
     kind: 'bank',
-    bg: '#8B1E3F',
+    bg: '#0D7377',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/faysal.png'),
   },
   {
     keys: ['askari bank', 'askari'],
     label: 'Askari Bank',
     short: 'AKBL',
     kind: 'bank',
-    bg: '#1A3A6B',
+    bg: '#2E5AA8',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/askari.png'),
   },
   {
-    keys: ['standard chartered', 'scb', 'stanchart'],
+    keys: ['standard chartered', 'stanchart', 'scb'],
     label: 'Standard Chartered',
     short: 'SC',
     kind: 'bank',
-    bg: '#0072AA',
+    bg: '#0072CE',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/scb.png'),
   },
   {
     keys: ['soneri bank', 'soneri'],
     label: 'Soneri Bank',
     short: 'SNBL',
     kind: 'bank',
-    bg: '#E31837',
+    bg: '#6B2D8A',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/soneri.png'),
   },
   {
     keys: ['js bank', 'jsbank'],
     label: 'JS Bank',
     short: 'JS',
     kind: 'bank',
-    bg: '#00A3E0',
+    bg: '#1E5BB8',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/jsbank.png'),
   },
   {
-    keys: ['bankislami', 'bank islami', 'islami'],
-    label: 'BankIslami',
-    short: 'BIPL',
-    kind: 'bank',
-    bg: '#0D7377',
-    fg: '#FFFFFF',
-  },
-  {
-    keys: ['dubai islamic bank', 'dib', 'dubai islamic'],
+    keys: ['dubai islamic bank', 'dubai islamic', 'dib'],
     label: 'Dubai Islamic',
     short: 'DIB',
     kind: 'bank',
-    bg: '#C4A35A',
-    fg: '#1A1A1A',
+    bg: '#0B7A4B',
+    fg: '#FFFFFF',
+    logo: require('../assets/images/banks/dib.png'),
   },
   {
-    keys: ['summit bank', 'summit'],
-    label: 'Summit Bank',
-    short: 'SMBL',
+    keys: ['bankislami', 'bank islami'],
+    label: 'BankIslami',
+    short: 'BIPL',
     kind: 'bank',
-    bg: '#2E5090',
+    bg: '#1E5AA8',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/bankislami.png'),
   },
   {
-    keys: ['silk bank', 'silk'],
-    label: 'Silk Bank',
-    short: 'SILK',
+    keys: ['bml', 'bank makramah', 'makramah', 'summit bank', 'summit'],
+    label: 'BML (Bank Makramah Limited)',
+    short: 'BML',
     kind: 'bank',
-    bg: '#4A0E4E',
+    bg: '#B8953A',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/bml.png'),
   },
   {
     keys: ['first women bank', 'fwbl', 'women bank'],
@@ -208,19 +225,21 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#C2185B',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/fwbl.png'),
   },
   {
-    keys: ['al baraka', 'albaraka', 'baraka'],
+    keys: ['al baraka', 'albaraka'],
     label: 'Al Baraka',
     short: 'ABPL',
     kind: 'bank',
-    bg: '#006B3F',
+    bg: '#E85D04',
     fg: '#FFFFFF',
+    logo: require('../assets/images/banks/albaraka.png'),
   },
 ];
 
 const KIND_FALLBACK: Record<AccountKind, { bg: string; fg: string; short: string }> = {
-  cash: { bg: '#1B7A4E', fg: '#FFFFFF', short: '₹' },
+  cash: { bg: '#FF6B5B', fg: '#FFFFFF', short: '₹' },
   wallet: { bg: '#2563EB', fg: '#FFFFFF', short: 'W' },
   bank: { bg: '#0F766E', fg: '#FFFFFF', short: 'B' },
   custom: { bg: '#64748B', fg: '#FFFFFF', short: '?' },
@@ -230,22 +249,50 @@ function normalize(name: string) {
   return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+/** Prefer exact / longer keys so "JazzCash" is not stolen by "cash", etc. */
+function keyHits(normalizedName: string, key: string): boolean {
+  if (normalizedName === key) return true;
+  if (key.length >= 5 && normalizedName.includes(key)) return true;
+  if (key.length >= 2 && key.length <= 4) {
+    const tokens = normalizedName.split(/[^a-z0-9]+/).filter(Boolean);
+    return tokens.includes(key);
+  }
+  return false;
+}
+
 export function resolveAccountBrand(
   name: string,
   kind?: AccountKind
-): { short: string; bg: string; fg: string; kind: AccountKind; matched: boolean } {
+): {
+  short: string;
+  bg: string;
+  fg: string;
+  kind: AccountKind;
+  matched: boolean;
+  logo?: ImageSourcePropType;
+} {
   const n = normalize(name);
 
+  let best: AccountBrand | null = null;
+  let bestLen = -1;
   for (const brand of ACCOUNT_BRANDS) {
-    if (brand.keys.some((k) => n === k || n.includes(k) || k.includes(n))) {
-      return {
-        short: brand.short,
-        bg: brand.bg,
-        fg: brand.fg,
-        kind: brand.kind,
-        matched: true,
-      };
+    for (const key of brand.keys) {
+      if (keyHits(n, key) && key.length > bestLen) {
+        best = brand;
+        bestLen = key.length;
+      }
     }
+  }
+
+  if (best) {
+    return {
+      short: best.short,
+      bg: best.bg,
+      fg: best.fg,
+      kind: best.kind,
+      matched: true,
+      logo: best.logo,
+    };
   }
 
   const fallbackKind = kind ?? 'custom';

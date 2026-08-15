@@ -2,6 +2,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { AccountIcon } from '@/components/AccountIcon';
 import { resolveAccountBrand } from '@/constants/AccountBrands';
 import type { Account } from '@/constants/Banks';
 
@@ -28,7 +29,7 @@ type Props = {
   account: Account;
   width: number;
   formatMoney: (n: number) => string;
-  /** Full profile name shown as cardholder. */
+  /** Name printed on the card. Falls back to the profile name. */
   holderName: string;
   onPress?: () => void;
   onPressMenu: () => void;
@@ -59,7 +60,7 @@ export function AccountAtmCard({
         {
           width,
           height,
-          opacity: pressed ? 0.96 : 1,
+          opacity: pressed ? 0.96 : account.is_archived ? 0.88 : 1,
           transform: [{ scale: pressed ? 0.985 : 1 }],
         },
       ]}>
@@ -73,12 +74,27 @@ export function AccountAtmCard({
 
         <View style={styles.topRow}>
           <View style={styles.brandBlock}>
-            <View style={[styles.badge, { backgroundColor: 'rgba(255,255,255,0.18)' }]}>
-              <Text style={[styles.badgeText, { color: brand.fg }]} numberOfLines={1}>
-                {brand.short}
-              </Text>
+            <View
+              style={[
+                styles.badge,
+                {
+                  backgroundColor: '#FFFFFF',
+                  paddingHorizontal: 0,
+                  paddingVertical: 0,
+                  overflow: 'hidden',
+                },
+              ]}>
+              <AccountIcon
+                name={account.name}
+                kind={account.kind}
+                size={36}
+                iconPath={account.icon_path}
+              />
             </View>
-            <Text style={styles.kind}>{kindLabel(account.kind)}</Text>
+            <Text style={styles.kind}>
+              {account.is_archived ? 'Archived' : kindLabel(account.kind)}
+              {account.is_savings ? ' · Savings' : ''}
+            </Text>
             <Text style={styles.accountName} numberOfLines={1}>
               {account.name}
             </Text>
@@ -105,7 +121,13 @@ export function AccountAtmCard({
         </View>
 
         <View style={styles.mid}>
-          <Text style={styles.balanceLabel}>Available balance</Text>
+          <Text style={styles.balanceLabel}>
+            {account.is_archived
+              ? 'Archived balance'
+              : account.is_savings
+                ? 'Savings balance'
+                : 'Available balance'}
+          </Text>
           <Text style={styles.balance} numberOfLines={1} adjustsFontSizeToFit>
             {formatMoney(account.balance)}
           </Text>
@@ -182,7 +204,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     marginBottom: 2,
   },
-  badgeText: { fontSize: 13, fontWeight: '900', letterSpacing: 0.4 },
   kind: {
     color: 'rgba(255,255,255,0.7)',
     fontSize: 10,

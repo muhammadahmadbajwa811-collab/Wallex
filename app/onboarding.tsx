@@ -47,11 +47,19 @@ export default function OnboardingScreen() {
     try {
       await markOnboardingComplete(user.id);
 
-      const accounts = await listAccounts().catch(() => []);
+      const accounts = await listAccounts(true);
       if (accounts.length === 0) {
-        await createAccount({ userId: user.id, name: 'Cash Wallet', kind: 'cash', balance: 0 }).catch(
-          () => undefined
-        );
+        await createAccount({
+          userId: user.id,
+          name: 'Cash Wallet',
+          kind: 'cash',
+          balance: 0,
+          holderName:
+            user.user_metadata?.full_name?.trim?.() ||
+            user.user_metadata?.name?.trim?.() ||
+            user.email?.split('@')[0] ||
+            null,
+        }).catch(() => undefined);
       }
       await updateProfile(user.id, { onboarding_done: true }).catch(() => undefined);
       router.replace('/(tabs)');

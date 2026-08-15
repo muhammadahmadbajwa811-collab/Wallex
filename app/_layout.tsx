@@ -3,18 +3,20 @@ import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import 'react-native-reanimated';
 
 import { AuthGate } from '@/components/AuthGate';
 import { AppLockGate } from '@/components/AppLockGate';
+import { LaunchSplash } from '@/components/LaunchSplash';
 import { ModalHeaderBack } from '@/components/ModalHeaderBack';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { AuthProvider } from '@/lib/auth';
 import { CurrencyProvider } from '@/lib/currency';
+import { consumeLaunchSplash } from '@/lib/launchSplash';
 import { ThemeModeProvider } from '@/lib/theme';
 
 export { ErrorBoundary } from 'expo-router';
@@ -27,6 +29,7 @@ export default function RootLayout() {
   const [loaded, error] = useFonts({
     ...FontAwesome.font,
   });
+  const [showLaunch, setShowLaunch] = useState(() => consumeLaunchSplash());
 
   useEffect(() => {
     if (error) {
@@ -36,10 +39,11 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
-    if (loaded || error) {
+    if (!(loaded || error)) return;
+    if (!showLaunch) {
       SplashScreen.hideAsync().catch(() => undefined);
     }
-  }, [loaded, error]);
+  }, [loaded, error, showLaunch]);
 
   const ready = Platform.OS === 'web' || loaded || Boolean(error);
 
@@ -51,7 +55,8 @@ export default function RootLayout() {
     <AuthProvider>
       <ThemeModeProvider>
         <CurrencyProvider>
-          <RootLayoutNav />
+          <RootLayoutNav launchActive={showLaunch} />
+          {showLaunch ? <LaunchSplash onDone={() => setShowLaunch(false)} /> : null}
         </CurrencyProvider>
       </ThemeModeProvider>
     </AuthProvider>
@@ -81,7 +86,7 @@ const modalScreens = [
 
 const HERO_BACK_SCREENS = new Set(['goals', 'tasks', 'subscriptions']);
 
-function RootLayoutNav() {
+function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme];
 
@@ -114,7 +119,7 @@ function RootLayoutNav() {
     <ThemeProvider value={navTheme}>
       <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
       <AuthGate>
-        <AppLockGate>
+        <AppLockGate deferPrompt={launchActive}>
           <Stack screenOptions={{ headerShown: false }}>
             <Stack.Screen name="index" />
             <Stack.Screen name="(auth)" />
