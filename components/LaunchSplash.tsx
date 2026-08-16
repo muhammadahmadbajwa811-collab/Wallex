@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef } from 'react';
-import { StyleSheet } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Image, StyleSheet, View } from 'react-native';
 import Animated, {
   Easing,
-  interpolate,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -13,17 +12,21 @@ import * as SplashScreen from 'expo-splash-screen';
 import { useAuth } from '@/lib/auth';
 
 const CORAL = '#FF6B5B';
-const LOGO_SIZE = 200;
+const TICK_WIDTH = 196;
+const TICK_HEIGHT = Math.round((TICK_WIDTH * 424) / 512);
+const DRAW_MS = 900;
+const HOLD_MS = 380;
 
 type Props = {
   onDone: () => void;
 };
 
-/** Cold-start overlay: the original splash mark, including its unique tick. */
+/** Cold-start overlay: the extracted logo tick, drawn left to right. */
 export function LaunchSplash({ onDone }: Props) {
   const { loading: authLoading } = useAuth();
-  const progress = useSharedValue(0);
+  const reveal = useSharedValue(0);
   const fade = useSharedValue(1);
+  const [drawn, setDrawn] = useState(false);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
   const dismissed = useRef(false);
@@ -34,6 +37,10 @@ export function LaunchSplash({ onDone }: Props) {
     onDoneRef.current();
   }, []);
 
+  const markDrawn = useCallback(() => {
+    setDrawn(true);
+  }, []);
+
   useEffect(() => {
     try {
       SplashScreen.setOptions({ duration: 0, fade: false });
@@ -41,18 +48,20 @@ export function LaunchSplash({ onDone }: Props) {
       // Options are unavailable in some environments.
     }
     SplashScreen.hideAsync().catch(() => undefined);
-    progress.value = withTiming(1, { duration: 720, easing: Easing.out(Easing.cubic) });
-  }, [progress]);
+    reveal.value = withTiming(1, { duration: DRAW_MS, easing: Easing.inOut(Easing.cubic) }, (finished) => {
+      if (finished) runOnJS(markDrawn)();
+    });
+  }, [markDrawn, reveal]);
 
   useEffect(() => {
-    if (authLoading) return;
+    if (authLoading || !drawn) return;
     const hold = setTimeout(() => {
       fade.value = withTiming(0, { duration: 280, easing: Easing.out(Easing.cubic) }, (finished) => {
         if (finished) runOnJS(finish)();
       });
-    }, 900);
+    }, HOLD_MS);
     return () => clearTimeout(hold);
-  }, [authLoading, fade, finish]);
+  }, [authLoading, drawn, fade, finish]);
 
   useEffect(() => {
     const bail = setTimeout(() => {
@@ -67,9 +76,8 @@ export function LaunchSplash({ onDone }: Props) {
     opacity: fade.value,
   }));
 
-  const logoStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0, 1], [0.15, 1]),
-    transform: [{ scale: interpolate(progress.value, [0, 1], [0.9, 1]) }],
+  const clipStyle = useAnimatedStyle(() => ({
+    width: TICK_WIDTH * reveal.value,
   }));
 
   return (
@@ -78,11 +86,20 @@ export function LaunchSplash({ onDone }: Props) {
       accessibilityViewIsModal
       accessibilityLabel="Loading Expense Tracker"
       style={[styles.overlay, overlayStyle]}>
-      <Animated.Image
-        source={require('../assets/images/splash-icon.png')}
-        style={[styles.wallet, logoStyle]}
-        resizeMode="contain"
-      />
+      <View style={styles.stage}>
+        <Image
+          source={require('../assets/images/splash-tick.png')}
+          style={[styles.tick, styles.ghost]}
+          resizeMode="contain"
+        />
+        <Animated.View style={[styles.clip, clipStyle]}>
+          <Image
+            source={require('../assets/images/splash-tick.png')}
+            style={[styles.tick, styles.tickFill]}
+            resizeMode="contain"
+          />
+        </Animated.View>
+      </View>
     </Animated.View>
   );
 }
@@ -100,8 +117,27 @@ const styles = StyleSheet.create({
     zIndex: 100,
     elevation: 100,
   },
-  wallet: {
-    width: LOGO_SIZE,
-    height: LOGO_SIZE,
+  stage: {
+    width: TICK_WIDTH,
+    height: TICK_HEIGHT,
+  },
+  clip: {
+    height: TICK_HEIGHT,
+    overflow: 'hidden',
+  },
+  tick: {
+    width: TICK_WIDTH,
+    height: TICK_HEIGHT,
+  },
+  tickFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+  },
+  ghost: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    opacity: 0.22,
   },
 });

@@ -8,7 +8,7 @@ import {
   startOfWeek,
 } from 'date-fns';
 
-import { isAccountLifecycleCategory, isBalanceAdjustmentCategory } from '@/constants/Categories';
+import { isAccountLifecycleCategory, isBalanceAdjustmentCategory, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
 import { applyBalanceMoves, assertAccountUsable, assertSufficientFunds, roundMoney } from '@/lib/accounts';
 import { cacheFindByPrefix, cacheGet, cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
@@ -30,6 +30,7 @@ function mapExpense(row: Record<string, unknown>): Expense {
     receipt_path: row.receipt_path == null ? null : String(row.receipt_path),
     counterparty_name: row.counterparty_name == null ? null : String(row.counterparty_name),
     counterparty_bank: row.counterparty_bank == null ? null : String(row.counterparty_bank),
+    loan_id: row.loan_id == null ? null : String(row.loan_id),
   };
 }
 
@@ -52,6 +53,12 @@ export function formatTransactionDescription(
   const type = item.type ?? 'expense';
   if (isBalanceAdjustmentCategory(item.category)) {
     const parts = [item.note?.trim() || item.category];
+    if (myAccount) parts.push(myAccount);
+    return parts.join(' · ');
+  }
+  if (type === 'loan' || isLoanLedgerCategory(item.category)) {
+    const parts = [item.note?.trim() || item.category];
+    if (otherName) parts.push(otherName);
     if (myAccount) parts.push(myAccount);
     return parts.join(' · ');
   }
@@ -168,12 +175,16 @@ export async function searchExpenses(input: {
 }): Promise<Expense[]> {
   let q = supabase.from('expenses').select('*').order('spent_at', { ascending: false });
   if (input.category) q = q.eq('category', input.category);
-  if (input.type && input.type !== 'all') q = q.eq('type', input.type);
+  // Loan ledger may fall back to expense/income if type=loan is not in DB yet.
+  if (input.type && input.type !== 'all' && input.type !== 'loan') q = q.eq('type', input.type);
   if (input.startDate) q = q.gte('spent_at', input.startDate);
   if (input.endDate) q = q.lte('spent_at', input.endDate);
   const { data, error } = await q.limit(300);
   if (error) throw new Error(error.message);
   let rows = (data ?? []).map(mapExpense);
+  if (input.type === 'loan') {
+    rows = rows.filter((r) => isLoanLedgerTx(r));
+  }
   if (input.query?.trim()) {
     const needle = input.query.trim().toLowerCase();
     rows = rows.filter(
@@ -204,10 +215,17 @@ function ledgerDeltas(row: {
   amount: number;
   account_id?: string | null;
   to_account_id?: string | null;
+  category?: string;
 }): Map<string, number> {
   const map = new Map<string, number>();
   const type = row.type ?? 'expense';
   const amount = roundMoney(row.amount);
+  const category = row.category ?? '';
+  if (type === 'loan' || isLoanLedgerCategory(category)) {
+    if (isLoanMoneyInCategory(category)) addDelta(map, row.account_id, amount);
+    else addDelta(map, row.account_id, -amount);
+    return map;
+  }
   if (type === 'transfer') {
     // Opening/closing records are transfers with no destination — they must not move money.
     if (row.account_id && row.to_account_id) {
@@ -232,6 +250,7 @@ async function assertLedgerAffordable(
     amount: number;
     account_id?: string | null;
     to_account_id?: string | null;
+    category?: string;
   }
 ) {
   const net = new Map<string, number>();
@@ -254,7 +273,7 @@ async function assertLedgerAffordable(
 
 export async function createExpense(userId: string, input: ExpenseInsert): Promise<Expense> {
   const type = input.type ?? 'expense';
-  if ((type === 'expense' || type === 'income') && !input.account_id) {
+  if ((type === 'expense' || type === 'income' || type === 'loan') && !input.account_id) {
     throw new Error('Select an account. Every transaction must belong to an account.');
   }
   if (
@@ -270,6 +289,7 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
     amount: input.amount,
     account_id: input.account_id,
     to_account_id: input.to_account_id,
+    category: input.category,
   });
   const baseRow: Record<string, unknown> = {
     user_id: userId,
@@ -283,6 +303,7 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
     receipt_path: input.receipt_path || null,
     counterparty_name: input.counterparty_name?.trim() || null,
     counterparty_bank: input.counterparty_bank?.trim() || null,
+    loan_id: input.loan_id || null,
   };
 
   const undo = await applyBalanceMoves(
@@ -292,6 +313,7 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
         amount: input.amount,
         account_id: input.account_id,
         to_account_id: input.to_account_id,
+        category: input.category,
       })
     )
   );
@@ -300,32 +322,43 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
   let error: { message: string } | null = null;
 
   try {
-    const withTime = await supabase
-      .from('expenses')
-      .insert({ ...baseRow, spent_time: input.spent_time || null })
-      .select('*')
-      .single();
+    const payload: Record<string, unknown> = {
+      ...baseRow,
+      spent_time: input.spent_time || null,
+    };
+    let result = await supabase.from('expenses').insert(payload).select('*').single();
+    let message = result.error?.message ?? '';
 
-    if (
-      withTime.error &&
-      /spent_time|counterparty_name|counterparty_bank/i.test(withTime.error.message)
-    ) {
-      const slim = { ...baseRow };
-      if (/counterparty_name|counterparty_bank/i.test(withTime.error.message)) {
-        delete slim.counterparty_name;
-        delete slim.counterparty_bank;
+    if (result.error && /loan_id/i.test(message)) {
+      delete payload.loan_id;
+      result = await supabase.from('expenses').insert(payload).select('*').single();
+      message = result.error?.message ?? '';
+    }
+    if (result.error && /spent_time|counterparty_name|counterparty_bank/i.test(message)) {
+      if (/counterparty_name|counterparty_bank/i.test(message)) {
+        delete payload.counterparty_name;
+        delete payload.counterparty_bank;
       }
-      const payload = /spent_time/i.test(withTime.error.message)
-        ? slim
-        : { ...slim, spent_time: input.spent_time || null };
-      const fallback = await supabase.from('expenses').insert(payload).select('*').single();
-      data = fallback.data as Record<string, unknown> | null;
-      error = fallback.error;
-    } else {
-      data = withTime.data as Record<string, unknown> | null;
-      error = withTime.error;
+      if (/spent_time/i.test(message)) delete payload.spent_time;
+      result = await supabase.from('expenses').insert(payload).select('*').single();
+      message = result.error?.message ?? '';
+    }
+    if (
+      result.error &&
+      payload.type === 'loan' &&
+      /type|check/i.test(message)
+    ) {
+      payload.type = isLoanMoneyInCategory(String(payload.category ?? '')) ? 'income' : 'expense';
+      result = await supabase.from('expenses').insert(payload).select('*').single();
     }
 
+    data = result.data as Record<string, unknown> | null;
+    error = result.error;
+    if (error && /expenses_type_check|loan/i.test(error.message)) {
+      throw new Error(
+        'Loan transactions need a database update. Run schema_v15_loans.sql in the Supabase SQL Editor, then try again.'
+      );
+    }
     if (error) throw new Error(error.message);
     if (!data) throw new Error('Failed to create expense');
   } catch (err) {
@@ -342,10 +375,12 @@ export async function updateExpense(id: string, input: ExpenseUpdate): Promise<E
   if (!existing) throw new Error('Expense not found');
   if (
     existing.type === 'transfer' ||
+    existing.type === 'loan' ||
     isAccountLifecycleCategory(existing.category) ||
-    isBalanceAdjustmentCategory(existing.category)
+    isBalanceAdjustmentCategory(existing.category) ||
+    isLoanLedgerCategory(existing.category)
   ) {
-    throw new Error('This record cannot be edited. Delete it instead if you need to undo it.');
+    throw new Error('This record cannot be edited. Manage loans in the Loans tab.');
   }
   if (!existing.account_id) {
     throw new Error(
@@ -358,6 +393,7 @@ export async function updateExpense(id: string, input: ExpenseUpdate): Promise<E
     amount: input.amount ?? existing.amount,
     account_id: input.account_id !== undefined ? input.account_id : existing.account_id,
     to_account_id: input.to_account_id !== undefined ? input.to_account_id : existing.to_account_id,
+    category: input.category ?? existing.category,
   };
   if (
     next.type === 'transfer' &&
@@ -430,6 +466,12 @@ export async function updateExpense(id: string, input: ExpenseUpdate): Promise<E
 
 export async function deleteExpense(id: string): Promise<void> {
   const existing = await getExpense(id);
+  if (
+    existing &&
+    (existing.type === 'loan' || isLoanLedgerCategory(existing.category))
+  ) {
+    throw new Error('Loan records are managed in the Loans tab and cannot be deleted here.');
+  }
   const reverseMoves = existing
     ? movesFromDeltas(
         ledgerDeltas({
@@ -459,12 +501,34 @@ export async function deleteExpense(id: string): Promise<void> {
 
 export function onlyExpenses(rows: Expense[]) {
   return rows.filter(
-    (r) => (r.type ?? 'expense') === 'expense' && !isBalanceAdjustmentCategory(r.category)
+    (r) =>
+      (r.type ?? 'expense') === 'expense' &&
+      !isBalanceAdjustmentCategory(r.category) &&
+      !isLoanLedgerCategory(r.category)
   );
 }
 
 export function onlyIncome(rows: Expense[]) {
-  return rows.filter((r) => r.type === 'income' && !isBalanceAdjustmentCategory(r.category));
+  return rows.filter(
+    (r) =>
+      r.type === 'income' &&
+      !isBalanceAdjustmentCategory(r.category) &&
+      !isLoanLedgerCategory(r.category)
+  );
+}
+
+export function isLoanLedgerTx(item: { type?: string; category: string; loan_id?: string | null }) {
+  return item.type === 'loan' || isLoanLedgerCategory(item.category);
+}
+
+export function transactionScreen(item: Expense): {
+  pathname: '/loan-form' | '/expense-form';
+  params: { id: string; mode?: string };
+} {
+  if (isLoanLedgerTx(item) && item.loan_id) {
+    return { pathname: '/loan-form', params: { id: item.loan_id, mode: 'edit' } };
+  }
+  return { pathname: '/expense-form', params: { id: item.id } };
 }
 
 export function sumAmounts(expenses: Expense[]): number {

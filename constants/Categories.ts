@@ -40,6 +40,8 @@ export function getCategoryColor(category: string, fallback = '#64748B'): string
   if (category === 'Account opened') return '#16A34A';
   if (category === 'Account closed') return '#64748B';
   if (category === 'Balance adjustment') return '#7C3AED';
+  if (category === 'Lent' || category === 'Repaid') return '#C2410C';
+  if (category === 'Borrowed' || category === 'Received') return '#0F766E';
   if (CATEGORY_COLORS[category]) return CATEGORY_COLORS[category];
   // Stable tint for custom / unknown category names
   const palette = ['#7C3AED', '#EA580C', '#0891B2', '#BE185D', '#4F46E5', '#CA8A04', '#0F766E'];
@@ -55,6 +57,8 @@ export function getCategoryIcon(category: string): ComponentProps<typeof FontAwe
   if (category === 'Account opened') return 'plus-square';
   if (category === 'Account closed') return 'minus-square-o';
   if (category === 'Balance adjustment') return 'adjust';
+  if (category === 'Lent' || category === 'Borrowed') return 'users';
+  if (category === 'Received' || category === 'Repaid') return 'exchange';
   const found = DEFAULT_CATEGORIES.find((c) => c.name === category);
   return found?.icon ?? 'tag';
 }
@@ -65,4 +69,23 @@ export function isAccountLifecycleCategory(category: string): boolean {
 
 export function isBalanceAdjustmentCategory(category: string): boolean {
   return category === 'Balance adjustment';
+}
+
+export const LOAN_LENT = 'Lent';
+export const LOAN_BORROWED = 'Borrowed';
+export const LOAN_RECEIVED = 'Received';
+export const LOAN_REPAID = 'Repaid';
+
+export function isLoanLedgerCategory(category: string): boolean {
+  return (
+    category === LOAN_LENT ||
+    category === LOAN_BORROWED ||
+    category === LOAN_RECEIVED ||
+    category === LOAN_REPAID
+  );
+}
+
+/** Wallet increased (borrowed, or they paid you back). */
+export function isLoanMoneyInCategory(category: string): boolean {
+  return category === LOAN_BORROWED || category === LOAN_RECEIVED;
 }

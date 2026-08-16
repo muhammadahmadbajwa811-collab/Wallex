@@ -14,28 +14,33 @@ import { ErrorText, Field, Label, LoadingView } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts, savingsFlagMap } from '@/lib/accounts';
-import { searchExpenses, toDateInputValue } from '@/lib/expenses';
+import { searchExpenses, toDateInputValue, transactionScreen } from '@/lib/expenses';
+import { isLoanOverdue, listLoans } from '@/lib/loans';
 import { friendlyDbError } from '@/lib/profiles';
 import { useCategoryOptions } from '@/lib/useCategories';
-import type { Expense, TxType } from '@/types/expense';
+import { useCurrency } from '@/lib/currency';
+import type { Expense, Loan, TxType } from '@/types/expense';
 
 const TYPE_OPTIONS: { key: TxType | 'all'; label: string }[] = [
   { key: 'all', label: 'All' },
   { key: 'expense', label: 'Expense' },
   { key: 'income', label: 'Income' },
   { key: 'transfer', label: 'Transfer' },
+  { key: 'loan', label: 'Loan' },
 ];
 
 export default function SearchScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const categoryOptions = useCategoryOptions('all');
+  const { formatMoney } = useCurrency();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | undefined>();
   const [type, setType] = useState<TxType | 'all'>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState(toDateInputValue(new Date()));
   const [results, setResults] = useState<Expense[]>([]);
+  const [loanHits, setLoanHits] = useState<Loan[]>([]);
   const [accountNames, setAccountNames] = useState<Record<string, string>>({});
   const [savingsIds, setSavingsIds] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
@@ -47,7 +52,7 @@ export default function SearchScreen() {
     setError(null);
     setSearched(true);
     try {
-      const [rows, accounts] = await Promise.all([
+      const [rows, accounts, loans] = await Promise.all([
         searchExpenses({
           query,
           category,
@@ -56,13 +61,27 @@ export default function SearchScreen() {
           endDate: endDate || undefined,
         }),
         listAccounts(true).catch(() => []),
+        listLoans().catch(() => [] as Loan[]),
       ]);
       setResults(rows);
       setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
       setSavingsIds(savingsFlagMap(accounts));
+      const needle = query.trim().toLowerCase();
+      const showLoans = type === 'all' || type === 'loan';
+      setLoanHits(
+        showLoans
+          ? loans.filter((l) => {
+              if (needle && !l.person_name.toLowerCase().includes(needle) && !(l.note ?? '').toLowerCase().includes(needle)) {
+                return false;
+              }
+              return true;
+            })
+          : []
+      );
     } catch (err) {
       setError(friendlyDbError(err));
       setResults([]);
+      setLoanHits([]);
     } finally {
       setLoading(false);
     }
@@ -166,21 +185,60 @@ export default function SearchScreen() {
             data={results}
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.list}
+            ListHeaderComponent={
+              loanHits.length ? (
+                <View style={{ marginBottom: 8 }}>
+                  {loanHits.map((loan) => (
+                    <Pressable
+                      key={loan.id}
+                      onPress={() =>
+                        router.push({
+                          pathname: '/loan-form',
+                          params: { id: loan.id, mode: 'edit' },
+                        })
+                      }
+                      style={[
+                        styles.loanHit,
+                        { backgroundColor: colors.card, borderColor: colors.border },
+                      ]}>
+                      <Text style={{ color: colors.text, fontWeight: '800' }}>{loan.person_name}</Text>
+                      <Text
+                        style={{
+                          color: isLoanOverdue(loan) ? colors.danger : colors.textMuted,
+                          fontSize: 12,
+                          marginTop: 2,
+                          fontWeight: isLoanOverdue(loan) ? '800' : '400',
+                        }}>
+                        {loan.direction === 'lent' ? 'Owed to me' : 'I owe'} · {formatMoney(loan.remaining)} left
+                        {loan.status === 'paid'
+                          ? ' · Settled'
+                          : loan.due_date
+                            ? isLoanOverdue(loan)
+                              ? ` · Overdue ${loan.due_date}`
+                              : ` · due ${loan.due_date}`
+                            : ''}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null
+            }
             ListEmptyComponent={
-              searched ? (
+              searched && loanHits.length === 0 ? (
                 <Text style={[styles.empty, { color: colors.textMuted }]}>No results found.</Text>
               ) : null
             }
-            renderItem={({ item }) => (
-              <ExpenseListItem
-                expense={item}
-                accountNames={accountNames}
-                savingsIds={savingsIds}
-                onPress={() =>
-                  router.push({ pathname: '/expense-form', params: { id: item.id } })
-                }
-              />
-            )}
+            renderItem={({ item }) => {
+              const target = transactionScreen(item);
+              return (
+                <ExpenseListItem
+                  expense={item}
+                  accountNames={accountNames}
+                  savingsIds={savingsIds}
+                  onPress={() => router.push(target)}
+                />
+              );
+            }}
           />
         )}
       </View>
@@ -207,4 +265,10 @@ const styles = StyleSheet.create({
   searchBtnText: { color: '#fff', fontWeight: '700', fontSize: 16 },
   list: { padding: 20, paddingTop: 0, paddingBottom: 40 },
   empty: { textAlign: 'center', paddingVertical: 24 },
+  loanHit: {
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 10,
+  },
 });

@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BouncePressable, FadeInView, PopInView, SlideUpView } from '@/components/Motion';
 import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { formatTimeDisplay } from '@/components/TimeField';
-import { getCategoryColor, getCategoryIcon, isBalanceAdjustmentCategory, isIncomeOnlyCategory } from '@/constants/Categories';
+import { getCategoryColor, getCategoryIcon, isBalanceAdjustmentCategory, isIncomeOnlyCategory, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -25,7 +25,7 @@ import { listAccounts, savingsFlagMap, splitWallet } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { getMonthlyBudget, listCategoryBudgets, processRecurringForCurrentMonth } from '@/lib/budgets';
 import { useCurrency } from '@/lib/currency';
-import { getPeriodTotals, listExpensesInRange, formatTransactionDescription } from '@/lib/expenses';
+import { getPeriodTotals, listExpensesInRange, formatTransactionDescription, transactionScreen } from '@/lib/expenses';
 import { notifyBudgetWarning, refreshMoneyReminders } from '@/lib/notifications';
 import { clearOfflineDrafts, listOfflineDrafts, syncOfflineDrafts } from '@/lib/offline';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
@@ -215,7 +215,8 @@ export default function HomeScreen() {
       (e) =>
         (e.type ?? 'expense') === 'expense' &&
         e.spent_at.startsWith(monthKeyStr) &&
-        !isBalanceAdjustmentCategory(e.category)
+        !isBalanceAdjustmentCategory(e.category) &&
+        !isLoanLedgerCategory(e.category)
     )
     .reduce<Record<string, number>>((acc, e) => {
       acc[e.category] = (acc[e.category] ?? 0) + Number(e.amount);
@@ -303,6 +304,15 @@ export default function HomeScreen() {
                 </Text>
                 <Text style={styles.heroSub}>Here’s your month at a glance</Text>
               </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <Pressable
+                onPress={() => router.push('/notifications')}
+                hitSlop={12}
+                style={[styles.heroIconBtn, { marginRight: 8 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Notifications">
+                <FontAwesome name="bell" size={17} color="#fff" />
+              </Pressable>
               <Pressable
                 onPress={() => router.push('/search')}
                 hitSlop={12}
@@ -311,6 +321,7 @@ export default function HomeScreen() {
                 accessibilityLabel="Search transactions">
                 <FontAwesome name="search" size={18} color="#fff" />
               </Pressable>
+              </View>
             </View>
 
             <Text style={styles.primaryLabel}>This month</Text>
@@ -561,24 +572,24 @@ export default function HomeScreen() {
                 {group.items.map((expense, index) => {
                   const isIncome = expense.type === 'income';
                   const isTransfer = expense.type === 'transfer';
+                  const isLoan =
+                    expense.type === 'loan' || isLoanLedgerCategory(expense.category);
+                  const loanIn = isLoanMoneyInCategory(expense.category);
+                  const moneyIn = isIncome || loanIn;
                   const catColor = getCategoryColor(expense.category);
                   const isLast =
                     groupIndex === dayGroups.length - 1 && index === group.items.length - 1;
-                  const amountColor = isIncome
+                  const amountColor = moneyIn
                     ? colors.success
                     : isTransfer
                       ? colors.textMuted
                       : colors.danger;
-                  const amountPrefix = isIncome ? '+' : isTransfer ? '↔ ' : '-';
+                  const amountPrefix = moneyIn ? '+' : isTransfer ? '↔ ' : isLoan ? '−' : '-';
+                  const open = transactionScreen(expense);
                   return (
                     <Pressable
                       key={expense.id}
-                      onPress={() =>
-                        router.push({
-                          pathname: '/expense-form',
-                          params: { id: expense.id },
-                        })
-                      }
+                      onPress={() => router.push(open)}
                       style={({ pressed }) => [
                         styles.txRow,
                         { opacity: pressed ? 0.85 : 1 },

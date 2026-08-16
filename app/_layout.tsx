@@ -70,6 +70,7 @@ const modalScreens = [
   { name: 'transfer-form', title: 'Transfer' },
   { name: 'onboarding', title: 'Welcome' },
   { name: 'search', title: 'Search' },
+  { name: 'notifications', title: 'Notifications' },
   { name: 'budget-form', title: 'Budget' },
   { name: 'recurring-form', title: 'Recurring' },
   { name: 'goals', title: 'Goals' },

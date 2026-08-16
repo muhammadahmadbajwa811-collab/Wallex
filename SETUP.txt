@@ -8,8 +8,9 @@
 5. Then run `supabase/schema_v2_fix.sql` (fixes policies + budgets unique constraint)
 6. Then run `supabase/schema_v3.sql` (goals, financial tasks, subscription flag on recurring)
 7. Then run `supabase/schema_v4.sql` (transaction time `spent_time`)
-8. Project Settings → API → copy Project URL and anon public key
-9. Auth → Providers → Email: enable Email. For easiest testing, turn OFF "Confirm email"
+8. Then run later migrations as needed (`schema_v11` holder, `schema_v12` savings, `schema_v13` wallet, `schema_v14` account icon, `schema_v15_loans.sql` for loan Home ledger + remaining check)
+9. Project Settings → API → copy Project URL and anon public key
+10. Auth → Providers → Email: enable Email. For easiest testing, turn OFF "Confirm email"
 
 ## 2. App env
 1. Copy `.env.example` to `.env`

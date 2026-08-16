@@ -1,4 +1,4 @@
-export type TxType = 'expense' | 'income' | 'transfer';
+export type TxType = 'expense' | 'income' | 'transfer' | 'loan';
 
 export type Expense = {
   id: string;
@@ -18,6 +18,8 @@ export type Expense = {
   counterparty_name?: string | null;
   /** Other person's bank/wallet (from ACCOUNT_PRESETS names) */
   counterparty_bank?: string | null;
+  /** Set when this row was created by a loan or loan payment. */
+  loan_id?: string | null;
 };
 
 export type ExpenseCategory =
@@ -44,6 +46,7 @@ export type ExpenseInsert = {
   receipt_path?: string | null;
   counterparty_name?: string | null;
   counterparty_bank?: string | null;
+  loan_id?: string | null;
 };
 
 export type ExpenseUpdate = Partial<ExpenseInsert>;
@@ -59,6 +62,17 @@ export type Loan = {
   due_date: string | null;
   account_id: string | null;
   status: 'open' | 'partial' | 'paid';
+  created_at: string;
+};
+
+export type LoanPayment = {
+  id: string;
+  loan_id: string;
+  user_id: string;
+  amount: number;
+  account_id: string | null;
+  note: string | null;
+  paid_at: string;
   created_at: string;
 };
 

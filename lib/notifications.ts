@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { addDays, format, setDate, startOfDay } from 'date-fns';
+import { addDays, format, setDate, startOfDay, subDays } from 'date-fns';
 import { Linking, Platform } from 'react-native';
 
 // Import leaf modules only. The `expo-notifications` barrel loads
@@ -21,6 +21,7 @@ import { setNotificationChannelAsync } from 'expo-notifications/build/setNotific
 import { listRecurring } from '@/lib/budgets';
 import { clampDayOfMonth } from '@/lib/calendar';
 import { listLoans } from '@/lib/loans';
+import { addInboxNotification, startNotificationInboxListener } from '@/lib/notificationInbox';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
 
 try {
@@ -35,6 +36,12 @@ try {
   });
 } catch {
   // Native handler unavailable in some environments.
+}
+
+try {
+  startNotificationInboxListener();
+} catch {
+  // Listener optional on web / unsupported hosts.
 }
 
 const DAILY_ID = 'daily-expense-reminder';
@@ -185,6 +192,15 @@ export async function notifyBudgetWarning(
       },
       trigger: Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : null,
     });
+    await addInboxNotification({
+      title: tier === '100' ? 'Budget reached' : 'Budget warning',
+      body:
+        tier === '100'
+          ? 'You’ve hit this month’s budget. Review spending before adding more.'
+          : 'You’ve used over 80% of this month’s budget.',
+      kind: 'budget',
+      id: `budget:${opts?.userId ?? 'local'}:${currentMonthKey()}:${tier}`,
+    });
     if (opts?.userId) {
       await AsyncStorage.setItem(budgetAlertStorageKey(opts.userId, tier), '1');
     }
@@ -265,30 +281,80 @@ export async function refreshMoneyReminders(userId: string) {
     }
 
     const openLoans = loans.filter((l) => l.status !== 'paid' && l.due_date);
+    const now = new Date();
     for (const loan of openLoans) {
       if (!loan.due_date) continue;
       const due = startOfDay(new Date(loan.due_date + 'T12:00:00'));
-      if (due < today || due > horizon) continue;
-      const fire = new Date(due);
-      fire.setHours(9, 0, 0, 0);
-      if (fire <= new Date()) continue;
+      const body =
+        loan.direction === 'lent'
+          ? `${loan.person_name} owes you.`
+          : `Payment to ${loan.person_name} is due.`;
 
-      await scheduleNotificationAsync({
-        identifier: `${LOAN_PREFIX}${loan.id}:${loan.due_date}`,
-        content: {
-          title: 'Loan due',
-          body:
-            loan.direction === 'lent'
-              ? `${loan.person_name} owes you — due today.`
-              : `Payment to ${loan.person_name} is due today.`,
-          ...androidNotificationContent(),
-        },
-        trigger: {
-          type: SchedulableTriggerInputTypes.DATE,
-          date: fire,
-          ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
-        },
-      }).catch(() => undefined);
+      const eveningBefore = new Date(subDays(due, 1));
+      eveningBefore.setHours(20, 0, 0, 0);
+      if (eveningBefore > now && eveningBefore <= addDays(today, 3)) {
+        await scheduleNotificationAsync({
+          identifier: `${LOAN_PREFIX}${loan.id}:${loan.due_date}:eve`,
+          content: {
+            title: 'Loan due tomorrow',
+            body,
+            ...androidNotificationContent(),
+          },
+          trigger: {
+            type: SchedulableTriggerInputTypes.DATE,
+            date: eveningBefore,
+            ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
+          },
+        }).catch(() => undefined);
+      }
+
+      const morning = new Date(due);
+      morning.setHours(9, 0, 0, 0);
+      if (morning > now && due <= addDays(today, 3)) {
+        await scheduleNotificationAsync({
+          identifier: `${LOAN_PREFIX}${loan.id}:${loan.due_date}:day`,
+          content: {
+            title: 'Loan due today',
+            body:
+              loan.direction === 'lent'
+                ? `${loan.person_name} owes you — due today.`
+                : `Payment to ${loan.person_name} is due today.`,
+            ...androidNotificationContent(),
+          },
+          trigger: {
+            type: SchedulableTriggerInputTypes.DATE,
+            date: morning,
+            ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
+          },
+        }).catch(() => undefined);
+      } else if (due <= today) {
+        const soon = new Date(now.getTime() + 4000);
+        const overdueId = `${LOAN_PREFIX}${loan.id}:${format(today, 'yyyy-MM-dd')}:overdue`;
+        const overdueTitle = due < today ? 'Loan overdue' : 'Loan due today';
+        const overdueBody =
+          loan.direction === 'lent'
+            ? `${loan.person_name} still owes you.`
+            : `Payment to ${loan.person_name} is still due.`;
+        await scheduleNotificationAsync({
+          identifier: overdueId,
+          content: {
+            title: overdueTitle,
+            body: overdueBody,
+            ...androidNotificationContent(),
+          },
+          trigger: {
+            type: SchedulableTriggerInputTypes.DATE,
+            date: soon,
+            ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
+          },
+        }).catch(() => undefined);
+        await addInboxNotification({
+          id: overdueId,
+          title: overdueTitle,
+          body: overdueBody,
+          kind: 'loan',
+        }).catch(() => undefined);
+      }
     }
   } catch {
     // Never block the app on reminder failures.

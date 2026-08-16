@@ -229,10 +229,12 @@ export default function SummaryScreen() {
     for (const item of filteredRows) {
       totals.set(item.spent_at, (totals.get(item.spent_at) ?? 0) + Number(item.amount));
     }
-    return eachDayOfInterval({ start, end }).map((day, index) => {
+    return eachDayOfInterval({ start, end }).map((day) => {
       const key = format(day, 'yyyy-MM-dd');
+      const d = day.getDate();
+      const showLabel = d === 1 || d % 5 === 0 || d === end.getDate();
       return {
-        label: index % 4 === 0 ? String(day.getDate()) : '',
+        label: showLabel ? String(d) : '',
         value: totals.get(key) ?? 0,
         meta: format(day, 'MMM d'),
       };
@@ -495,39 +497,66 @@ export default function SummaryScreen() {
               }
             />
           ) : period === 'monthly' ? (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <LineChart
-                data={chartPoints.map((p) => ({
-                  value: p.value,
-                  label: p.label,
-                }))}
-                width={Math.max(chartWidth, chartPoints.length * 16)}
-                height={180}
-                curved
-                areaChart
-                startFillColor={chartColor}
-                endFillColor={colors.card}
-                startOpacity={0.28}
-                endOpacity={0.02}
-                color={chartColor}
-                thickness={3}
-                hideDataPoints={chartPoints.length > 20}
-                dataPointsColor={chartColor}
-                dataPointsRadius={3}
-                yAxisThickness={0}
-                xAxisThickness={0}
-                yAxisTextStyle={{ color: colors.textMuted, fontSize: 10 }}
-                xAxisLabelTextStyle={{ color: colors.textMuted, fontSize: 10 }}
-                rulesColor={colors.border}
-                noOfSections={4}
-                isAnimated={false}
-                onPress={(item: { value?: number; label?: string }, index: number) => {
-                  const point = chartPoints[index];
-                  const label = point?.meta || item.label || 'Day';
-                  setFocusLabel(`${label}: ${formatMoney(Number(item.value ?? point?.value ?? 0))}`);
-                }}
-              />
-            </ScrollView>
+            (() => {
+              const values = chartPoints.map((p) => p.value);
+              const peak = Math.max(...values, 0);
+              const chartMax = peak > 0 ? peak * 1.15 : 100;
+              const daySpacing = 22;
+              const lineWidth = Math.max(chartWidth, chartPoints.length * daySpacing + 40);
+              return (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  nestedScrollEnabled>
+                  <LineChart
+                    data={chartPoints.map((p) => ({
+                      value: p.value,
+                      label: p.label,
+                    }))}
+                    width={lineWidth}
+                    height={200}
+                    maxValue={chartMax}
+                    mostNegativeValue={0}
+                    spacing={daySpacing}
+                    initialSpacing={16}
+                    endSpacing={24}
+                    curved
+                    curvature={0.15}
+                    areaChart
+                    startFillColor={chartColor}
+                    endFillColor={chartColor}
+                    startOpacity={0.22}
+                    endOpacity={0.02}
+                    color={chartColor}
+                    thickness={2.5}
+                    hideDataPoints={false}
+                    dataPointsColor={chartColor}
+                    dataPointsRadius={3}
+                    focusedDataPointRadius={5}
+                    focusEnabled
+                    showDataPointOnFocus
+                    showStripOnFocus
+                    stripColor={chartColor}
+                    stripOpacity={0.18}
+                    yAxisThickness={0}
+                    xAxisThickness={0}
+                    yAxisTextStyle={{ color: colors.textMuted, fontSize: 10 }}
+                    xAxisLabelTextStyle={{ color: colors.textMuted, fontSize: 10 }}
+                    rulesColor={colors.border}
+                    noOfSections={4}
+                    isAnimated={false}
+                    disableScroll
+                    onPress={(item: { value?: number; label?: string }, index: number) => {
+                      const point = chartPoints[index];
+                      const label = point?.meta || item.label || 'Day';
+                      setFocusLabel(
+                        `${label}: ${formatMoney(Number(item.value ?? point?.value ?? 0))}`
+                      );
+                    }}
+                  />
+                </ScrollView>
+              );
+            })()
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <BarChart

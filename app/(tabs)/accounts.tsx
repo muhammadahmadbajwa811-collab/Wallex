@@ -19,14 +19,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AccountAtmCard } from '@/components/AccountAtmCard';
 import { AccountIcon } from '@/components/AccountIcon';
 import { EmptyState, ErrorText, LoadingView, PrimaryButton } from '@/components/ui';
-import { getCategoryColor, getCategoryIcon } from '@/constants/Categories';
+import { getCategoryColor, getCategoryIcon, isLoanMoneyInCategory } from '@/constants/Categories';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { accountHasFunds, archiveAccount, deleteAccount, listAccounts, savingsFlagMap, splitWallet, unarchiveAccount } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
-import { formatTransactionDescription, listExpensesForAccount } from '@/lib/expenses';
+import { formatTransactionDescription, listExpensesForAccount, transactionScreen } from '@/lib/expenses';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
 import type { Expense } from '@/types/expense';
@@ -617,16 +617,13 @@ export default function AccountsScreen() {
                         activity.map((tx, index) => {
                           const isIncome = tx.type === 'income';
                           const isTransfer = tx.type === 'transfer';
+                          const moneyIn = isIncome || isLoanMoneyInCategory(tx.category);
                           const catColor = getCategoryColor(tx.category);
+                          const open = transactionScreen(tx);
                           return (
                             <Pressable
                               key={tx.id}
-                              onPress={() =>
-                                router.push({
-                                  pathname: '/expense-form',
-                                  params: { id: tx.id },
-                                })
-                              }
+                              onPress={() => router.push(open)}
                               style={[
                                 styles.activityRow,
                                 index < activity.length - 1 && {
@@ -653,12 +650,12 @@ export default function AccountsScreen() {
                                 </Text>
                                 <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>
                                   {tx.spent_at}
-                                  {isTransfer ? ' · Transfer' : ''}
+                                  {isTransfer ? ' · Transfer' : tx.type === 'loan' ? ' · Loan' : ''}
                                 </Text>
                   </View>
                   <Text
                                 style={{
-                                  color: isIncome
+                                  color: moneyIn
                                     ? colors.success
                                     : isTransfer
                                       ? colors.textMuted
@@ -666,7 +663,7 @@ export default function AccountsScreen() {
                                   fontWeight: '800',
                                   fontSize: 14,
                                 }}>
-                                {isTransfer ? '' : isIncome ? '+' : '-'}
+                                {isTransfer ? '' : moneyIn ? '+' : '-'}
                                 {formatMoney(tx.amount)}
                   </Text>
                   </Pressable>

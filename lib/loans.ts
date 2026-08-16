@@ -1,7 +1,14 @@
-import type { Loan } from '@/types/expense';
-import { adjustAccountBalance, assertSufficientFunds } from '@/lib/accounts';
+import {
+  LOAN_BORROWED,
+  LOAN_LENT,
+  LOAN_RECEIVED,
+  LOAN_REPAID,
+} from '@/constants/Categories';
+import { assertAccountUsable, assertSufficientFunds, roundMoney } from '@/lib/accounts';
+import { createExpense, toDateInputValue } from '@/lib/expenses';
 import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
+import type { Loan, LoanPayment } from '@/types/expense';
 
 function mapLoan(row: Record<string, unknown>): Loan {
   return {
@@ -19,6 +26,53 @@ function mapLoan(row: Record<string, unknown>): Loan {
   };
 }
 
+function mapPayment(row: Record<string, unknown>): LoanPayment {
+  return {
+    id: String(row.id),
+    loan_id: String(row.loan_id),
+    user_id: String(row.user_id),
+    amount: Number(row.amount),
+    account_id: row.account_id == null ? null : String(row.account_id),
+    note: row.note == null ? null : String(row.note),
+    paid_at: String(row.paid_at),
+    created_at: String(row.created_at),
+  };
+}
+
+function nowHm() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function loanStatus(amount: number, remaining: number): Loan['status'] {
+  if (remaining <= 0) return 'paid';
+  if (remaining < amount) return 'partial';
+  return 'open';
+}
+
+async function postLoanLedger(input: {
+  userId: string;
+  loanId: string;
+  personName: string;
+  accountId: string;
+  amount: number;
+  category: string;
+  spentAt: string;
+  note?: string | null;
+}) {
+  await createExpense(input.userId, {
+    amount: roundMoney(input.amount),
+    category: input.category,
+    note: input.note?.trim() || `${input.category} · ${input.personName}`,
+    spent_at: input.spentAt,
+    spent_time: nowHm(),
+    type: 'loan',
+    account_id: input.accountId,
+    counterparty_name: input.personName,
+    loan_id: input.loanId,
+  });
+}
+
 export async function listLoans(): Promise<Loan[]> {
   const { data, error } = await supabase
     .from('loans')
@@ -34,7 +88,18 @@ export async function getLoan(id: string): Promise<Loan | null> {
   return data ? mapLoan(data) : null;
 }
 
-/** Update loan details only (name, note, due date, linked account). Amount/remaining change via payments. */
+export async function listLoanPayments(loanId: string): Promise<LoanPayment[]> {
+  const { data, error } = await supabase
+    .from('loan_payments')
+    .select('*')
+    .eq('loan_id', loanId)
+    .order('paid_at', { ascending: false })
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data ?? []).map(mapPayment);
+}
+
+/** Update loan details only (name, note, due date, default linked account). Amount/remaining change via payments. */
 export async function updateLoan(input: {
   id: string;
   person_name: string;
@@ -63,55 +128,71 @@ export async function createLoan(input: {
   person_name: string;
   direction: 'lent' | 'borrowed';
   amount: number;
-  /** Outstanding balance; defaults to full amount. Use for past loans already partly paid. */
   remaining?: number;
   note?: string;
   due_date?: string | null;
   account_id?: string | null;
-  /** When false, skip wallet balance change (past loans already settled outside the app). Default true. */
+  /** When false, skip wallet + Home ledger (past loans already settled outside the app). */
   adjustBalance?: boolean;
 }): Promise<Loan> {
-  const remaining = Number((input.remaining ?? input.amount).toFixed(2));
-  if (remaining < 0 || remaining > input.amount) {
+  const person = input.person_name.trim();
+  if (!person) throw new Error('Enter a person name.');
+  const amount = roundMoney(input.amount);
+  if (amount <= 0) throw new Error('Enter a valid amount.');
+  const remaining = roundMoney(input.remaining ?? amount);
+  if (remaining < 0 || remaining > amount) {
     throw new Error('Remaining must be between 0 and the original amount.');
   }
-  const status: Loan['status'] =
-    remaining <= 0 ? 'paid' : remaining < input.amount ? 'partial' : 'open';
+  if (!input.account_id) throw new Error('Choose an account linked to this loan.');
 
-  if (input.account_id && input.adjustBalance !== false && input.direction === 'lent') {
-    await assertSufficientFunds(input.account_id, input.amount);
+  const moveWallet = input.adjustBalance !== false;
+  if (moveWallet) {
+    await assertAccountUsable(input.account_id);
+    if (input.direction === 'lent') {
+      await assertSufficientFunds(input.account_id, amount);
+    }
   }
 
+  const status = loanStatus(amount, remaining);
   const { data, error } = await supabase
     .from('loans')
     .insert({
       user_id: input.userId,
-      person_name: input.person_name.trim(),
+      person_name: person,
       direction: input.direction,
-      amount: input.amount,
+      amount,
       remaining,
       note: input.note?.trim() || null,
       due_date: input.due_date || null,
-      account_id: input.account_id || null,
+      account_id: input.account_id,
       status,
     })
     .select('*')
     .single();
   if (error) throw new Error(error.message);
+  const loan = mapLoan(data);
 
-  // New loans: lent = money left account; borrowed = money entered account.
-  // Past loans: do not adjust (money already moved before tracking in the app).
-  if (input.account_id && input.adjustBalance !== false) {
+  if (moveWallet) {
     try {
-      const delta = input.direction === 'lent' ? -input.amount : input.amount;
-      await adjustAccountBalance(input.account_id, delta);
-    } catch {
-      // Keep the loan even if balance sync fails
+      await postLoanLedger({
+        userId: input.userId,
+        loanId: loan.id,
+        personName: person,
+        accountId: input.account_id,
+        amount,
+        category: input.direction === 'lent' ? LOAN_LENT : LOAN_BORROWED,
+        spentAt: toDateInputValue(new Date()),
+        note: input.note,
+      });
+    } catch (err) {
+      await supabase.from('loans').delete().eq('id', loan.id);
+      throw err;
     }
   }
 
   cacheInvalidate('loans');
-  return mapLoan(data);
+  cacheInvalidate('expenses');
+  return loan;
 }
 
 export async function addLoanPayment(input: {
@@ -122,40 +203,100 @@ export async function addLoanPayment(input: {
   note?: string;
   paid_at: string;
 }): Promise<void> {
-  if (input.amount <= 0) throw new Error('Enter a valid amount.');
-  if (input.amount > input.loan.remaining) {
-    throw new Error('Payment cannot exceed remaining amount.');
-  }
+  const amount = roundMoney(input.amount);
+  if (amount <= 0) throw new Error('Enter a valid amount.');
   if (!input.account_id) {
     throw new Error('Choose an account for this payment.');
   }
-  if (input.loan.direction === 'borrowed') {
-    await assertSufficientFunds(input.account_id, input.amount);
+
+  const fresh = await getLoan(input.loan.id);
+  if (!fresh) throw new Error('Loan not found.');
+  if (fresh.status === 'paid' || fresh.remaining <= 0) {
+    throw new Error('This loan is already settled.');
+  }
+  if (amount > fresh.remaining) {
+    throw new Error('Payment cannot exceed remaining amount.');
   }
 
-  const { error: payError } = await supabase.from('loan_payments').insert({
-    loan_id: input.loan.id,
-    user_id: input.userId,
-    amount: input.amount,
-    account_id: input.account_id,
-    note: input.note?.trim() || null,
-    paid_at: input.paid_at,
-  });
-  if (payError) throw new Error(payError.message);
+  await assertAccountUsable(input.account_id);
+  const moneyOut = fresh.direction === 'borrowed';
+  if (moneyOut) {
+    await assertSufficientFunds(input.account_id, amount);
+  }
 
-  const remaining = Number((input.loan.remaining - input.amount).toFixed(2));
-  const status = remaining <= 0 ? 'paid' : 'partial';
-  const { error } = await supabase
+  const remaining = roundMoney(fresh.remaining - amount);
+  const status = loanStatus(fresh.amount, remaining);
+  const { data: locked, error: lockError } = await supabase
     .from('loans')
     .update({ remaining, status })
-    .eq('id', input.loan.id);
-  if (error) throw new Error(error.message);
+    .eq('id', fresh.id)
+    .eq('remaining', fresh.remaining)
+    .select('id');
+  if (lockError) throw new Error(lockError.message);
+  if (!locked?.length) {
+    throw new Error('This loan was just updated. Try again.');
+  }
+
+  const { data: payment, error: payError } = await supabase
+    .from('loan_payments')
+    .insert({
+      loan_id: fresh.id,
+      user_id: input.userId,
+      amount,
+      account_id: input.account_id,
+      note: input.note?.trim() || null,
+      paid_at: input.paid_at,
+    })
+    .select('*')
+    .single();
+  if (payError || !payment) {
+    await supabase
+      .from('loans')
+      .update({ remaining: fresh.remaining, status: fresh.status })
+      .eq('id', fresh.id);
+    throw new Error(payError?.message ?? 'Could not save the payment.');
+  }
 
   try {
-    const delta = input.loan.direction === 'lent' ? input.amount : -input.amount;
-    await adjustAccountBalance(input.account_id, delta);
-  } catch {
-    // Keep the payment even if balance sync fails
+    await postLoanLedger({
+      userId: input.userId,
+      loanId: fresh.id,
+      personName: fresh.person_name,
+      accountId: input.account_id,
+      amount,
+      category: fresh.direction === 'lent' ? LOAN_RECEIVED : LOAN_REPAID,
+      spentAt: input.paid_at,
+      note: input.note,
+    });
+  } catch (err) {
+    await supabase.from('loan_payments').delete().eq('id', payment.id);
+    await supabase
+      .from('loans')
+      .update({ remaining: fresh.remaining, status: fresh.status })
+      .eq('id', fresh.id);
+    throw err;
+  }
+
+  cacheInvalidate('loans');
+  cacheInvalidate('expenses');
+}
+
+/** Forgive remaining. Wallet does not change. Delete is blocked — use this instead. */
+export async function writeOffLoan(id: string): Promise<void> {
+  const loan = await getLoan(id);
+  if (!loan) throw new Error('Loan not found.');
+  if (loan.status === 'paid' || loan.remaining <= 0) {
+    throw new Error('This loan is already settled.');
+  }
+  const { data, error } = await supabase
+    .from('loans')
+    .update({ remaining: 0, status: 'paid' })
+    .eq('id', id)
+    .eq('remaining', loan.remaining)
+    .select('id');
+  if (error) throw new Error(error.message);
+  if (!data?.length) {
+    throw new Error('This loan was just updated. Try again.');
   }
   cacheInvalidate('loans');
 }
@@ -169,4 +310,10 @@ export function loanTotals(loans: Loan[]) {
     .filter((l) => l.direction === 'borrowed')
     .reduce((s, l) => s + l.remaining, 0);
   return { owedToMe, iOwe, net: owedToMe - iOwe };
+}
+
+/** Open loan whose due date is before today (calendar day). */
+export function isLoanOverdue(loan: Pick<Loan, 'due_date' | 'status'>, today = toDateInputValue(new Date())) {
+  if (loan.status === 'paid' || !loan.due_date) return false;
+  return loan.due_date < today;
 }

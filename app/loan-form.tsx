@@ -17,12 +17,20 @@ import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts, preferredSpendAccountId } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
-import { addLoanPayment, createLoan, getLoan, updateLoan } from '@/lib/loans';
+import {
+  addLoanPayment,
+  createLoan,
+  getLoan,
+  isLoanOverdue,
+  listLoanPayments,
+  updateLoan,
+  writeOffLoan,
+} from '@/lib/loans';
 import { friendlyDbError } from '@/lib/profiles';
 import { toDateInputValue } from '@/lib/expenses';
 import { useCurrency } from '@/lib/currency';
-import { paramString, safeGoBack } from '@/lib/uiFeedback';
-import type { Loan } from '@/types/expense';
+import { confirmAction, paramString, safeGoBack, showMessage } from '@/lib/uiFeedback';
+import type { Loan, LoanPayment } from '@/types/expense';
 
 function AccountChips({
   accounts,
@@ -83,6 +91,7 @@ export default function LoanFormScreen() {
   const editMode = mode === 'edit' && Boolean(loanId);
 
   const [loan, setLoan] = useState<Loan | null>(null);
+  const [payments, setPayments] = useState<LoanPayment[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [personName, setPersonName] = useState('');
   const [direction, setDirection] = useState<'lent' | 'borrowed'>('lent');
@@ -93,6 +102,7 @@ export default function LoanFormScreen() {
   const [dueDate, setDueDate] = useState<string | null>(null);
   const [accountId, setAccountId] = useState<string | null>(null);
   const [paidAt, setPaidAt] = useState(toDateInputValue(new Date()));
+  const [archivedHint, setArchivedHint] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(paymentMode || editMode);
   const [saving, setSaving] = useState(false);
@@ -111,15 +121,15 @@ export default function LoanFormScreen() {
   useEffect(() => {
     if ((!paymentMode && !editMode) || !loanId) return;
     let active = true;
-    getLoan(loanId)
-      .then((found) => {
+    Promise.all([getLoan(loanId), listLoanPayments(loanId).catch(() => [])])
+      .then(([found, rows]) => {
         if (!active) return;
         setLoan(found);
+        setPayments(rows);
         if (!found) {
           setError('Loan not found.');
           return;
         }
-        if (found.account_id) setAccountId(found.account_id);
         if (editMode) {
           setPersonName(found.person_name);
           setNote(found.note ?? '');
@@ -139,6 +149,21 @@ export default function LoanFormScreen() {
       active = false;
     };
   }, [paymentMode, editMode, loanId]);
+
+  useEffect(() => {
+    if (!loan || accounts.length === 0) return;
+    const live = accounts.some((a) => a.id === loan.account_id);
+    if (loan.account_id && live) {
+      setAccountId(loan.account_id);
+      setArchivedHint(false);
+      return;
+    }
+    setArchivedHint(Boolean(loan.account_id) && !live);
+    setAccountId((prev) => {
+      if (prev && accounts.some((a) => a.id === prev)) return prev;
+      return preferredSpendAccountId(accounts);
+    });
+  }, [loan, accounts]);
 
   async function onSaveEdit() {
     if (!loan || !user) return;
@@ -160,6 +185,27 @@ export default function LoanFormScreen() {
         due_date: dueDate,
         account_id: accountId,
       });
+      safeGoBack();
+    } catch (err) {
+      setError(friendlyDbError(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function onWriteOff() {
+    if (!loan) return;
+    const ok = await confirmAction(
+      'Write off remaining?',
+      'This marks the leftover as forgiven. Your wallet will not change.',
+      { confirmLabel: 'Write off' }
+    );
+    if (!ok) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await writeOffLoan(loan.id);
+      showMessage('Written off', 'Remaining was cleared. Wallet was not changed.');
       safeGoBack();
     } catch (err) {
       setError(friendlyDbError(err));
@@ -268,18 +314,29 @@ export default function LoanFormScreen() {
       );
     }
 
+    const receive = loan.direction === 'lent';
     return (
       <>
-        <Stack.Screen options={{ title: `Payment — ${loan.person_name}` }} />
+        <Stack.Screen options={{ title: receive ? `Received — ${loan.person_name}` : `Repay — ${loan.person_name}` }} />
         <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
             <Text style={[styles.remaining, { color: colors.textMuted }]}>
               Remaining: {formatMoney(loan.remaining)}
             </Text>
 
-            <Label>Payment amount</Label>
+            <Label>{receive ? 'Amount received' : 'Amount you are paying'}</Label>
             <Field value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0" />
 
-            <Label>Account</Label>
+            <Label>{receive ? 'Into my account' : 'From my account'}</Label>
+            <Text style={[styles.hint, { color: colors.textMuted }]}>
+              {receive
+                ? 'They can pay you back to any of your accounts.'
+                : 'You can repay from any of your accounts.'}
+            </Text>
+            {archivedHint ? (
+              <Text style={[styles.hint, { color: colors.danger }]}>
+                The original account is archived. Pick a live account.
+              </Text>
+            ) : null}
             <AccountChips
               accounts={accounts}
               accountId={accountId}
@@ -298,7 +355,12 @@ export default function LoanFormScreen() {
             <Field value={note} onChangeText={setNote} placeholder="Payment note" />
 
             <ErrorText message={error} />
-            <PrimaryButton label="Record payment" onPress={onSavePayment} loading={saving} gradient />
+            <PrimaryButton
+              label={receive ? 'Record received' : 'Record repayment'}
+              onPress={onSavePayment}
+              loading={saving}
+              gradient
+            />
         </KeyboardScreen>
       </>
     );
@@ -325,11 +387,26 @@ export default function LoanFormScreen() {
               {direction === 'lent' ? 'Lent' : 'Borrowed'} · {formatMoney(loan.amount)} original ·{' '}
               {formatMoney(loan.remaining)} left
             </Text>
+            {isLoanOverdue(loan) ? (
+              <Text style={[styles.hint, { color: colors.danger, fontWeight: '800' }]}>
+                Overdue — due {loan.due_date}
+              </Text>
+            ) : loan.due_date ? (
+              <Text style={[styles.hint, { color: colors.textMuted }]}>Due {loan.due_date}</Text>
+            ) : null}
 
             <Label>Person</Label>
             <Field value={personName} onChangeText={setPersonName} placeholder="Who lent/borrowed?" />
 
-            <Label>Linked account</Label>
+            <Label>Default linked account</Label>
+            <Text style={[styles.hint, { color: colors.textMuted }]}>
+              Changing this does not move money. Payments can use any of your accounts.
+            </Text>
+            {archivedHint ? (
+              <Text style={[styles.hint, { color: colors.danger }]}>
+                The original account is archived. Pick a live account.
+              </Text>
+            ) : null}
             <AccountChips
               accounts={accounts}
               accountId={accountId}
@@ -349,8 +426,37 @@ export default function LoanFormScreen() {
             <Label>Note (optional)</Label>
             <Field value={note} onChangeText={setNote} placeholder="Details" />
 
+            {payments.length > 0 ? (
+              <>
+                <Label>Payment history</Label>
+                {payments.map((p) => {
+                  const accountName = accounts.find((a) => a.id === p.account_id)?.name;
+                  return (
+                    <View
+                      key={p.id}
+                      style={[styles.payRow, { borderColor: colors.border, backgroundColor: colors.card }]}>
+                      <Text style={{ color: colors.text, fontWeight: '700' }}>{formatMoney(p.amount)}</Text>
+                      <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+                        {p.paid_at}
+                        {accountName ? ` · ${accountName}` : ''}
+                        {p.note ? ` · ${p.note}` : ''}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </>
+            ) : null}
+
             <ErrorText message={error} />
             <PrimaryButton label="Save changes" onPress={onSaveEdit} loading={saving} gradient />
+            {loan.remaining > 0 ? (
+              <PrimaryButton
+                label="Write off remaining"
+                onPress={onWriteOff}
+                loading={saving}
+                variant="ghost"
+              />
+            ) : null}
         </KeyboardScreen>
       </>
     );
@@ -477,5 +583,12 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     marginTop: 4,
   },
-  hint: { fontSize: 13, marginBottom: 14, lineHeight: 18 },
+  hint: { fontSize: 13, marginBottom: 10, lineHeight: 18 },
+  payRow: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 8,
+    gap: 4,
+  },
 });

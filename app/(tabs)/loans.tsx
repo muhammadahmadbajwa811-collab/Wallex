@@ -16,14 +16,13 @@ import { EmptyState, ErrorText, LoadingView, PrimaryButton } from '@/components/
 import { SlideUpView } from '@/components/Motion';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listLoans, loanTotals } from '@/lib/loans';
+import { listLoans, loanTotals, isLoanOverdue } from '@/lib/loans';
 import { useCurrency } from '@/lib/currency';
 import { friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
-import { confirmAction } from '@/lib/uiFeedback';
 import type { Loan } from '@/types/expense';
 
-type Section = 'lent' | 'borrowed';
+type Section = 'lent' | 'borrowed' | 'history';
 
 export default function LoansScreen() {
   const colors = Colors[useColorScheme()];
@@ -57,18 +56,13 @@ export default function LoansScreen() {
   );
 
   const totals = loanTotals(loans);
-  const filtered = useMemo(
-    () => loans.filter((l) => l.direction === section && l.status !== 'paid'),
-    [loans, section]
-  );
+  const filtered = useMemo(() => {
+    if (section === 'history') return loans.filter((l) => l.status === 'paid');
+    return loans.filter((l) => l.direction === section && l.status !== 'paid');
+  }, [loans, section]);
   const openCount = useMemo(() => loans.filter((l) => l.status !== 'paid').length, [loans]);
 
-  async function onLoanPress(loan: Loan) {
-    const ok = await confirmAction(
-      loan.person_name,
-      `Remaining: ${formatMoney(loan.remaining)}\n\nRecord a payment?`
-    );
-    if (!ok) return;
+  function onCollectOrPay(loan: Loan) {
     router.push({
       pathname: '/loan-form',
       params: { id: loan.id, mode: 'payment' },
@@ -149,12 +143,16 @@ export default function LoansScreen() {
           </Pressable>
 
           <View style={styles.tabs}>
-            {(['lent', 'borrowed'] as const).map((key) => {
-              const active = section === key;
+            {([
+              { key: 'lent' as const, label: 'Owed to me' },
+              { key: 'borrowed' as const, label: 'I owe' },
+              { key: 'history' as const, label: 'History' },
+            ]).map((tab) => {
+              const active = section === tab.key;
               return (
                 <Pressable
-                  key={key}
-                  onPress={() => setSection(key)}
+                  key={tab.key}
+                  onPress={() => setSection(tab.key)}
                   style={[
                     styles.tab,
                     {
@@ -162,8 +160,8 @@ export default function LoansScreen() {
                       borderColor: active ? colors.primary : colors.border,
                     },
                   ]}>
-                  <Text style={{ color: active ? '#fff' : colors.text, fontWeight: '700' }}>
-                    {key === 'lent' ? 'Owed to me' : 'I owe'}
+                  <Text style={{ color: active ? '#fff' : colors.text, fontWeight: '700', fontSize: 13 }}>
+                    {tab.label}
                   </Text>
                 </Pressable>
               );
@@ -178,15 +176,28 @@ export default function LoansScreen() {
                 <FontAwesome name="users" size={28} color={colors.primary} />
               </View>
               <EmptyState
-                title={section === 'lent' ? 'No open loans to you' : 'Nothing you owe'}
-                body="Add a loan to track money you lent or borrowed — including past loans."
+                title={
+                  section === 'history'
+                    ? 'No settled loans yet'
+                    : section === 'lent'
+                      ? 'No open loans to you'
+                      : 'Nothing you owe'
+                }
+                body={
+                  section === 'history'
+                    ? 'Paid and written-off loans will show up here.'
+                    : 'Add a loan to track money you lent or borrowed — including past loans.'
+                }
               />
-              <PrimaryButton label="Add your first loan" onPress={() => router.push('/loan-form')} gradient />
+              {section !== 'history' ? (
+                <PrimaryButton label="Add your first loan" onPress={() => router.push('/loan-form')} gradient />
+              ) : null}
             </View>
           ) : (
             filtered.map((loan, index) => {
               const progress =
                 loan.amount > 0 ? Math.min(1, (loan.amount - loan.remaining) / loan.amount) : 0;
+              const overdue = isLoanOverdue(loan);
               return (
                 <SlideUpView key={loan.id} index={Math.min(index, 8)} delay={30}>
                 <View
@@ -194,15 +205,18 @@ export default function LoansScreen() {
                     styles.loanCard,
                     {
                       backgroundColor: colors.card,
-                      borderColor: colors.border,
+                      borderColor: overdue ? colors.danger : colors.border,
                     },
                   ]}>
                   <View
                     style={[
                       styles.accent,
                       {
-                        backgroundColor:
-                          loan.direction === 'lent' ? colors.success : colors.danger,
+                        backgroundColor: overdue
+                          ? colors.danger
+                          : loan.direction === 'lent'
+                            ? colors.success
+                            : colors.danger,
                       },
                     ]}
                   />
@@ -216,9 +230,14 @@ export default function LoansScreen() {
                       {loan.person_name}
                     </Text>
                     <Text style={[styles.note, { color: colors.textMuted }]} numberOfLines={1}>
-                      {loan.status === 'partial' ? 'Partly paid · ' : ''}
-                      of {formatMoney(loan.amount)}
-                      {loan.due_date ? ` · due ${loan.due_date}` : ''}
+                      {loan.status === 'paid'
+                        ? `Settled · ${formatMoney(loan.amount)}`
+                        : `${loan.status === 'partial' ? 'Partly paid · ' : ''}of ${formatMoney(loan.amount)}`}
+                      {loan.due_date && loan.status !== 'paid' ? (
+                        <Text style={{ color: overdue ? colors.danger : colors.textMuted, fontWeight: overdue ? '800' : '500' }}>
+                          {overdue ? ` · Overdue ${loan.due_date}` : ` · due ${loan.due_date}`}
+                        </Text>
+                      ) : null}
                     </Text>
                     <View style={[styles.progressTrack, { backgroundColor: colors.border }]}>
                       <View
@@ -226,15 +245,20 @@ export default function LoansScreen() {
                           styles.progressFill,
                           {
                             width: `${Math.round(progress * 100)}%`,
-                            backgroundColor:
-                              loan.direction === 'lent' ? colors.success : colors.primary,
+                            backgroundColor: overdue
+                              ? colors.danger
+                              : loan.direction === 'lent'
+                                ? colors.success
+                                : colors.primary,
                           },
                         ]}
                       />
                     </View>
                   </View>
                   <View style={styles.rightCol}>
-                    <Text style={[styles.remaining, { color: colors.text }]} numberOfLines={1}>
+                    <Text
+                      style={[styles.remaining, { color: overdue ? colors.danger : colors.text }]}
+                      numberOfLines={1}>
                       {formatMoney(loan.remaining)}
                     </Text>
                     <View style={styles.loanActions}>
@@ -243,17 +267,19 @@ export default function LoansScreen() {
                         hitSlop={6}
                         style={[styles.miniBtn, { backgroundColor: colors.backgroundAlt }]}>
                         <Text style={{ color: colors.textMuted, fontWeight: '800', fontSize: 11 }}>
-                          Edit
+                          {section === 'history' ? 'View' : 'Edit'}
                         </Text>
                       </Pressable>
-                      <Pressable
-                        onPress={() => onLoanPress(loan)}
-                        hitSlop={6}
-                        style={[styles.miniBtn, { backgroundColor: colors.primarySoft }]}>
-                        <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 11 }}>
-                          Pay
-                        </Text>
-                      </Pressable>
+                      {section !== 'history' ? (
+                        <Pressable
+                          onPress={() => onCollectOrPay(loan)}
+                          hitSlop={6}
+                          style={[styles.miniBtn, { backgroundColor: colors.primarySoft }]}>
+                          <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 11 }}>
+                            {loan.direction === 'lent' ? 'Received' : 'Pay'}
+                          </Text>
+                        </Pressable>
+                      ) : null}
                     </View>
                   </View>
                 </View>

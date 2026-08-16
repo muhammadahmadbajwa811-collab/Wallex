@@ -27,7 +27,7 @@ import {
 } from '@/components/ui';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
-import { isAccountLifecycleCategory, isBalanceAdjustmentCategory, isIncomeOnlyCategory } from '@/constants/Categories';
+import { isAccountLifecycleCategory, isBalanceAdjustmentCategory, isIncomeOnlyCategory, isLoanLedgerCategory } from '@/constants/Categories';
 import { useColorScheme } from '@/components/useColorScheme';
 import { getAccount, listAccounts, preferredSpendAccountId, roundMoney } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
@@ -78,6 +78,7 @@ export default function ExpenseFormScreen() {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [linkedLoanId, setLinkedLoanId] = useState<string | null>(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -143,6 +144,7 @@ export default function ExpenseFormScreen() {
         setCounterpartyName(expense.counterparty_name ?? '');
         setCounterpartyBank(expense.counterparty_bank ?? null);
         setReceiptPath(expense.receipt_path ?? null);
+        setLinkedLoanId(expense.loan_id ?? null);
         if (expense.receipt_path) {
           const { data, error: signedError } = await supabase.storage
             .from('receipts')
@@ -171,12 +173,18 @@ export default function ExpenseFormScreen() {
   const isTransferRecord = txType === 'transfer';
   const isLifecycle = isAccountLifecycleCategory(category);
   const isAdjustment = isBalanceAdjustmentCategory(category);
+  const isLoanRecord = txType === 'loan' || isLoanLedgerCategory(category);
   const linkedAccount = accounts.find((a) => a.id === accountId);
   const accountArchived = Boolean(linkedAccount?.is_archived);
   const accountMissing = Boolean(editingId && !loading && !accountId);
   const isLockedRecord = Boolean(
     editingId &&
-      (isTransferRecord || isLifecycle || isAdjustment || accountArchived || accountMissing)
+      (isTransferRecord ||
+        isLifecycle ||
+        isAdjustment ||
+        isLoanRecord ||
+        accountArchived ||
+        accountMissing)
   );
 
   async function pickReceipt() {
@@ -206,7 +214,11 @@ export default function ExpenseFormScreen() {
   async function onSave() {
     setError(null);
     if (isLockedRecord) {
-      setError('This record cannot be edited. Delete it instead if you need to undo it.');
+      setError(
+        isLoanRecord
+          ? 'Loan records are managed in the Loans tab.'
+          : 'This record cannot be edited. Delete it instead if you need to undo it.'
+      );
       return;
     }
     const validationError = validateExpenseInput({ amount, category, spent_at: spentAt });
@@ -360,9 +372,11 @@ export default function ExpenseFormScreen() {
             </View>
           ) : null}
 
-          {isLifecycle || isAdjustment || isTransferRecord || accountArchived || accountMissing ? (
+          {isLifecycle || isAdjustment || isTransferRecord || isLoanRecord || accountArchived || accountMissing ? (
             <Text style={{ color: colors.textMuted, marginBottom: 14, lineHeight: 20 }}>
-              {isLifecycle
+              {isLoanRecord
+                ? 'This is a loan movement. Open it in the Loans tab — it cannot be edited or deleted here.'
+                : isLifecycle
                 ? 'This is an account record. Deleting it does not change your wallet balance.'
                 : isAdjustment
                   ? 'This is a balance correction. Deleting it reverses the correction on this account. It does not count as income or spending.'
@@ -559,7 +573,17 @@ export default function ExpenseFormScreen() {
           />
           )}
 
-          {editingId ? (
+          {isLoanRecord && linkedLoanId ? (
+            <PrimaryButton
+              label="Open in Loans"
+              onPress={() =>
+                router.push({ pathname: '/loan-form', params: { id: linkedLoanId, mode: 'edit' } })
+              }
+              gradient
+            />
+          ) : null}
+
+          {editingId && !isLoanRecord ? (
             <View style={styles.deleteWrap}>
               <PrimaryButton label="Delete" variant="danger" onPress={onDelete} loading={deleting} />
             </View>

@@ -301,6 +301,14 @@ export default function SettingsScreen() {
         </Card>
 
         <Text style={[styles.section, { color: colors.text }]}>Notifications</Text>
+        <Card style={styles.linkCard}>
+          <LinkRow
+            label="Notification inbox"
+            icon="bell"
+            onPress={() => router.push('/notifications')}
+            colors={colors}
+          />
+        </Card>
         <Card>
           <View style={styles.switchRow}>
             <Text style={{ color: colors.text, flex: 1 }}>Daily reminder</Text>

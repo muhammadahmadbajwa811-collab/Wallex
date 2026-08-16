@@ -2,7 +2,7 @@ import { format, parseISO } from 'date-fns';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { BouncePressable } from '@/components/Motion';
-import { getCategoryColor } from '@/constants/Categories';
+import { getCategoryColor, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useCurrency } from '@/lib/currency';
@@ -23,13 +23,15 @@ export function ExpenseListItem({
   const colors = Colors[useColorScheme()];
   const { formatMoney } = useCurrency();
   const txType = expense.type ?? 'expense';
+  const loanTx = txType === 'loan' || isLoanLedgerCategory(expense.category);
+  const moneyIn = txType === 'income' || (loanTx && isLoanMoneyInCategory(expense.category));
   const accent =
     txType === 'transfer' ? colors.textMuted : getCategoryColor(expense.category);
 
   const amountColor =
-    txType === 'income' ? colors.success : txType === 'transfer' ? colors.textMuted : colors.text;
+    moneyIn ? colors.success : txType === 'transfer' ? colors.textMuted : colors.danger;
 
-  const prefix = txType === 'income' ? '+' : txType === 'transfer' ? '↔ ' : '';
+  const prefix = moneyIn ? '+' : txType === 'transfer' ? '↔ ' : loanTx ? '− ' : '';
   const subtitle = formatTransactionDescription(expense, accountNames, savingsIds);
 
   return (
@@ -51,7 +53,7 @@ export function ExpenseListItem({
             { color: txType === 'transfer' ? colors.textMuted : colors.text },
           ]}>
           {expense.category}
-          {txType === 'income' ? ' · Income' : txType === 'transfer' ? ' · Transfer' : ''}
+          {txType === 'income' ? ' · Income' : txType === 'transfer' ? ' · Transfer' : loanTx ? ' · Loan' : ''}
         </Text>
         <Text style={[styles.note, { color: colors.textMuted }]} numberOfLines={2}>
           {subtitle}

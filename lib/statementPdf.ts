@@ -4,7 +4,7 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 
-import { isBalanceAdjustmentCategory } from '@/constants/Categories';
+import { isBalanceAdjustmentCategory, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
 import type { Expense } from '@/types/expense';
 import {
   formatTransactionDescription,
@@ -94,15 +94,17 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
   const ordered = sortChronological(
     rows.filter((r) => r.type !== 'transfer' && !isBalanceAdjustmentCategory(r.category))
   );
-  const incomeTotal = sumAmounts(onlyIncome(ordered));
-  const expenseTotal = sumAmounts(onlyExpenses(ordered));
+  const incomeTotal = sumAmounts(onlyIncome(ordered)) +
+    sumAmounts(ordered.filter((r) => isLoanMoneyInCategory(r.category)));
+  const expenseTotal = sumAmounts(onlyExpenses(ordered)) +
+    sumAmounts(ordered.filter((r) => isLoanLedgerCategory(r.category) && !isLoanMoneyInCategory(r.category)));
   const generated = meta.generatedAt ?? new Date();
   const docTitle = meta.docTitle || 'Account Statement';
 
   const tableRows = ordered
     .map((item) => {
       const type = item.type ?? 'expense';
-      const isIncome = type === 'income';
+      const isIncome = type === 'income' || isLoanMoneyInCategory(item.category);
       const amount = Number(item.amount);
       const dateLabel = (() => {
         try {
