@@ -14,6 +14,16 @@ import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 
 import { ensureProfile, updateProfile } from '@/lib/profiles';
+import {
+  loadGuestFlag,
+  makeGuestUser,
+  setGuestMode,
+  GUEST_USER_ID,
+} from '@/lib/guest';
+import { migrateGuestLedger } from '@/lib/guestMigrate';
+import { initGuestLedger } from '@/lib/localLedger';
+import { markOnboardingComplete } from '@/lib/onboarding';
+import { setOfflineSyncUser, startBackgroundSync } from '@/lib/offline';
 import { clearSessionCache, setSessionCacheUser } from '@/lib/sessionCache';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 
@@ -24,6 +34,9 @@ type AuthContextValue = {
   user: User | null;
   loading: boolean;
   configured: boolean;
+  isGuest: boolean;
+  enterGuestMode: () => Promise<void>;
+  leaveGuestMode: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
   signUp: (
     email: string,
@@ -102,14 +115,21 @@ async function ensureProfileForSession(session: Session | null) {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isGuest, setIsGuest] = useState(false);
 
   useEffect(() => {
+    let mounted = true;
+
+    void loadGuestFlag().then((flag) => {
+      if (mounted) setIsGuest(flag);
+    });
+
     if (!isSupabaseConfigured) {
       setLoading(false);
-      return;
+      return () => {
+        mounted = false;
+      };
     }
-
-    let mounted = true;
 
     // Only stop the spinner on timeout — never wipe a restoring session.
     const timeout = setTimeout(() => {
@@ -145,8 +165,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    setSessionCacheUser(session?.user.id ?? null);
-  }, [session?.user.id]);
+    const id = session?.user.id ?? (isGuest ? GUEST_USER_ID : null);
+    setSessionCacheUser(id);
+    setOfflineSyncUser(session?.user.id ?? null);
+    if (session?.user.id) startBackgroundSync();
+  }, [session?.user.id, isGuest]);
+
+  useEffect(() => {
+    if (!session?.user?.id || !isGuest) return;
+    const userId = session.user.id;
+    let cancelled = false;
+    void (async () => {
+      await setGuestMode(false);
+      if (!cancelled) setIsGuest(false);
+      try {
+        await migrateGuestLedger(userId);
+      } catch {
+        // Guest rows stay on the phone; they can retry after the next launch.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user.id, isGuest]);
 
   // Complete OAuth / magic-link / email-confirm when the app is opened via deep link.
   useEffect(() => {
@@ -205,9 +246,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, []);
 
-  useEffect(() => {
-    setSessionCacheUser(session?.user.id ?? null);
-  }, [session?.user.id]);
+  const enterGuestMode = useCallback(async () => {
+    await initGuestLedger();
+    await markOnboardingComplete(GUEST_USER_ID);
+    await setGuestMode(true);
+    setIsGuest(true);
+    setSessionCacheUser(GUEST_USER_ID);
+  }, []);
+
+  const leaveGuestMode = useCallback(async () => {
+    await setGuestMode(false);
+    setIsGuest(false);
+    clearSessionCache();
+  }, []);
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (!isSupabaseConfigured) {
@@ -353,16 +404,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    if (isGuest && !session) {
+      await leaveGuestMode();
+      return;
+    }
     clearSessionCache();
+    setOfflineSyncUser(null);
     await supabase.auth.signOut();
-  }, []);
+    const { cancelAllLocalNotifications } = await import('@/lib/notifications');
+    await cancelAllLocalNotifications().catch(() => undefined);
+  }, [isGuest, session, leaveGuestMode]);
 
   const value = useMemo(
     () => ({
       session,
-      user: session?.user ?? null,
+      user: session?.user ?? (isGuest ? makeGuestUser() : null),
       loading,
       configured: isSupabaseConfigured,
+      isGuest,
+      enterGuestMode,
+      leaveGuestMode,
       signIn,
       signUp,
       verifySignupOtp,
@@ -370,7 +431,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       signInWithGoogle,
       signOut,
     }),
-    [session, loading, signIn, signUp, verifySignupOtp, resendSignupOtp, signInWithGoogle, signOut]
+    [
+      session,
+      loading,
+      isGuest,
+      enterGuestMode,
+      leaveGuestMode,
+      signIn,
+      signUp,
+      verifySignupOtp,
+      resendSignupOtp,
+      signInWithGoogle,
+      signOut,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

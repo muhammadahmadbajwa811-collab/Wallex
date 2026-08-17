@@ -25,12 +25,13 @@ import { supabase } from '@/lib/supabase';
 
 export default function LoginScreen() {
   const colors = Colors[useColorScheme()];
-  const { signIn, configured, resendSignupOtp } = useAuth();
+  const { signIn, configured, resendSignupOtp, enterGuestMode } = useAuth();
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [guestLoading, setGuestLoading] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [resetLoading, setResetLoading] = useState(false);
@@ -74,6 +75,19 @@ export default function LoginScreen() {
           ]
         );
       }
+    }
+  }
+
+  async function onGuest() {
+    setError(null);
+    setGuestLoading(true);
+    try {
+      await enterGuestMode();
+      router.replace('/(tabs)');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start guest mode.');
+    } finally {
+      setGuestLoading(false);
     }
   }
 
@@ -164,6 +178,17 @@ export default function LoginScreen() {
             <ErrorText message={error} />
             <PrimaryButton label="Log in" onPress={onSubmit} loading={loading} gradient />
             <GoogleAuthButton onError={setError} />
+            <PrimaryButton
+              label="Continue as guest"
+              onPress={onGuest}
+              loading={guestLoading}
+              variant="ghost"
+            />
+            <Text style={[styles.guestHint, { color: colors.textMuted }]}>
+              Guest data stays on this phone (up to 60 transactions, one cash wallet, and one bank
+              or mobile account). Create an account later to keep it. Uninstalling the app deletes
+              guest data.
+            </Text>
 
             <Text style={[styles.footer, { color: colors.textMuted }]}>
               New here?{' '}
@@ -254,6 +279,12 @@ const styles = StyleSheet.create({
     marginTop: 18,
     textAlign: 'center',
     fontSize: 15,
+  },
+  guestHint: {
+    marginTop: 10,
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: 'center',
   },
   modalBackdrop: {
     flex: 1,

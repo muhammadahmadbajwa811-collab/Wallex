@@ -1,4 +1,5 @@
 import type { Profile } from '@/types/expense';
+import { isGuestUserId } from '@/lib/guest';
 import { supabase } from '@/lib/supabase';
 
 function mapProfile(data: Record<string, unknown>): Profile {
@@ -14,7 +15,21 @@ function mapProfile(data: Record<string, unknown>): Profile {
   };
 }
 
+function guestProfile(userId: string): Profile {
+  return {
+    user_id: userId,
+    display_name: 'Guest',
+    theme: 'light',
+    currency: 'PKR',
+    onboarding_done: true,
+    notify_daily: false,
+    notify_budget: false,
+    avatar_path: null,
+  };
+}
+
 export async function getProfile(userId: string): Promise<Profile | null> {
+  if (isGuestUserId(userId)) return guestProfile(userId);
   const { data, error } = await supabase.from('profiles').select('*').eq('user_id', userId).maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) return null;
@@ -22,6 +37,7 @@ export async function getProfile(userId: string): Promise<Profile | null> {
 }
 
 export async function ensureProfile(userId: string) {
+  if (isGuestUserId(userId)) return guestProfile(userId);
   const existing = await getProfile(userId);
   if (existing) return existing;
 
@@ -41,6 +57,7 @@ export async function ensureProfile(userId: string) {
 }
 
 export async function updateProfile(userId: string, patch: Partial<Profile>) {
+  if (isGuestUserId(userId)) return guestProfile(userId);
   await ensureProfile(userId);
 
   const payload: Record<string, unknown> = {
@@ -120,7 +137,7 @@ export function friendlyDbError(error: unknown): string {
   if (
     /does not exist|could not find the table|schema cache|relation .* does not exist/i.test(msg)
   ) {
-    return 'Database table missing. Run schema.sql then schema_v2…v6 in Supabase SQL Editor.';
+    return 'Database table missing. Run schema.sql then schema_v2 through schema_v22 in the Supabase SQL Editor.';
   }
   if (/row-level security|permission denied|violates/i.test(msg)) {
     return `Permission/database rule blocked this action: ${msg}`;

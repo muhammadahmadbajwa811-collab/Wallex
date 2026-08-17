@@ -4,11 +4,11 @@ import { LoadingView } from '@/components/ui';
 import { useAuth } from '@/lib/auth';
 
 export default function Index() {
-  const { session, loading } = useAuth();
+  const { session, loading, isGuest } = useAuth();
 
   if (loading) {
     return <LoadingView />;
   }
 
-  return <Redirect href={session ? '/(tabs)' : '/(auth)/login'} />;
+  return <Redirect href={session || isGuest ? '/(tabs)' : '/(auth)/login'} />;
 }

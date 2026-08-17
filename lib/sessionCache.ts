@@ -13,6 +13,10 @@ export function setSessionCacheUser(userId: string | null) {
   }
 }
 
+export function getSessionCacheUser() {
+  return ownerId;
+}
+
 export function clearSessionCache() {
   store.clear();
   ownerId = null;

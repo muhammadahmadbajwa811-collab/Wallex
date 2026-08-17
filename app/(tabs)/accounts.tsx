@@ -25,6 +25,7 @@ import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { accountHasFunds, archiveAccount, deleteAccount, listAccounts, savingsFlagMap, splitWallet, unarchiveAccount } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
+import { guestAccountSlots } from '@/lib/guest';
 import { useCurrency } from '@/lib/currency';
 import { formatTransactionDescription, displayedTxAmount, listExpensesForAccount, transactionScreen } from '@/lib/expenses';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
@@ -63,7 +64,7 @@ export default function AccountsScreen() {
   const colors = Colors[useColorScheme()];
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { formatMoney } = useCurrency();
   const cachedAccounts = cacheGet<Account[]>('accounts:true') ?? cacheGet<Account[]>('accounts:false');
   const [accounts, setAccounts] = useState<Account[]>(cachedAccounts ?? []);
@@ -208,6 +209,22 @@ export default function AccountsScreen() {
     () => accounts.filter((a) => !a.is_archived),
     [accounts]
   );
+  const guestSlots = useMemo(
+    () => (isGuest ? guestAccountSlots(activeAccounts) : null),
+    [isGuest, activeAccounts]
+  );
+  const canAddAccount = !isGuest || Boolean(guestSlots?.canAdd);
+
+  function onAddAccount() {
+    if (!canAddAccount) {
+      showMessage(
+        'Guest limit',
+        'Guest mode includes one cash wallet and one bank or mobile account. Create an account to add more.'
+      );
+      return;
+    }
+    router.push('/account-form');
+  }
   const savingsAccounts = useMemo(
     () => activeAccounts.filter((a) => a.is_savings),
     [activeAccounts]
@@ -396,10 +413,10 @@ export default function AccountsScreen() {
         <View style={styles.body}>
           <View style={styles.actionRow}>
             <Pressable
-              onPress={() => router.push('/account-form')}
+              onPress={onAddAccount}
               style={({ pressed }) => [
                 styles.actionPill,
-                { backgroundColor: colors.primary, opacity: pressed ? 0.9 : 1 },
+                { backgroundColor: colors.primary, opacity: pressed ? 0.9 : canAddAccount ? 1 : 0.5 },
               ]}>
               <FontAwesome name="plus" size={14} color="#fff" />
               <Text style={styles.actionPrimaryText}>Add account</Text>
@@ -451,7 +468,7 @@ export default function AccountsScreen() {
               />
               <PrimaryButton
                 label="Add your first account"
-                onPress={() => router.push('/account-form')}
+                onPress={onAddAccount}
                 gradient
               />
             </View>

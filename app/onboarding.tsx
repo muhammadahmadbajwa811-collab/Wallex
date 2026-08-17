@@ -1,47 +1,77 @@
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useState, type ComponentProps } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { createAccount, listAccounts } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
-import { markOnboardingComplete } from '@/lib/onboarding';
+import { endOnboardingPreview, markOnboardingComplete } from '@/lib/onboarding';
 import { updateProfile } from '@/lib/profiles';
+import { paramString } from '@/lib/uiFeedback';
 
-const SLIDES = [
+const SLIDES: {
+  title: string;
+  body: string;
+  step: string;
+  icon: ComponentProps<typeof FontAwesome>['name'];
+  accent: string;
+}[] = [
   {
-    title: 'Know where your money goes',
-    body: 'Log expenses and income in seconds. Home shows this month’s balance at a glance.',
+    title: 'See every rupee',
+    body: 'Log spend and income in seconds. Home shows this month at a glance — what came in, what went out, and what’s left.',
     step: '01',
+    icon: 'pie-chart',
+    accent: 'rgba(255, 214, 170, 0.95)',
   },
   {
-    title: 'One wallet for every account',
-    body: 'Add banks, mobile wallets, and cash. Transfer between them without losing the trail.',
+    title: 'One wallet, every account',
+    body: 'Banks, JazzCash, cash — keep them together. Transfer between them without losing the trail.',
     step: '02',
+    icon: 'credit-card',
+    accent: 'rgba(186, 230, 253, 0.95)',
   },
   {
-    title: 'Loans, budgets, subscriptions',
-    body: 'Track what you owe, stay within budget, and never miss a recurring bill.',
+    title: 'Loans, budgets, bills',
+    body: 'Track what you lent or borrowed, stay inside budget, and never miss a recurring payment.',
     step: '03',
+    icon: 'handshake-o',
+    accent: 'rgba(187, 247, 208, 0.95)',
   },
   {
     title: 'You’re ready',
-    body: 'We’ll create a Cash Wallet to start. Add your bank or JazzCash anytime from Wallet.',
+    body: 'We’ll add a Cash Wallet to start. Add your bank or wallet anytime from the Wallet tab.',
     step: '04',
+    icon: 'check-circle',
+    accent: 'rgba(254, 215, 226, 0.95)',
   },
 ];
 
 export default function OnboardingScreen() {
   const colors = Colors[useColorScheme()];
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user } = useAuth();
+  const params = useLocalSearchParams<{ preview?: string | string[] }>();
+  const preview = paramString(params.preview) === '1';
   const [step, setStep] = useState(0);
   const [finishing, setFinishing] = useState(false);
 
+  function closePreview() {
+    endOnboardingPreview();
+    if (router.canGoBack()) router.back();
+    else router.replace('/(tabs)');
+  }
+
   async function finish() {
+    if (preview) {
+      closePreview();
+      return;
+    }
     if (!user || finishing) return;
     setFinishing(true);
     try {
@@ -75,7 +105,7 @@ export default function OnboardingScreen() {
     if (step < SLIDES.length - 1) {
       setStep(step + 1);
     } else {
-      finish();
+      void finish();
     }
   }
 
@@ -86,14 +116,29 @@ export default function OnboardingScreen() {
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <LinearGradient
         colors={[colors.gradientFrom, colors.gradientTo]}
-        style={styles.hero}
+        style={[styles.hero, { paddingTop: Math.max(insets.top, 16) + 8 }]}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}>
-        <Text style={styles.step}>{slide.step}</Text>
+        <View style={styles.orbLarge} />
+        <View style={styles.orbSmall} />
+        <View style={styles.heroTop}>
+          <Text style={styles.brand}>Expense Tracker</Text>
+          {preview ? (
+            <Pressable onPress={closePreview} hitSlop={12} style={styles.closeBtn}>
+              <FontAwesome name="times" size={16} color="#fff" />
+            </Pressable>
+          ) : (
+            <Text style={styles.step}>{slide.step} / 04</Text>
+          )}
+        </View>
+
+        <View style={[styles.iconWrap, { backgroundColor: slide.accent }]}>
+          <FontAwesome name={slide.icon} size={40} color={colors.gradientFrom} />
+        </View>
         <Text style={styles.heroTitle}>{slide.title}</Text>
       </LinearGradient>
 
-      <View style={styles.body}>
+      <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 16) + 16 }]}>
         <Text style={[styles.bodyText, { color: colors.textMuted }]}>{slide.body}</Text>
 
         <View style={styles.dots}>
@@ -104,7 +149,7 @@ export default function OnboardingScreen() {
                 styles.dot,
                 {
                   backgroundColor: i === step ? colors.primary : colors.border,
-                  width: i === step ? 22 : 8,
+                  width: i === step ? 26 : 8,
                 },
               ]}
             />
@@ -112,15 +157,28 @@ export default function OnboardingScreen() {
         </View>
 
         <PrimaryButton
-          label={finishing ? 'Setting up…' : isLast ? 'Go to Home' : 'Continue'}
+          label={
+            finishing
+              ? 'Setting up…'
+              : isLast
+                ? preview
+                  ? 'Done'
+                  : 'Go to Home'
+                : 'Continue'
+          }
           onPress={onNext}
           loading={finishing}
           gradient
         />
 
         {!isLast ? (
-          <Pressable onPress={finish} style={styles.skip} disabled={finishing}>
-            <Text style={{ color: colors.textMuted, fontWeight: '600' }}>Skip for now</Text>
+          <Pressable
+            onPress={() => void finish()}
+            style={styles.skip}
+            disabled={finishing}>
+            <Text style={{ color: colors.textMuted, fontWeight: '600' }}>
+              {preview ? 'Close' : 'Skip for now'}
+            </Text>
           </Pressable>
         ) : null}
       </View>
@@ -131,35 +189,84 @@ export default function OnboardingScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   hero: {
-    paddingTop: 72,
     paddingHorizontal: 28,
-    paddingBottom: 48,
-    minHeight: 280,
+    paddingBottom: 40,
+    minHeight: 340,
     justifyContent: 'flex-end',
+    overflow: 'hidden',
   },
-  step: {
-    color: 'rgba(255,255,255,0.7)',
+  orbLarge: {
+    position: 'absolute',
+    width: 240,
+    height: 240,
+    borderRadius: 120,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    top: -60,
+    right: -70,
+  },
+  orbSmall: {
+    position: 'absolute',
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    bottom: 40,
+    left: -40,
+  },
+  heroTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 28,
+    zIndex: 2,
+  },
+  brand: {
+    color: 'rgba(255,255,255,0.9)',
     fontSize: 13,
     fontWeight: '800',
-    letterSpacing: 2,
-    marginBottom: 12,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  closeBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  step: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+  },
+  iconWrap: {
+    width: 88,
+    height: 88,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 20,
+    zIndex: 2,
   },
   heroTitle: {
     color: '#fff',
-    fontSize: 32,
+    fontSize: 34,
     fontWeight: '800',
-    letterSpacing: -0.6,
-    lineHeight: 38,
+    letterSpacing: -0.7,
+    lineHeight: 40,
+    zIndex: 2,
   },
   body: {
     flex: 1,
     paddingHorizontal: 24,
     paddingTop: 28,
-    paddingBottom: 40,
   },
   bodyText: {
     fontSize: 16,
-    lineHeight: 24,
+    lineHeight: 25,
     fontWeight: '500',
   },
   dots: {

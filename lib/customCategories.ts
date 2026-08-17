@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { supabase } from '@/lib/supabase';
+
 export type CategoryScope = 'expense' | 'income' | 'both';
 
 export type CustomCategory = {
@@ -42,20 +44,27 @@ export function colorForCustomCategory(name: string, index = 0): string {
   return CUSTOM_COLORS[(hash + index) % CUSTOM_COLORS.length];
 }
 
-export async function listCustomCategories(): Promise<CustomCategory[]> {
+function normalize(list: unknown, fallbackIndex = 0): CustomCategory[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((c) => c && typeof c === 'object' && typeof (c as CustomCategory).name === 'string')
+    .map((c, index) => {
+      const row = c as CustomCategory;
+      return {
+        id: String(row.id || `${row.name}-${index + fallbackIndex}`),
+        name: row.name.trim(),
+        scope: row.scope === 'expense' || row.scope === 'income' || row.scope === 'both' ? row.scope : 'both',
+        color: row.color || colorForCustomCategory(row.name, index),
+      };
+    })
+    .filter((c) => c.name);
+}
+
+async function readLocal(): Promise<CustomCategory[]> {
   try {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as CustomCategory[];
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((c) => c && typeof c.name === 'string' && c.name.trim())
-      .map((c, index) => ({
-        id: String(c.id || `${c.name}-${index}`),
-        name: c.name.trim(),
-        scope: c.scope === 'expense' || c.scope === 'income' || c.scope === 'both' ? c.scope : 'both',
-        color: c.color || colorForCustomCategory(c.name, index),
-      }));
+    return normalize(JSON.parse(raw));
   } catch {
     return [];
   }
@@ -64,6 +73,44 @@ export async function listCustomCategories(): Promise<CustomCategory[]> {
 async function persist(list: CustomCategory[]) {
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(list));
   notify();
+  const { data } = await supabase.auth.getUser();
+  const userId = data.user?.id;
+  if (!userId) return;
+  const { error } = await supabase
+    .from('profiles')
+    .update({ custom_categories: list, updated_at: new Date().toISOString() })
+    .eq('user_id', userId);
+  if (error && !/custom_categories/i.test(error.message)) {
+    // Column missing until schema_v22; keep local copy.
+  }
+}
+
+export async function listCustomCategories(): Promise<CustomCategory[]> {
+  const local = await readLocal();
+  const { data: auth } = await supabase.auth.getUser();
+  const userId = auth.user?.id;
+  if (!userId) return local;
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('custom_categories')
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (error || !data) return local;
+
+  const cloud = normalize(data.custom_categories);
+  if (cloud.length) {
+    const same = JSON.stringify(cloud) === JSON.stringify(local);
+    if (!same) await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(cloud));
+    return cloud;
+  }
+  if (local.length) {
+    await supabase
+      .from('profiles')
+      .update({ custom_categories: local, updated_at: new Date().toISOString() })
+      .eq('user_id', userId);
+  }
+  return local;
 }
 
 export async function addCustomCategory(input: {

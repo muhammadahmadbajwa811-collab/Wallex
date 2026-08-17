@@ -23,6 +23,8 @@ import type { AppColors } from '@/constants/Colors';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useCurrency } from '@/lib/currency';
+import { GuestLocked } from '@/components/GuestLocked';
+import { useAuth } from '@/lib/auth';
 import { deleteTask, listTasks, toggleTaskDone, type FinancialTask } from '@/lib/tasks';
 import { friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
@@ -97,6 +99,7 @@ export default function TasksScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const { formatMoney } = useCurrency();
+  const { isGuest } = useAuth();
   const cachedTasks = cacheGet<FinancialTask[]>('tasks');
   const [tasks, setTasks] = useState<FinancialTask[]>(cachedTasks ?? []);
   const [loading, setLoading] = useState(cachedTasks === undefined);
@@ -146,6 +149,15 @@ export default function TasksScreen() {
     } catch (err) {
       showMessage('Error', friendlyDbError(err));
     }
+  }
+
+  if (isGuest) {
+    return (
+      <GuestLocked
+        title="Tasks need an account"
+        body="Reminders and to-dos sync after you create an account."
+      />
+    );
   }
 
   if (loading) return <LoadingView />;

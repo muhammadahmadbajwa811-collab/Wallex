@@ -1,6 +1,27 @@
 import type { Account, AccountKind } from '@/constants/Banks';
+import { isGuest } from '@/lib/guest';
+import { roundMoney } from '@/lib/ledgerMath';
+import {
+  applyGuestBalanceDelta,
+  archiveGuestAccount,
+  createGuestAccount,
+  deleteGuestAccount,
+  getGuestAccount,
+  listGuestAccounts,
+  addGuestLifecycleExpense,
+  addGuestExpense,
+  updateGuestAccount,
+} from '@/lib/localLedger';
+import { isNetworkError } from '@/lib/network';
+import {
+  loadAccountSnapshot,
+  mergeLiveAccounts,
+  persistAccountSnapshot,
+} from '@/lib/offline';
 import { cacheGet, cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
+
+export { roundMoney };
 
 function mapAccount(row: Record<string, unknown>): Account {
   return {
@@ -15,10 +36,6 @@ function mapAccount(row: Record<string, unknown>): Account {
     icon_path: row.icon_path == null ? null : String(row.icon_path),
     created_at: String(row.created_at),
   };
-}
-
-export function roundMoney(n: number): number {
-  return Math.round((Number(n) || 0) * 100) / 100;
 }
 
 export function accountHasFunds(balance: number): boolean {
@@ -50,11 +67,28 @@ function dropUnknownAccountColumns(payload: Record<string, unknown>, message: st
 }
 
 export async function listAccounts(includeArchived = false): Promise<Account[]> {
-  let query = supabase.from('accounts').select('*').order('created_at', { ascending: true });
-  if (!includeArchived) query = query.eq('is_archived', false);
-  const { data, error } = await query;
-  if (error) throw new Error(error.message);
-  return cacheSet(`accounts:${includeArchived}`, (data ?? []).map(mapAccount));
+  if (isGuest()) {
+    const rows = await listGuestAccounts(includeArchived);
+    return cacheSet(`accounts:${includeArchived}`, rows);
+  }
+  try {
+    let query = supabase.from('accounts').select('*').order('created_at', { ascending: true });
+    if (!includeArchived) query = query.eq('is_archived', false);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    const rows = (data ?? []).map(mapAccount);
+    void persistAccountSnapshot(rows);
+    return cacheSet(`accounts:${includeArchived}`, await mergeLiveAccounts(rows));
+  } catch (err) {
+    if (!isNetworkError(err)) throw err;
+    const cached = cacheGet<Account[]>(`accounts:${includeArchived}`);
+    const snap = cached?.length ? cached : await loadAccountSnapshot();
+    const merged = await mergeLiveAccounts(
+      includeArchived ? snap : snap.filter((a) => !a.is_archived)
+    );
+    if (merged.length || snap.length) return cacheSet(`accounts:${includeArchived}`, merged);
+    throw err;
+  }
 }
 
 export async function createAccount(input: {
@@ -66,6 +100,19 @@ export async function createAccount(input: {
   isSavings?: boolean;
   iconPath?: string | null;
 }): Promise<Account> {
+  if (isGuest()) {
+    const account = await createGuestAccount({
+      name: input.name,
+      kind: input.kind,
+      balance: input.balance,
+      holderName: input.holderName,
+      isSavings: input.isSavings,
+      iconPath: input.iconPath,
+    });
+    cacheInvalidate('accounts');
+    cacheInvalidate('expenses');
+    return account;
+  }
   const holder = input.holderName?.trim() || null;
   const payload: Record<string, unknown> = {
     user_id: input.userId,
@@ -114,9 +161,18 @@ export async function createAccount(input: {
 }
 
 export async function getAccount(id: string): Promise<Account | null> {
-  const { data, error } = await supabase.from('accounts').select('*').eq('id', id).maybeSingle();
-  if (error) throw new Error(error.message);
-  return data ? mapAccount(data) : null;
+  if (isGuest()) return getGuestAccount(id);
+  try {
+    const { data, error } = await supabase.from('accounts').select('*').eq('id', id).maybeSingle();
+    if (error) throw new Error(error.message);
+    return data ? mapAccount(data) : null;
+  } catch (err) {
+    if (!isNetworkError(err)) throw err;
+    const accounts = await mergeLiveAccounts(
+      cacheGet<Account[]>('accounts:true') ?? (await loadAccountSnapshot())
+    );
+    return accounts.find((a) => a.id === id) ?? null;
+  }
 }
 
 export async function updateAccount(input: {
@@ -127,6 +183,11 @@ export async function updateAccount(input: {
   isSavings?: boolean;
   iconPath?: string | null;
 }): Promise<void> {
+  if (isGuest()) {
+    await updateGuestAccount(input);
+    cacheInvalidate('accounts');
+    return;
+  }
   const name = input.name.trim();
   if (!name) throw new Error('Enter an account name.');
 
@@ -164,6 +225,15 @@ export async function updateAccount(input: {
 }
 
 export async function updateAccountBalance(id: string, balance: number): Promise<void> {
+  if (isGuest()) {
+    const account = await getGuestAccount(id);
+    if (!account) throw new Error('Account not found.');
+    await applyGuestBalanceDelta(id, roundMoney(balance) - roundMoney(account.balance), {
+      allowArchived: true,
+    });
+    cacheInvalidate('accounts');
+    return;
+  }
   const { error } = await supabase.from('accounts').update({ balance: roundMoney(balance) }).eq('id', id);
   if (error) throw new Error(error.message);
   cacheInvalidate('accounts');
@@ -199,6 +269,11 @@ export async function adjustAccountBalance(
   delta: number,
   opts: BalanceMoveOpts = {}
 ): Promise<void> {
+  if (isGuest()) {
+    await applyGuestBalanceDelta(id, delta, opts);
+    cacheInvalidate('accounts');
+    return;
+  }
   const { data, error } = await supabase
     .from('accounts')
     .select('balance, is_archived')
@@ -273,12 +348,22 @@ export async function archiveAccount(id: string): Promise<void> {
       'Transfer the remaining balance to another account before archiving this one.'
     );
   }
+  if (isGuest()) {
+    await archiveGuestAccount(id, true);
+    cacheInvalidate('accounts');
+    return;
+  }
   const { error } = await supabase.from('accounts').update({ is_archived: true }).eq('id', id);
   if (error) throw new Error(error.message);
   cacheInvalidate('accounts');
 }
 
 export async function unarchiveAccount(id: string): Promise<void> {
+  if (isGuest()) {
+    await archiveGuestAccount(id, false);
+    cacheInvalidate('accounts');
+    return;
+  }
   const { error } = await supabase.from('accounts').update({ is_archived: false }).eq('id', id);
   if (error) throw new Error(error.message);
   cacheInvalidate('accounts');
@@ -291,6 +376,20 @@ export async function deleteAccount(id: string, userId?: string): Promise<void> 
     throw new Error(
       'Transfer the remaining balance to another account before deleting this one.'
     );
+  }
+  if (isGuest()) {
+    await deleteGuestAccount(id);
+    cacheInvalidate('accounts');
+    if (userId) {
+      await logAccountLifecycle({
+        userId,
+        accountId: null,
+        kind: 'closed',
+        amount: 0,
+        name: account.name,
+      }).catch(() => undefined);
+    }
+    return;
   }
   const { error } = await supabase.from('accounts').delete().eq('id', id);
   if (error) throw new Error(error.message);
@@ -314,6 +413,16 @@ async function logAccountLifecycle(input: {
   amount: number;
   name: string;
 }): Promise<void> {
+  if (isGuest()) {
+    await addGuestLifecycleExpense({
+      accountId: input.accountId,
+      kind: input.kind,
+      amount: input.amount,
+      name: input.name,
+    });
+    cacheInvalidate('expenses');
+    return;
+  }
   const opened = input.kind === 'opened';
   const row: Record<string, unknown> = {
     user_id: input.userId,
@@ -353,8 +462,7 @@ export async function reconcileAccountBalance(input: {
 
   const amount = roundMoney(Math.abs(delta));
   const undo = await applyBalanceMoves([{ id: input.accountId, delta }]);
-  const { error } = await supabase.from('expenses').insert({
-    user_id: input.userId,
+  const payload = {
     amount,
     category: 'Balance adjustment',
     note:
@@ -362,12 +470,28 @@ export async function reconcileAccountBalance(input: {
         ? `Balance increased by ${amount.toFixed(2)}`
         : `Balance decreased by ${amount.toFixed(2)}`,
     spent_at: todayKey(),
-    type: delta > 0 ? 'income' : 'expense',
+    type: (delta > 0 ? 'income' : 'expense') as 'income' | 'expense',
     account_id: input.accountId,
     to_account_id: null,
+  };
+  if (isGuest()) {
+    await addGuestExpense(input.userId, payload);
+    cacheInvalidate('expenses');
+    return;
+  }
+  const { error } = await supabase.from('expenses').insert({
+    user_id: input.userId,
+    ...payload,
   });
   if (error) {
     await undo();
+    if (isNetworkError(error)) {
+      const { enqueueCreateExpense } = await import('@/lib/offline');
+      await enqueueCreateExpense(input.userId, payload);
+      cacheInvalidate('expenses');
+      cacheInvalidate('accounts');
+      return;
+    }
     throw new Error(error.message);
   }
   cacheInvalidate('expenses');
@@ -401,24 +525,46 @@ export async function transferBetweenAccounts(input: {
     { id: input.toId, delta: amount },
   ]);
 
-  const payload: Record<string, unknown> = {
-    user_id: input.userId,
+  const insertPayload = {
     amount,
     fee_amount: fee,
     category: 'Transfer',
     note: input.note?.trim() || 'Transfer',
     spent_at: input.date,
-    type: 'transfer',
+    type: 'transfer' as const,
     account_id: input.fromId,
     to_account_id: input.toId,
   };
+  if (isGuest()) {
+    await addGuestExpense(input.userId, insertPayload);
+    cacheInvalidate('expenses');
+    return;
+  }
+
+  const payload: Record<string, unknown> = {
+    user_id: input.userId,
+    ...insertPayload,
+  };
   let { error } = await supabase.from('expenses').insert(payload);
   if (error && /fee_amount/i.test(error.message)) {
+    if (fee > 0) {
+      await undo();
+      throw new Error(
+        'Bank fees need a database update. Run schema_v21_bank_fee.sql in the Supabase SQL Editor, then try again.'
+      );
+    }
     delete payload.fee_amount;
     ({ error } = await supabase.from('expenses').insert(payload));
   }
   if (error) {
     await undo();
+    if (isNetworkError(error)) {
+      const { enqueueCreateExpense } = await import('@/lib/offline');
+      await enqueueCreateExpense(input.userId, insertPayload);
+      cacheInvalidate('expenses');
+      cacheInvalidate('accounts');
+      return;
+    }
     throw new Error(error.message);
   }
   cacheInvalidate('expenses');

@@ -12,6 +12,7 @@ import {
 } from '@/constants/Categories';
 import { applyBalanceMoves, assertAccountUsable, assertSufficientFunds, roundMoney } from '@/lib/accounts';
 import { createExpense, toDateInputValue } from '@/lib/expenses';
+import { isGuest } from '@/lib/guest';
 import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 import type { Expense, Loan, LoanInterestPeriod, LoanPayment } from '@/types/expense';
@@ -74,13 +75,21 @@ function mapLoan(row: Record<string, unknown>): Loan {
 }
 
 function mapPayment(row: Record<string, unknown>): LoanPayment {
+  const amount = Number(row.amount ?? 0);
+  const interestAmount = Number(row.interest_amount ?? 0);
+  const rawPrincipal = row.principal_amount;
+  const parsedPrincipal = rawPrincipal == null || rawPrincipal === '' ? NaN : Number(rawPrincipal);
+  const principalAmount =
+    !Number.isFinite(parsedPrincipal) || (parsedPrincipal === 0 && amount > interestAmount + 0.001)
+      ? roundMoney(Math.max(0, amount - interestAmount))
+      : roundMoney(parsedPrincipal);
   return {
     id: String(row.id),
     loan_id: String(row.loan_id),
     user_id: String(row.user_id),
-    amount: Number(row.amount),
-    interest_amount: Number(row.interest_amount ?? 0),
-    principal_amount: Number(row.principal_amount ?? row.amount ?? 0),
+    amount,
+    interest_amount: roundMoney(interestAmount),
+    principal_amount: principalAmount,
     account_id: row.account_id == null ? null : String(row.account_id),
     note: row.note == null ? null : String(row.note),
     paid_at: String(row.paid_at),
@@ -226,6 +235,7 @@ async function postLoanLedger(input: {
   category: string;
   spentAt: string;
   note?: string | null;
+  countInBudget?: boolean;
 }): Promise<Expense | null> {
   if (input.amount <= 0) return null;
   return createExpense(input.userId, {
@@ -238,6 +248,7 @@ async function postLoanLedger(input: {
     account_id: input.accountId,
     counterparty_name: input.personName,
     loan_id: input.loanId,
+    count_in_budget: Boolean(input.countInBudget),
   });
 }
 
@@ -300,6 +311,7 @@ async function hydrateLoan(row: Record<string, unknown>, syncInterest = true): P
 }
 
 export async function listLoans(): Promise<Loan[]> {
+  if (isGuest()) return cacheSet('loans', [] as Loan[]);
   const { data, error } = await supabase
     .from('loans')
     .select('*')
@@ -352,6 +364,18 @@ export async function listLoanPayments(loanId: string): Promise<LoanPayment[]> {
     .eq('loan_id', loanId)
     .order('paid_at', { ascending: false })
     .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data ?? []).map(mapPayment);
+}
+
+export async function listLoanPaymentsForLoans(loanIds: string[]): Promise<LoanPayment[]> {
+  if (loanIds.length === 0) return [];
+  const { data, error } = await supabase
+    .from('loan_payments')
+    .select('*')
+    .in('loan_id', loanIds)
+    .order('paid_at', { ascending: true })
+    .order('created_at', { ascending: true });
   if (error) throw new Error(error.message);
   return (data ?? []).map(mapPayment);
 }
@@ -509,6 +533,8 @@ export async function createLoan(input: {
   fee_amount?: number;
   /** When false, skip wallet + Home ledger (past loans already settled outside the app). */
   adjustBalance?: boolean;
+  /** When true, the origin ledger counts toward monthly spend (lent) or income (borrowed). */
+  count_in_budget?: boolean;
 }): Promise<Loan> {
   const person = input.person_name.trim();
   if (!person) throw new Error('Enter a person name.');
@@ -583,8 +609,9 @@ export async function createLoan(input: {
   let loan = mapLoan(data as Record<string, unknown>);
 
   if (moveWallet) {
+    const posted: Expense[] = [];
     try {
-      await postLoanLedger({
+      const origin = await postLoanLedger({
         userId: input.userId,
         loanId: loan.id,
         personName: person,
@@ -593,21 +620,25 @@ export async function createLoan(input: {
         category: input.direction === 'lent' ? LOAN_LENT : LOAN_BORROWED,
         spentAt: originDate,
         note: input.note,
+        countInBudget: Boolean(input.count_in_budget),
       });
+      if (origin) posted.push(origin);
       if (fee > 0) {
-        await createExpense(input.userId, {
-          amount: fee,
-          category: BANK_FEE,
-          note: input.note?.trim() || 'Bank fee',
-          spent_at: originDate,
-          type: 'expense',
-          account_id: input.account_id,
-          counterparty_name: person,
-          loan_id: loan.id,
-        });
+        posted.push(
+          await createExpense(input.userId, {
+            amount: fee,
+            category: BANK_FEE,
+            note: input.note?.trim() || 'Bank fee',
+            spent_at: originDate,
+            type: 'expense',
+            account_id: input.account_id,
+            counterparty_name: person,
+            loan_id: loan.id,
+          })
+        );
       }
     } catch (err) {
-      await supabase.from('expenses').delete().eq('loan_id', loan.id);
+      await revertPostedLoanLedgers(posted);
       await supabase.from('loans').delete().eq('id', loan.id);
       throw err;
     }
@@ -652,6 +683,8 @@ export async function addLoanPayment(input: {
   note?: string;
   paid_at: string;
   fee_amount?: number;
+  /** When true, payment ledgers count toward monthly spend (you repay) or income (they pay you). */
+  count_in_budget?: boolean;
 }): Promise<void> {
   const amount = roundMoney(input.amount);
   const fee = roundMoney(input.fee_amount ?? 0);
@@ -761,6 +794,7 @@ export async function addLoanPayment(input: {
         category: receive ? LOAN_INTEREST_RECEIVED : LOAN_INTEREST_PAID,
         spentAt: input.paid_at,
         note: input.note,
+        countInBudget: Boolean(input.count_in_budget),
       });
       if (row) posted.push(row);
     }
@@ -774,6 +808,7 @@ export async function addLoanPayment(input: {
         category: receive ? LOAN_RECEIVED : LOAN_REPAID,
         spentAt: input.paid_at,
         note: input.note,
+        countInBudget: Boolean(input.count_in_budget),
       });
       if (row) posted.push(row);
     }
@@ -817,6 +852,7 @@ export async function writeOffLoan(id: string): Promise<void> {
     written_off: true,
     written_off_principal: principal,
     written_off_interest: interest,
+    last_interest_calc: toDateInputValue(new Date()),
   };
   let result = await supabase.from('loans').update(payload).eq('id', id).eq('remaining', loan.remaining).select('id');
   if (result.error && !supportsWriteOffSnapshot(result.error.message)) {
@@ -876,6 +912,7 @@ export async function undoWriteOffLoan(id: string): Promise<void> {
     written_off: false,
     written_off_principal: 0,
     written_off_interest: 0,
+    last_interest_calc: toDateInputValue(new Date()),
   };
   let result = await supabase.from('loans').update(payload).eq('id', id).eq('status', 'paid').select('id');
   if (result.error && !supportsWriteOffSnapshot(result.error.message)) {
@@ -916,7 +953,12 @@ export async function undoLatestLoanPayment(input: { userId: string; loanId: str
   if (!latest.account_id) throw new Error('This payment has no account and cannot be reversed safely.');
 
   const interestPart = roundMoney(latest.interest_amount ?? 0);
-  const principalPart = roundMoney(latest.principal_amount ?? latest.amount - interestPart);
+  const storedPrincipal = roundMoney(latest.principal_amount ?? 0);
+  const principalPart = roundMoney(
+    storedPrincipal > 0 || latest.amount <= interestPart + 0.001
+      ? storedPrincipal
+      : latest.amount - interestPart
+  );
   const feePart = roundMoney(latest.fee_amount ?? 0);
 
   await assertAccountUsable(latest.account_id);
@@ -1047,16 +1089,27 @@ export async function voidLoan(input: { userId: string; loanId: string }): Promi
     throw new Error('This loan has no linked account to reverse.');
   }
   await assertAccountUsable(loan.account_id);
+  const { data: linkedRows } = await supabase.from('expenses').select('*').eq('loan_id', loan.id);
+  const feeTotal = roundMoney(
+    (linkedRows ?? [])
+      .filter((row) => String(row.category) === BANK_FEE)
+      .reduce((sum, row) => sum + Number(row.amount ?? 0), 0)
+  );
   if (loan.direction === 'borrowed') {
-    await assertSufficientFunds(loan.account_id, loan.amount);
+    await assertSufficientFunds(loan.account_id, roundMoney(Math.max(0, loan.amount - feeTotal)));
   }
 
   const undoBalance = await applyBalanceMoves([
-    { id: loan.account_id, delta: loan.direction === 'lent' ? loan.amount : -loan.amount },
+    {
+      id: loan.account_id,
+      delta:
+        loan.direction === 'lent'
+          ? roundMoney(loan.amount + feeTotal)
+          : roundMoney(-loan.amount + feeTotal),
+    },
   ]);
   try {
-    const originCategory = loan.direction === 'lent' ? LOAN_LENT : LOAN_BORROWED;
-    await supabase.from('expenses').delete().eq('loan_id', loan.id).eq('category', originCategory);
+    await supabase.from('expenses').delete().eq('loan_id', loan.id);
     const { error: delLoanErr } = await supabase.from('loans').delete().eq('id', loan.id);
     if (delLoanErr) throw new Error(delLoanErr.message);
   } catch (err) {

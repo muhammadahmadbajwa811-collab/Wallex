@@ -18,6 +18,7 @@ import { AuthProvider } from '@/lib/auth';
 import { CurrencyProvider } from '@/lib/currency';
 import { consumeLaunchSplash } from '@/lib/launchSplash';
 import { ThemeModeProvider } from '@/lib/theme';
+import { WeekStartProvider } from '@/lib/weekStart';
 
 export { ErrorBoundary } from 'expo-router';
 
@@ -54,10 +55,12 @@ export default function RootLayout() {
   return (
     <AuthProvider>
       <ThemeModeProvider>
-        <CurrencyProvider>
-          <RootLayoutNav launchActive={showLaunch} />
-          {showLaunch ? <LaunchSplash onDone={() => setShowLaunch(false)} /> : null}
-        </CurrencyProvider>
+        <WeekStartProvider>
+          <CurrencyProvider>
+            <RootLayoutNav launchActive={showLaunch} />
+            {showLaunch ? <LaunchSplash onDone={() => setShowLaunch(false)} /> : null}
+          </CurrencyProvider>
+        </WeekStartProvider>
       </ThemeModeProvider>
     </AuthProvider>
   );

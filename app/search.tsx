@@ -21,6 +21,8 @@ import { useCategoryOptions } from '@/lib/useCategories';
 import { useCurrency } from '@/lib/currency';
 import type { Expense, Loan, TxType } from '@/types/expense';
 
+const YEAR_START = toDateInputValue(new Date(new Date().getFullYear(), 0, 1));
+
 const TYPE_OPTIONS: { key: TxType | 'all'; label: string }[] = [
   { key: 'all', label: 'All' },
   { key: 'expense', label: 'Expense' },
@@ -37,7 +39,7 @@ export default function SearchScreen() {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | undefined>();
   const [type, setType] = useState<TxType | 'all'>('all');
-  const [startDate, setStartDate] = useState('');
+  const [startDate, setStartDate] = useState(YEAR_START);
   const [endDate, setEndDate] = useState(toDateInputValue(new Date()));
   const [results, setResults] = useState<Expense[]>([]);
   const [loanHits, setLoanHits] = useState<Loan[]>([]);
@@ -157,7 +159,7 @@ export default function SearchScreen() {
           </View>
 
           <CalendarField
-            value={startDate || toDateInputValue(new Date(new Date().getFullYear(), 0, 1))}
+            value={startDate}
             onChange={setStartDate}
             label="From date"
             maxDate={toDateInputValue(new Date())}

@@ -2,7 +2,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Alert,
   Image,
   Modal,
   Platform,
@@ -40,7 +39,6 @@ import {
   updateExpense,
   validateExpenseInput,
 } from '@/lib/expenses';
-import { saveOfflineDraft } from '@/lib/offline';
 import { friendlyDbError } from '@/lib/profiles';
 import { paramString, safeGoBack, showMessage } from '@/lib/uiFeedback';
 import { supabase } from '@/lib/supabase';
@@ -51,7 +49,7 @@ const QUICK_AMOUNTS = [100, 500, 1000, 5000];
 export default function ExpenseFormScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { formatMoney } = useCurrency();
   const params = useLocalSearchParams<{
     id?: string | string[];
@@ -154,9 +152,19 @@ export default function ExpenseFormScreen() {
         }
         setTxType(expense.type ?? 'expense');
         setAmount(String(expense.amount));
-        setFeeAmount(expense.fee_amount ? String(expense.fee_amount) : '');
+        const storedFee = roundMoney(Number(expense.fee_amount ?? 0));
+        const taxMatch = (expense.note ?? '').match(/(?:^|·\s*)Tax\s+([\d.]+)\s*$/i);
+        const parsedTax = taxMatch ? roundMoney(Number(taxMatch[1])) : 0;
+        if (parsedTax > 0 && storedFee >= parsedTax) {
+          setFeeAmount(roundMoney(storedFee - parsedTax) ? String(roundMoney(storedFee - parsedTax)) : '');
+          setTaxAmount(String(parsedTax));
+          setNote((expense.note ?? '').replace(/\s*·\s*Tax\s+[\d.]+\s*$/i, '').trim());
+        } else {
+          setFeeAmount(storedFee ? String(storedFee) : '');
+          setTaxAmount('');
+          setNote(expense.note ?? '');
+        }
         setCategory(expense.category);
-        setNote(expense.note ?? '');
         setSpentAt(expense.spent_at);
         setSpentTime(expense.spent_time?.slice(0, 5) || nowTimeValue());
         setAccountId(expense.account_id ?? null);
@@ -258,6 +266,7 @@ export default function ExpenseFormScreen() {
       return;
     }
     const extra = roundMoney(Number(feeAmount || '0') + Number(taxAmount || '0'));
+    const tax = Number(taxAmount || '0');
     if (!editingId && txType === 'expense' && linkedAccount) {
       const spend = roundMoney(Number(amount) + extra);
       if (spend > roundMoney(linkedAccount.balance) + 0.001) {
@@ -269,12 +278,10 @@ export default function ExpenseFormScreen() {
     setSaving(true);
     try {
       let finalReceiptPath = receiptPath;
-      if (receiptDirty && receiptUri) {
+      if (!isGuest && receiptDirty && receiptUri) {
         finalReceiptPath = await uploadReceipt(user.id, receiptUri);
       }
 
-      const extra = roundMoney(Number(feeAmount || '0') + Number(taxAmount || '0'));
-      const tax = Number(taxAmount || '0');
       const payload = {
         amount: Number(amount),
         fee_amount: extra,
@@ -286,45 +293,20 @@ export default function ExpenseFormScreen() {
         account_id: accountId,
         counterparty_name: counterpartyName.trim() || null,
         counterparty_bank: counterpartyBank,
-        receipt_path: finalReceiptPath,
+        receipt_path: isGuest ? null : finalReceiptPath,
       };
 
       if (editingId) {
         await updateExpense(editingId, payload);
       } else {
-        await createExpense(user.id, payload);
+        const created = await createExpense(user.id, payload);
+        if (created.id.startsWith('local-')) {
+          showMessage('Saved on this phone', 'It will upload in the background when you’re online.');
+        }
       }
       safeGoBack();
     } catch (err) {
-      const msg = friendlyDbError(err);
-      const lower = msg.toLowerCase();
-      const isNetwork =
-        /network request failed|failed to fetch|networkerror|offline|econnrefused|etimedout|enotfound/.test(
-          lower
-        );
-      if (!editingId && isNetwork) {
-        try {
-          await saveOfflineDraft({
-            amount: Number(amount),
-            fee_amount: extra,
-            category: feeOnlyPurpose ? BANK_FEE : category,
-            note: tax > 0 ? `${note.trim() ? `${note.trim()} · ` : ''}Tax ${tax}` : note,
-            note,
-            spent_at: spentAt,
-            spent_time: spentTime,
-            type: txType,
-            account_id: accountId,
-            counterparty_name: counterpartyName.trim() || null,
-            counterparty_bank: counterpartyBank,
-          });
-          Alert.alert('Saved offline', 'Transaction saved as draft and will sync when online.');
-          safeGoBack();
-          return;
-        } catch {
-          // fall through
-        }
-      }
-      setError(msg);
+      setError(friendlyDbError(err));
     } finally {
       setSaving(false);
     }
@@ -615,7 +597,7 @@ export default function ExpenseFormScreen() {
             style={{ minHeight: 80, textAlignVertical: 'top' }}
           />
 
-          {isLockedRecord ? null : (
+          {isLockedRecord || isGuest ? null : (
             <>
               <Label>Receipt (optional)</Label>
               <PrimaryButton label="Pick image" variant="ghost" onPress={pickReceipt} />

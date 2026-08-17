@@ -32,6 +32,7 @@ import {
   type SubscriptionPreset,
 } from '@/constants/SubscriptionPresets';
 import { useColorScheme } from '@/components/useColorScheme';
+import { GuestLocked } from '@/components/GuestLocked';
 import { listAccounts, preferredSpendAccountId } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { createRecurring, deleteRecurring, listRecurring, setRecurringActive, updateRecurring } from '@/lib/budgets';
@@ -48,7 +49,7 @@ function isSubscription(rule: RecurringRule) {
 
 export default function SubscriptionsScreen() {
   const colors = Colors[useColorScheme()];
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { formatMoney } = useCurrency();
   const cachedRules = cacheGet<RecurringRule[]>('recurring');
   const cachedAccounts = cacheGet<Account[]>('accounts:false');
@@ -232,6 +233,15 @@ export default function SubscriptionsScreen() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (isGuest) {
+    return (
+      <GuestLocked
+        title="Subscriptions need an account"
+        body="Recurring bills stay in the cloud after you create an account."
+      />
+    );
   }
 
   if (loading) return <LoadingView />;

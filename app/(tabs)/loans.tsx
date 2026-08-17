@@ -1,4 +1,5 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
+import { format } from 'date-fns';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
@@ -13,13 +14,16 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState, ErrorText, LoadingView, PrimaryButton } from '@/components/ui';
+import { GuestLocked } from '@/components/GuestLocked';
 import { SlideUpView } from '@/components/Motion';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { isLoanOverdue, listLoans, loanInterestSummary, loanTotalDue, loanTotals, sortLoansForSection } from '@/lib/loans';
+import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
-import { friendlyDbError } from '@/lib/profiles';
+import { isLoanOverdue, listLoanPaymentsForLoans, listLoans, loanInterestSummary, loanTotalDue, loanTotals, sortLoansForSection } from '@/lib/loans';
+import { ensureProfile, friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
+import { showMessage } from '@/lib/uiFeedback';
 import type { Loan } from '@/types/expense';
 
 type Section = 'lent' | 'borrowed' | 'history';
@@ -33,15 +37,22 @@ export default function LoansScreen() {
   const colors = Colors[useColorScheme()];
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { formatMoney } = useCurrency();
+  const { formatMoney, currency } = useCurrency();
+  const { user, isGuest } = useAuth();
   const cachedLoans = cacheGet<Loan[]>('loans');
   const [loans, setLoans] = useState<Loan[]>(cachedLoans ?? []);
   const [section, setSection] = useState<Section>('lent');
   const [loading, setLoading] = useState(cachedLoans === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const load = useCallback(async () => {
+    if (isGuest) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     try {
       setError(null);
       const data = await listLoans();
@@ -52,7 +63,7 @@ export default function LoansScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [isGuest]);
 
   useFocusEffect(
     useCallback(() => {
@@ -84,6 +95,42 @@ export default function LoansScreen() {
     });
   }
 
+  async function onExportPdf() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const [profile, payments] = await Promise.all([
+        user ? ensureProfile(user.id).catch(() => null) : Promise.resolve(null),
+        listLoanPaymentsForLoans(loans.map((l) => l.id)),
+      ]);
+      const holder =
+        profile?.display_name?.trim() || user?.email?.split('@')[0] || 'Account holder';
+      const { exportLoansPdf } = await import('@/lib/statementPdf');
+      const filename = `Expense-Tracker-Loans-${format(new Date(), 'd-MMM-yyyy')}.pdf`;
+      await exportLoansPdf(loans, payments, {
+        accountHolder: holder,
+        email: user?.email,
+        periodLabel: `${loans.length} loan${loans.length === 1 ? '' : 's'}`,
+        currencyCode: currency,
+        filename,
+        docTitle: 'Loans statement',
+      });
+    } catch (err) {
+      showMessage('Could not export', friendlyDbError(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  if (isGuest) {
+    return (
+      <GuestLocked
+        title="Loans need an account"
+        body="Track money you lent or borrowed, with interest, after you create an account."
+      />
+    );
+  }
+
   if (loading) return <LoadingView />;
 
   return (
@@ -105,12 +152,24 @@ export default function LoansScreen() {
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
           style={[styles.hero, { paddingTop: Math.max(insets.top, 12) + 12 }]}>
-          <Text style={styles.heroTitle}>Loans</Text>
-          <Text style={styles.heroSub}>
-            {openCount === 0
-              ? 'Money lent and borrowed'
-              : `${openCount} open loan${openCount === 1 ? '' : 's'}`}
-          </Text>
+          <View style={styles.heroTop}>
+            <View style={{ flex: 1, marginRight: 12 }}>
+              <Text style={styles.heroTitle}>Loans</Text>
+              <Text style={styles.heroSub}>
+                {openCount === 0
+                  ? 'Money lent and borrowed'
+                  : `${openCount} open loan${openCount === 1 ? '' : 's'}`}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => void onExportPdf()}
+              hitSlop={12}
+              style={styles.heroIconBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Download loans PDF">
+              <FontAwesome name={exporting ? 'spinner' : 'file-pdf-o'} size={16} color="#fff" />
+            </Pressable>
+          </View>
 
           <Text style={styles.heroNetLabel}>Net position</Text>
           <Text
@@ -333,6 +392,20 @@ const styles = StyleSheet.create({
   hero: {
     paddingHorizontal: 22,
     paddingBottom: 36,
+  },
+  heroTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+  },
+  heroIconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   heroTitle: { color: '#fff', fontSize: 28, fontWeight: '800', letterSpacing: -0.3 },
   heroSub: { color: 'rgba(255,255,255,0.88)', marginTop: 4, fontWeight: '600', fontSize: 13 },

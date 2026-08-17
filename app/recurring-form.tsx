@@ -16,6 +16,7 @@ import type { Account } from '@/constants/Banks';
 import { isIncomeOnlyCategory } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import { GuestLocked } from '@/components/GuestLocked';
 import { listAccounts, preferredSpendAccountId } from '@/lib/accounts';
 import { createRecurring, listRecurring, setRecurringActive } from '@/lib/budgets';
 import { clampDayInput } from '@/lib/calendar';
@@ -27,7 +28,7 @@ import { useCurrency } from '@/lib/currency';
 
 export default function RecurringFormScreen() {
   const colors = Colors[useColorScheme()];
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { formatMoney } = useCurrency();
   const cachedRules = cacheGet<RecurringRule[]>('recurring');
   const cachedAccounts = cacheGet<Account[]>('accounts:false');
@@ -117,6 +118,15 @@ export default function RecurringFormScreen() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (isGuest) {
+    return (
+      <GuestLocked
+        title="Recurring rules need an account"
+        body="Automatic monthly posts sync after you create an account."
+      />
+    );
   }
 
   if (loading) return <LoadingView />;

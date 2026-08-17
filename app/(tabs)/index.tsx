@@ -1,9 +1,12 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
-import { endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns';
+import { endOfMonth, format, startOfDay, startOfMonth, startOfWeek, subDays, subMonths } from 'date-fns';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
+  Image,
   Modal,
   Pressable,
   RefreshControl,
@@ -23,15 +26,17 @@ import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts, savingsFlagMap, splitWallet } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
-import { getMonthlyBudget, listCategoryBudgets, processRecurringForCurrentMonth } from '@/lib/budgets';
+import { dailyCapFromStanding, getMonthlyBudget, getStandingBudget, listCategoryBudgets, processRecurringForCurrentMonth } from '@/lib/budgets';
+import { budgetSuggestions, effectiveDailyCap, monthPaceHint, suggestionCopy } from '@/lib/budgetInsights';
 import { useCurrency } from '@/lib/currency';
-import { getPeriodTotals, listExpensesInRange, formatTransactionDescription, displayedTxAmount, transactionScreen } from '@/lib/expenses';
+import { getPeriodTotals, listExpenses, listExpensesInRange, formatTransactionDescription, displayedTxAmount, feeAmountOf, spendTotalOf, transactionScreen } from '@/lib/expenses';
 import { notifyBudgetWarning, refreshMoneyReminders } from '@/lib/notifications';
-import { clearOfflineDrafts, listOfflineDrafts, syncOfflineDrafts } from '@/lib/offline';
-import { ensureProfile, friendlyDbError } from '@/lib/profiles';
+import { clearOfflineDrafts, listOfflineDrafts, subscribeOfflineSync, syncOfflineDrafts } from '@/lib/offline';
+import { ensureProfile, friendlyDbError, getAvatarSignedUrl } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
 import type { Budget, Expense } from '@/types/expense';
 import { showMessage } from '@/lib/uiFeedback';
+import { useWeekStart } from '@/lib/weekStart';
 
 function relativeDate(spentAt: string) {
   const today = format(new Date(), 'yyyy-MM-dd');
@@ -75,8 +80,9 @@ export default function HomeScreen() {
   const colors = Colors[useColorScheme()];
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { session, user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { formatMoney } = useCurrency();
+  const { weekStartsOn } = useWeekStart();
   const now = new Date();
   const rangeStart = format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd');
   const rangeEnd = format(endOfMonth(now), 'yyyy-MM-dd');
@@ -108,20 +114,35 @@ export default function HomeScreen() {
   const [budgetAmount, setBudgetAmount] = useState<number | null>(
     cachedBudget === undefined ? null : cachedBudget?.amount ?? null
   );
+  const cachedDailyBudget = user ? cacheGet<Budget | null>(`budget:standing:daily:${user.id}`) : undefined;
+  const cachedWeeklyBudget = user
+    ? cacheGet<Budget | null>(`budget:standing:weekly:${user.id}`)
+    : undefined;
+  const [dailyFallbackAmount, setDailyFallbackAmount] = useState<number | null>(
+    cachedDailyBudget === undefined ? null : cachedDailyBudget?.amount ?? null
+  );
+  const [weekdayBudgetAmount, setWeekdayBudgetAmount] = useState<number | null>(null);
+  const [weekendBudgetAmount, setWeekendBudgetAmount] = useState<number | null>(null);
+  const [weeklyBudgetAmount, setWeeklyBudgetAmount] = useState<number | null>(
+    cachedWeeklyBudget === undefined ? null : cachedWeeklyBudget?.amount ?? null
+  );
   const [categoryBudgets, setCategoryBudgets] = useState<Budget[]>(cachedCatBudgets ?? []);
   const [pendingDrafts, setPendingDrafts] = useState(0);
   const [syncingDrafts, setSyncingDrafts] = useState(false);
   const [displayName, setDisplayName] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(!hasSnapshot);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [latest, setLatest] = useState<Expense[]>([]);
+  const [recurringWarning, setRecurringWarning] = useState<string | null>(null);
   const hasLoadedOnce = useRef(hasSnapshot);
 
   const load = useCallback(
     async (opts?: { soft?: boolean }) => {
-      if (!session || !user) return;
+      if (!user) return;
       const soft = opts?.soft || hasLoadedOnce.current;
       try {
         setError(null);
@@ -131,66 +152,145 @@ export default function HomeScreen() {
         const rangeStart = format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd');
         const rangeEnd = format(endOfMonth(now), 'yyyy-MM-dd');
 
-        const [rangeRows, budget, catBudgets, profile, accounts, drafts] = await Promise.all([
+        const [rangeRows, budget, dailyBudget, weekdayBudget, weekendBudget, weeklyBudget, catBudgets, profile, accounts, drafts, latestRows] = await Promise.all([
           listExpensesInRange(rangeStart, rangeEnd),
           getMonthlyBudget(user.id).catch(() => null),
+          getStandingBudget(user.id, 'daily').catch(() => null),
+          getStandingBudget(user.id, 'daily-weekday').catch(() => null),
+          getStandingBudget(user.id, 'daily-weekend').catch(() => null),
+          getStandingBudget(user.id, 'weekly').catch(() => null),
           listCategoryBudgets(user.id).catch(() => []),
           ensureProfile(user.id).catch(() => null),
           listAccounts(true),
           listOfflineDrafts().catch(() => []),
+          listExpenses(24).catch(() => [] as Expense[]),
         ]);
 
         const sorted = sortExpensesNewest(rangeRows);
 
         setExpenses(sorted);
+        setLatest(sortExpensesNewest(latestRows));
         setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
         setSavingsIds(savingsFlagMap(accounts));
         setWallet(splitWallet(accounts));
         setBudgetAmount(budget?.amount ?? null);
+        setDailyFallbackAmount(dailyBudget?.amount ?? null);
+        setWeekdayBudgetAmount(weekdayBudget?.amount ?? null);
+        setWeekendBudgetAmount(weekendBudget?.amount ?? null);
+        setWeeklyBudgetAmount(weeklyBudget?.amount ?? null);
         setCategoryBudgets(catBudgets);
         setPendingDrafts(drafts.length);
         setDisplayName(profile?.display_name?.trim() || '');
+        const signed = await getAvatarSignedUrl(profile?.avatar_path).catch(() => null);
+        setAvatarUrl(signed);
         hasLoadedOnce.current = true;
         setLoading(false);
         setRefreshing(false);
 
-        const monthSpend = getPeriodTotals(sorted).month;
-        if (profile?.notify_budget !== false && budget?.amount) {
-          void notifyBudgetWarning(monthSpend, budget.amount, { userId: user.id }).catch(
-            () => undefined
+        const periodTotals = getPeriodTotals(sorted, now, weekStartsOn);
+        const yesterday = subDays(startOfDay(now), 1);
+        const baseToday = dailyCapFromStanding(
+          now,
+          weekdayBudget?.amount ?? null,
+          weekendBudget?.amount ?? null,
+          dailyBudget?.amount ?? null
+        );
+        const baseYesterday = dailyCapFromStanding(
+          yesterday,
+          weekdayBudget?.amount ?? null,
+          weekendBudget?.amount ?? null,
+          dailyBudget?.amount ?? null
+        );
+        const todayCap =
+          baseToday != null
+            ? effectiveDailyCap({
+                baseToday,
+                yesterdayBase: baseYesterday ?? baseToday,
+                yesterdaySpend: periodTotals.yesterday,
+                weekSpendBeforeToday: periodTotals.weekBeforeToday,
+                weeklyCap: weeklyBudget?.amount ?? null,
+              }).cap
+            : null;
+        const overs: string[] = [];
+        if (todayCap && periodTotals.today > todayCap) {
+          overs.push(`Today ${formatMoney(periodTotals.today)} of ${formatMoney(todayCap)}`);
+        }
+        if (weeklyBudget?.amount && periodTotals.week > weeklyBudget.amount) {
+          overs.push(
+            `This week ${formatMoney(periodTotals.week)} of ${formatMoney(weeklyBudget.amount)}`
           );
         }
-
-        void processRecurringForCurrentMonth(user.id)
-          .then(async (posted) => {
-            if (posted < 1) return;
-            const fresh = await listAccounts(true);
-            setWallet(splitWallet(fresh));
-            setAccountNames(Object.fromEntries(fresh.map((a) => [a.id, a.name])));
-            setSavingsIds(savingsFlagMap(fresh));
-            const rangeRows2 = await listExpensesInRange(rangeStart, rangeEnd);
-            setExpenses(sortExpensesNewest(rangeRows2));
-          })
-          .catch(() => undefined);
-        void refreshMoneyReminders(user.id).catch(() => undefined);
-        const synced = await syncOfflineDrafts(user.id).catch(() => 0);
-        if (synced > 0) {
-          const [freshRows, left, freshAccounts] = await Promise.all([
-            listExpensesInRange(rangeStart, rangeEnd),
-            listOfflineDrafts().catch(() => []),
-            listAccounts(true).catch(() => null),
-          ]);
-          const freshSorted = sortExpensesNewest(freshRows);
-          setExpenses(freshSorted);
-          setPendingDrafts(left.length);
-          if (freshAccounts) {
-            setWallet(splitWallet(freshAccounts));
-            setAccountNames(Object.fromEntries(freshAccounts.map((a) => [a.id, a.name])));
-            setSavingsIds(savingsFlagMap(freshAccounts));
+        if (budget?.amount && periodTotals.month > budget.amount) {
+          overs.push(
+            `This month ${formatMoney(periodTotals.month)} of ${formatMoney(budget.amount)}`
+          );
+        }
+        if (overs.length) {
+          const popupKey = `budget:popup:${user.id}:${format(now, 'yyyy-MM-dd')}`;
+          const already = await AsyncStorage.getItem(popupKey).catch(() => null);
+          if (!already) {
+            Alert.alert('Over budget', overs.join('\n'));
+            await AsyncStorage.setItem(popupKey, '1').catch(() => undefined);
           }
-        } else {
-          const left = await listOfflineDrafts().catch(() => []);
-          setPendingDrafts(left.length);
+        }
+        if (profile?.notify_budget !== false) {
+          const weekKey = format(startOfWeek(now, { weekStartsOn }), 'yyyy-MM-dd');
+          if (todayCap) {
+            void notifyBudgetWarning(periodTotals.today, todayCap, {
+              userId: user.id,
+              period: 'daily',
+              periodKey: format(now, 'yyyy-MM-dd'),
+            }).catch(() => undefined);
+          }
+          if (weeklyBudget?.amount) {
+            void notifyBudgetWarning(periodTotals.week, weeklyBudget.amount, {
+              userId: user.id,
+              period: 'weekly',
+              periodKey: weekKey,
+            }).catch(() => undefined);
+          }
+          if (budget?.amount) {
+            void notifyBudgetWarning(periodTotals.month, budget.amount, {
+              userId: user.id,
+              period: 'monthly',
+              periodKey: monthKeyNow,
+            }).catch(() => undefined);
+          }
+        }
+
+        if (!isGuest) {
+          void processRecurringForCurrentMonth(user.id)
+            .then(async ({ posted, skipped }) => {
+              setRecurringWarning(skipped.length ? skipped[0] : null);
+              if (posted < 1) return;
+              const fresh = await listAccounts(true);
+              setWallet(splitWallet(fresh));
+              setAccountNames(Object.fromEntries(fresh.map((a) => [a.id, a.name])));
+              setSavingsIds(savingsFlagMap(fresh));
+              const rangeRows2 = await listExpensesInRange(rangeStart, rangeEnd);
+              setExpenses(sortExpensesNewest(rangeRows2));
+              const latest2 = await listExpenses(24).catch(() => [] as Expense[]);
+              setLatest(sortExpensesNewest(latest2));
+            })
+            .catch(() => undefined);
+          void refreshMoneyReminders(user.id).catch(() => undefined);
+          void syncOfflineDrafts(user.id)
+            .then(async (synced) => {
+              const left = await listOfflineDrafts(user.id).catch(() => []);
+              setPendingDrafts(left.length);
+              if (synced < 1) return;
+              const [freshRows, freshAccounts] = await Promise.all([
+                listExpensesInRange(rangeStart, rangeEnd),
+                listAccounts(true).catch(() => null),
+              ]);
+              setExpenses(sortExpensesNewest(freshRows));
+              if (freshAccounts) {
+                setWallet(splitWallet(freshAccounts));
+                setAccountNames(Object.fromEntries(freshAccounts.map((a) => [a.id, a.name])));
+                setSavingsIds(savingsFlagMap(freshAccounts));
+              }
+            })
+            .catch(() => undefined);
         }
       } catch (err) {
         setError(friendlyDbError(err));
@@ -198,7 +298,7 @@ export default function HomeScreen() {
         setRefreshing(false);
       }
     },
-    [session, user]
+    [user, isGuest, weekStartsOn, formatMoney, monthKeyNow]
   );
 
   useFocusEffect(
@@ -207,22 +307,29 @@ export default function HomeScreen() {
     }, [load])
   );
 
-  const totals = getPeriodTotals(expenses);
+  useEffect(() => {
+    if (!user || isGuest) return;
+    return subscribeOfflineSync(() => {
+      void load({ soft: true });
+    });
+  }, [user, isGuest, load]);
+
+  const totals = getPeriodTotals(expenses, new Date(), weekStartsOn);
   const monthNet = totals.monthBalance;
   const monthKeyStr = format(new Date(), 'yyyy-MM');
   const categorySpend = expenses
-    .filter(
-      (e) =>
-        (e.type ?? 'expense') === 'expense' &&
-        e.spent_at.startsWith(monthKeyStr) &&
-        !isBalanceAdjustmentCategory(e.category) &&
-        !isLoanLedgerCategory(e.category)
-    )
+    .filter((e) => e.spent_at.startsWith(monthKeyStr))
     .reduce<Record<string, number>>((acc, e) => {
-      acc[e.category] = (acc[e.category] ?? 0) + Number(e.amount);
-      const fee = Number(e.fee_amount ?? 0);
-      if (fee > 0 && e.category !== BANK_FEE) {
+      const add = spendTotalOf(e);
+      if (add <= 0) return acc;
+      if ((e.type ?? 'expense') === 'expense' && !isLoanLedgerCategory(e.category) && !isBalanceAdjustmentCategory(e.category)) {
+        acc[e.category] = (acc[e.category] ?? 0) + Number(e.amount);
+      }
+      const fee = feeAmountOf(e);
+      if (fee > 0 && e.category !== BANK_FEE && (e.type === 'expense' || e.type === 'transfer')) {
         acc[BANK_FEE] = (acc[BANK_FEE] ?? 0) + fee;
+      } else if (e.category === BANK_FEE && add > 0) {
+        acc[BANK_FEE] = (acc[BANK_FEE] ?? 0) + add;
       }
       return acc;
     }, {});
@@ -233,22 +340,124 @@ export default function HomeScreen() {
       .sort((a, b) => (categorySpend[b] ?? 0) - (categorySpend[a] ?? 0));
   }, [categorySpend]);
 
-  const recent = expenses
-    .filter((e) => (selectedCategory ? e.category === selectedCategory : true))
-    .slice(0, 12);
+  const recent = (latest.length ? latest : expenses)
+    .filter((e) => {
+      if (!selectedCategory) return true;
+      if (selectedCategory === BANK_FEE) {
+        return (
+          e.category === BANK_FEE ||
+          ((e.type === 'expense' || e.type === 'transfer') && feeAmountOf(e) > 0 && e.category !== BANK_FEE)
+        );
+      }
+      return e.category === selectedCategory;
+    })
+    .slice(0, 16);
 
   const dayGroups = useMemo(() => groupByDay(recent), [recent]);
 
   const budgetPct =
     budgetAmount && budgetAmount > 0 ? Math.min(totals.month / budgetAmount, 1) : 0;
   const budgetOver = Boolean(budgetAmount && totals.month > budgetAmount);
+  const nowForCaps = new Date();
+  const baseToday = dailyCapFromStanding(
+    nowForCaps,
+    weekdayBudgetAmount,
+    weekendBudgetAmount,
+    dailyFallbackAmount
+  );
+  const baseYesterday = dailyCapFromStanding(
+    subDays(startOfDay(nowForCaps), 1),
+    weekdayBudgetAmount,
+    weekendBudgetAmount,
+    dailyFallbackAmount
+  );
+  const dailyPlan =
+    baseToday != null
+      ? effectiveDailyCap({
+          baseToday,
+          yesterdayBase: baseYesterday ?? baseToday,
+          yesterdaySpend: totals.yesterday,
+          weekSpendBeforeToday: totals.weekBeforeToday,
+          weeklyCap: weeklyBudgetAmount,
+        })
+      : null;
+  const dailyBudgetAmount = dailyPlan?.cap ?? null;
+  const dailyPct =
+    dailyBudgetAmount && dailyBudgetAmount > 0
+      ? Math.min(totals.today / dailyBudgetAmount, 1)
+      : 0;
+  const dailyOver = Boolean(dailyBudgetAmount && totals.today > dailyBudgetAmount);
+  const weeklyPct =
+    weeklyBudgetAmount && weeklyBudgetAmount > 0
+      ? Math.min(totals.week / weeklyBudgetAmount, 1)
+      : 0;
+  const weeklyOver = Boolean(weeklyBudgetAmount && totals.week > weeklyBudgetAmount);
+  const monthPace =
+    budgetAmount && budgetAmount > 0
+      ? monthPaceHint(totals.month, budgetAmount, nowForCaps, formatMoney)
+      : null;
+  const isWeekendToday = nowForCaps.getDay() === 0 || nowForCaps.getDay() === 6;
+  const budgetRows = [
+    dailyBudgetAmount
+      ? {
+          key: 'daily',
+          label: dailyOver
+            ? 'Over today · '
+            : isWeekendToday
+              ? 'Today (weekend) '
+              : 'Today (weekday) ',
+          spent: totals.today,
+          limit: dailyBudgetAmount,
+          pct: dailyPct,
+          over: dailyOver,
+          hint: dailyPlan?.cappedByWeek
+            ? 'Limited by this week’s remaining budget'
+            : dailyPlan && dailyPlan.leftover > 0
+              ? `Includes ${formatMoney(dailyPlan.leftover)} leftover from yesterday`
+              : null,
+        }
+      : null,
+    weeklyBudgetAmount
+      ? {
+          key: 'weekly',
+          label: weeklyOver ? 'Over this week · ' : 'This week ',
+          spent: totals.week,
+          limit: weeklyBudgetAmount,
+          pct: weeklyPct,
+          over: weeklyOver,
+          hint: null as string | null,
+        }
+      : null,
+    budgetAmount
+      ? {
+          key: 'monthly',
+          label: budgetOver ? 'Over this month · ' : 'This month ',
+          spent: totals.month,
+          limit: budgetAmount,
+          pct: budgetPct,
+          over: budgetOver,
+          hint: monthPace,
+        }
+      : null,
+  ].filter((row): row is NonNullable<typeof row> => row != null);
+
+  const topInsight = useMemo(
+    () =>
+      budgetSuggestions({
+        monthSpend: totals.month,
+        monthBudget: budgetAmount,
+        categorySpend,
+        categoryBudgets,
+      })[0] ?? null,
+    [totals.month, budgetAmount, categorySpend, categoryBudgets]
+  );
 
   async function onRetryDrafts() {
     if (!user) return;
     setSyncingDrafts(true);
     try {
       const synced = await syncOfflineDrafts(user.id);
-      const left = await listOfflineDrafts();
+      const left = await listOfflineDrafts(user.id);
       setPendingDrafts(left.length);
       if (synced > 0) {
         showMessage('Synced', `${synced} waiting expense${synced === 1 ? '' : 's'} uploaded.`);
@@ -264,9 +473,10 @@ export default function HomeScreen() {
   }
 
   async function onClearDrafts() {
-    await clearOfflineDrafts();
+    await clearOfflineDrafts(user?.id);
     setPendingDrafts(0);
-    showMessage('Cleared', 'Waiting expenses were removed from this device.');
+    showMessage('Removed', 'Unsynced changes were dropped from this phone. They were never uploaded.');
+    void load({ soft: true });
   }
 
   const greetingName = displayName || user?.email?.split('@')[0] || 'there';
@@ -302,12 +512,19 @@ export default function HomeScreen() {
             style={[styles.hero, { paddingTop: Math.max(insets.top, 12) + 12 }]}>
             <View style={styles.heroGlow} />
             <View style={styles.heroTop}>
-              <View style={{ flex: 1, marginRight: 12 }}>
-                <Text style={styles.hey} numberOfLines={1}>
-                  Hey {greeting}
-                </Text>
-                <Text style={styles.heroSub}>Here’s your month at a glance</Text>
-              </View>
+              <Pressable
+                onPress={() => router.push('/profile')}
+                hitSlop={8}
+                style={styles.heroAvatar}
+                accessibilityRole="button"
+                accessibilityLabel="Open profile">
+                {avatarUrl ? (
+                  <Image source={{ uri: avatarUrl }} style={styles.heroAvatarImg} />
+                ) : (
+                  <Text style={styles.heroInitials}>{greeting.charAt(0).toUpperCase()}</Text>
+                )}
+              </Pressable>
+              <View style={{ flex: 1 }} />
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
               <Pressable
                 onPress={() => router.push('/notifications')}
@@ -327,6 +544,10 @@ export default function HomeScreen() {
               </Pressable>
               </View>
             </View>
+            <Text style={styles.hey} numberOfLines={1}>
+              Hey, {greeting}
+            </Text>
+            <Text style={styles.heroSub}>Here’s your month at a glance</Text>
 
             <Text style={styles.primaryLabel}>This month</Text>
             <Text style={styles.primaryValue} numberOfLines={1} adjustsFontSizeToFit>
@@ -334,28 +555,44 @@ export default function HomeScreen() {
               {formatMoney(monthNet)}
             </Text>
 
-            {budgetAmount ? (
-              <View style={styles.budgetBlock}>
-                <View style={styles.budgetTop}>
-                  <Text style={styles.budgetLabel}>
-                    Spent {formatMoney(totals.month)} of {formatMoney(budgetAmount)}
-                  </Text>
-                  <Text style={styles.budgetPct}>
-                    {Math.round(Math.min((totals.month / budgetAmount) * 100, 999))}%
-                  </Text>
-                </View>
-                <View style={styles.budgetTrack}>
+            {budgetRows.length > 0 ? (
+              <Pressable onPress={() => router.push('/budget-form')} style={styles.budgetStack}>
+                {budgetRows.map((row) => (
                   <View
-                    style={[
-                      styles.budgetFill,
-                      {
-                        width: `${Math.round(budgetPct * 100)}%`,
-                        backgroundColor: budgetOver ? '#FFE8E0' : '#fff',
-                      },
-                    ]}
-                  />
-                </View>
-              </View>
+                    key={row.key}
+                    style={[styles.budgetBlock, row.over && styles.budgetBlockOver]}>
+                    <View style={styles.budgetTop}>
+                      <Text style={[styles.budgetLabel, row.over && styles.budgetOverText]}>
+                        {row.label}
+                        Spent {formatMoney(row.spent)} of {formatMoney(row.limit)}
+                      </Text>
+                      <Text style={[styles.budgetPct, row.over && styles.budgetOverText]}>
+                        {Math.round(Math.min((row.spent / row.limit) * 100, 999))}%
+                      </Text>
+                    </View>
+                    <View style={styles.budgetTrack}>
+                      <View
+                        style={[
+                          styles.budgetFill,
+                          {
+                            width: `${Math.round(row.pct * 100)}%`,
+                            backgroundColor: row.over ? '#FEE2E2' : '#fff',
+                          },
+                        ]}
+                      />
+                    </View>
+                    {row.hint ? (
+                      <Text
+                        style={[
+                          styles.budgetHint,
+                          row.over && styles.budgetOverText,
+                        ]}>
+                        {row.hint}
+                      </Text>
+                    ) : null}
+                  </View>
+                ))}
+              </Pressable>
             ) : null}
 
             <Pressable
@@ -386,23 +623,49 @@ export default function HomeScreen() {
           </LinearGradient>
         </FadeInView>
 
-        {pendingDrafts > 0 ? (
+        {isGuest ? (
+          <Pressable
+            onPress={() => router.push('/(auth)/signup')}
+            style={[
+              styles.draftBanner,
+              { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+            ]}>
+            <Text style={{ color: colors.primaryDark, fontWeight: '700', flex: 1 }}>
+              Guest · data stays on this phone. Create an account to keep it.
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {pendingDrafts > 0 && !isGuest ? (
           <View
             style={[
               styles.draftBanner,
               { backgroundColor: colors.primarySoft, borderColor: colors.primary },
             ]}>
             <Text style={{ color: colors.primaryDark, fontWeight: '700', flex: 1 }}>
-              {pendingDrafts} expense{pendingDrafts === 1 ? '' : 's'} waiting to upload
+              {pendingDrafts} change{pendingDrafts === 1 ? '' : 's'} saved on this phone · syncing
+              when you’re online
             </Text>
             <Pressable onPress={onRetryDrafts} disabled={syncingDrafts} hitSlop={8}>
               <Text style={{ color: colors.primary, fontWeight: '800' }}>
-                {syncingDrafts ? '…' : 'Retry'}
+                {syncingDrafts ? '…' : 'Sync'}
               </Text>
             </Pressable>
             <Pressable onPress={onClearDrafts} hitSlop={8} style={{ marginLeft: 14 }}>
-              <Text style={{ color: colors.textMuted, fontWeight: '700' }}>Clear</Text>
+              <Text style={{ color: colors.textMuted, fontWeight: '700' }}>Undo</Text>
             </Pressable>
+          </View>
+        ) : null}
+
+        {recurringWarning ? (
+          <View
+            style={[
+              styles.draftBanner,
+              { backgroundColor: colors.primarySoft, borderColor: colors.danger },
+            ]}>
+            <Text style={{ color: colors.danger, fontWeight: '700', flex: 1 }}>
+              Recurring skipped: {recurringWarning}
+            </Text>
           </View>
         ) : null}
 
@@ -486,6 +749,42 @@ export default function HomeScreen() {
                 </View>
               );
             })}
+          </View>
+        ) : null}
+
+        {topInsight ? (
+          <View
+            style={[
+              styles.catBudgetCard,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}>
+            <Text style={[styles.sectionTitle, { color: colors.text, marginBottom: 12 }]}>
+              Stay on budget
+            </Text>
+            {(() => {
+              const copy = suggestionCopy(topInsight, formatMoney);
+              const tint =
+                topInsight.severity === 'over'
+                  ? colors.danger
+                  : topInsight.severity === 'ahead'
+                    ? colors.warning
+                    : colors.primary;
+              return (
+                <Pressable
+                  onPress={() => setSelectedCategory(topInsight.category)}
+                  style={styles.insightRow}>
+                  <View style={[styles.insightIcon, { backgroundColor: tint + '22' }]}>
+                    <FontAwesome name={getCategoryIcon(topInsight.category)} size={14} color={tint} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.text, fontWeight: '800' }}>{copy.title}</Text>
+                    <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 3, lineHeight: 17 }}>
+                      {copy.body}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })()}
           </View>
         ) : null}
 
@@ -712,15 +1011,30 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    marginBottom: 22,
+    marginBottom: 14,
     zIndex: 2,
   },
-  hey: { color: '#fff', fontSize: 26, fontWeight: '800' },
+  heroAvatar: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    borderWidth: 2,
+    borderColor: 'rgba(255,255,255,0.55)',
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  heroAvatarImg: { width: '100%', height: '100%' },
+  heroInitials: { color: '#fff', fontSize: 22, fontWeight: '800' },
+  hey: { color: '#fff', fontSize: 26, fontWeight: '800', zIndex: 2 },
   heroSub: {
     color: 'rgba(255,255,255,0.85)',
     marginTop: 4,
+    marginBottom: 18,
     fontSize: 13,
     fontWeight: '600',
+    zIndex: 2,
   },
   heroIconBtn: {
     width: 44,
@@ -746,7 +1060,16 @@ const styles = StyleSheet.create({
     letterSpacing: -0.8,
     zIndex: 2,
   },
-  budgetBlock: { marginTop: 16, zIndex: 2 },
+  budgetStack: { marginTop: 12, zIndex: 2, gap: 10 },
+  budgetBlock: { zIndex: 2 },
+  budgetBlockOver: {
+    backgroundColor: 'rgba(127, 29, 29, 0.45)',
+    borderRadius: 14,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(254, 226, 226, 0.7)',
+  },
+  budgetOverText: { color: '#FEE2E2' },
   budgetTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -761,6 +1084,12 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   budgetFill: { height: '100%', borderRadius: 999 },
+  budgetHint: {
+    color: 'rgba(255,255,255,0.82)',
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 6,
+  },
   netWorthChip: {
     alignSelf: 'stretch',
     marginTop: 16,
@@ -835,6 +1164,20 @@ const styles = StyleSheet.create({
   catBudgetTop: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
   catBudgetTrack: { height: 8, borderRadius: 999, overflow: 'hidden' },
   catBudgetFill: { height: '100%', borderRadius: 999 },
+  insightRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 12,
+    alignItems: 'flex-start',
+  },
+  insightIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
   pills: { gap: 8, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 4 },
   pill: {
     flexDirection: 'row',

@@ -9,6 +9,8 @@ import React, {
 } from 'react';
 
 import { WORLD_CURRENCIES, type WorldCurrencyCode } from '@/constants/WorldCurrencies';
+import { useAuth } from '@/lib/auth';
+import { supabase } from '@/lib/supabase';
 
 const CURRENCY_KEY = 'expense_tracker_currency';
 
@@ -43,6 +45,7 @@ function isCurrencyCode(value: string): value is CurrencyCode {
 }
 
 export function CurrencyProvider({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
   const [currency, setCurrencyState] = useState<CurrencyCode>('PKR');
 
   useEffect(() => {
@@ -52,6 +55,21 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
       }
     });
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    supabase
+      .from('profiles')
+      .select('currency')
+      .eq('user_id', user.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data?.currency && isCurrencyCode(String(data.currency))) {
+          setCurrencyState(data.currency as CurrencyCode);
+          void AsyncStorage.setItem(CURRENCY_KEY, data.currency);
+        }
+      });
+  }, [user]);
 
   const setCurrency = useCallback(async (code: CurrencyCode) => {
     setCurrencyState(code);

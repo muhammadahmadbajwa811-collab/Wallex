@@ -47,3 +47,18 @@ export async function isOnboardingCompleteLocally(userId: string): Promise<boole
     return false;
   }
 }
+
+/** Lets Settings open the slides without AuthGate bouncing back to Home. */
+let previewSession = false;
+
+export function beginOnboardingPreview() {
+  previewSession = true;
+}
+
+export function endOnboardingPreview() {
+  previewSession = false;
+}
+
+export function isOnboardingPreview() {
+  return previewSession;
+}

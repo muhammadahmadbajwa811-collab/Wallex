@@ -22,6 +22,8 @@ export type Expense = {
   loan_id?: string | null;
   /** Bank/wallet fee kept by the provider. Not sent to the other party. */
   fee_amount?: number;
+  /** When true, this loan ledger counts toward monthly spend or income. */
+  count_in_budget?: boolean;
 };
 
 export type ExpenseCategory =
@@ -50,6 +52,7 @@ export type ExpenseInsert = {
   counterparty_bank?: string | null;
   loan_id?: string | null;
   fee_amount?: number;
+  count_in_budget?: boolean;
 };
 
 export type ExpenseUpdate = Partial<ExpenseInsert>;

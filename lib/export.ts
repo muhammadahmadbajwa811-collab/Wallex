@@ -30,7 +30,7 @@ function periodLabelForRows(rows: Expense[]) {
 }
 
 export async function exportExpensesCsv(rows: Expense[], filename = datedFilename('Expenses', 'csv')) {
-  const header = 'date,time,type,category,amount,account_id,note';
+  const header = 'date,time,type,category,amount,fee_amount,account_id,to_account_id,loan_id,counterparty_name,note';
   const lines = rows.map((r) =>
     [
       r.spent_at,
@@ -38,7 +38,11 @@ export async function exportExpensesCsv(rows: Expense[], filename = datedFilenam
       r.type ?? 'expense',
       r.category,
       r.amount,
+      r.fee_amount ?? 0,
       r.account_id ?? '',
+      r.to_account_id ?? '',
+      r.loan_id ?? '',
+      JSON.stringify(r.counterparty_name ?? ''),
       JSON.stringify(r.note ?? ''),
     ].join(',')
   );

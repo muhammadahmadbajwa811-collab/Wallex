@@ -21,10 +21,14 @@ import {
   LoadingView,
   PrimaryButton,
 } from '@/components/ui';
+import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useCurrency } from '@/lib/currency';
+import { listAccounts, preferredSpendAccountId } from '@/lib/accounts';
 import { addToGoal, deleteGoal, goalProgress, listGoals, type Goal } from '@/lib/goals';
+import { GuestLocked } from '@/components/GuestLocked';
+import { useAuth } from '@/lib/auth';
 import { friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
@@ -33,6 +37,7 @@ export default function GoalsScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const { formatMoney } = useCurrency();
+  const { isGuest } = useAuth();
   const cachedGoals = cacheGet<Goal[]>('goals');
   const [goals, setGoals] = useState<Goal[]>(cachedGoals ?? []);
   const [loading, setLoading] = useState(cachedGoals === undefined);
@@ -40,13 +45,17 @@ export default function GoalsScreen() {
   const [error, setError] = useState<string | null>(null);
   const [selectedGoal, setSelectedGoal] = useState<Goal | null>(null);
   const [addAmount, setAddAmount] = useState('');
+  const [fromAccountId, setFromAccountId] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     try {
       setError(null);
-      const data = await listGoals();
+      const [data, accts] = await Promise.all([listGoals(), listAccounts().catch(() => [] as Account[])]);
       setGoals(data);
+      setAccounts(accts);
+      setFromAccountId((current) => current || preferredSpendAccountId(accts));
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
@@ -68,9 +77,13 @@ export default function GoalsScreen() {
       showMessage('Invalid amount', 'Enter a valid savings amount.');
       return;
     }
+    if (accounts.length > 0 && !fromAccountId) {
+      showMessage('Choose account', 'Pick which account this savings comes from.');
+      return;
+    }
     setSaving(true);
     try {
-      await addToGoal(selectedGoal.id, amt);
+      await addToGoal(selectedGoal.id, amt, fromAccountId);
       setSelectedGoal(null);
       setAddAmount('');
       load();
@@ -98,6 +111,15 @@ export default function GoalsScreen() {
     () => openGoals.reduce((sum, g) => sum + g.saved_amount, 0),
     [openGoals]
   );
+
+  if (isGuest) {
+    return (
+      <GuestLocked
+        title="Goals need an account"
+        body="Savings goals sync to the cloud after you create an account."
+      />
+    );
+  }
 
   if (loading) return <LoadingView />;
 
@@ -260,7 +282,33 @@ export default function GoalsScreen() {
               placeholder="Amount to add"
               autoFocus
             />
-            <View style={{ height: 12 }} />
+            {accounts.length > 0 ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                {accounts.map((account) => {
+                  const active = fromAccountId === account.id;
+                  return (
+                    <Pressable
+                      key={account.id}
+                      onPress={() => setFromAccountId(account.id)}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: active ? colors.primary : colors.border,
+                        backgroundColor: active ? colors.primarySoft : colors.backgroundAlt,
+                        borderRadius: 12,
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                      }}>
+                      <Text style={{ color: active ? colors.primary : colors.text, fontWeight: '700', fontSize: 12 }}>
+                        {account.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+            <Text style={{ color: colors.textMuted, fontSize: 12, fontWeight: '600', marginTop: 8, marginBottom: 8 }}>
+              Money moves from this account into Savings when you have one. It does not count as monthly spending.
+            </Text>
             <PrimaryButton label="Save" onPress={onAddSavings} loading={saving} gradient />
           </View>
         </View>

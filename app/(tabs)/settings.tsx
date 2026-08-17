@@ -12,11 +12,12 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
 import { CURRENCIES, getCurrencyInfo, useCurrency, type CurrencyCode } from '@/lib/currency';
 import { exportAllUserData } from '@/lib/export';
-import { clearOnboardingComplete } from '@/lib/onboarding';
+import { beginOnboardingPreview } from '@/lib/onboarding';
 import { ensureProfile, updateProfile, friendlyDbError } from '@/lib/profiles';
 import { ensureNotificationPermissions, scheduleDailyExpenseReminder } from '@/lib/notifications';
 import { useTheme } from '@/lib/theme';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
+import { useWeekStart } from '@/lib/weekStart';
 
 function LinkRow({
   label,
@@ -52,7 +53,8 @@ function LinkRow({
 export default function SettingsScreen() {
   const colors = Colors[useColorScheme()];
   const { mode, setMode } = useTheme();
-  const { user, signOut } = useAuth();
+  const { weekStartsOn, setWeekStartsOn } = useWeekStart();
+  const { user, signOut, isGuest } = useAuth();
   const router = useRouter();
   const { currency, setCurrency } = useCurrency();
   const [notifyDaily, setNotifyDaily] = useState(false);
@@ -157,24 +159,13 @@ export default function SettingsScreen() {
     }
   }
 
-  async function onResetOnboarding() {
-    if (!user) return;
-    const ok = await confirmAction(
-      'Reset onboarding',
-      'Show the welcome slides again on next launch?'
-    );
-    if (!ok) return;
-    try {
-      await clearOnboardingComplete(user.id);
-      await updateProfile(user.id, { onboarding_done: false });
-      router.push('/onboarding');
-    } catch (err) {
-      showMessage('Error', friendlyDbError(err));
-    }
-  }
-
   async function onLogout() {
-    const ok = await confirmAction('Log out', 'Are you sure you want to log out?');
+    const ok = await confirmAction(
+      isGuest ? 'Leave guest mode' : 'Log out',
+      isGuest
+        ? 'You’ll go back to the login screen. Guest data stays on this phone until you uninstall the app.'
+        : 'Are you sure you want to log out?'
+    );
     if (!ok) return;
     setLoggingOut(true);
     await signOut();
@@ -191,9 +182,26 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
-      <ScreenHero title="More" subtitle={user?.email ?? 'Account preferences'} compact />
+      <ScreenHero
+        title="More"
+        subtitle={isGuest ? 'Guest · data stays on this phone' : user?.email ?? 'Account preferences'}
+        compact
+      />
 
       <View style={styles.inner}>
+        {isGuest ? (
+          <Card style={[styles.linkCard, { marginBottom: 8, padding: 14 }]}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>
+              Keep this data
+            </Text>
+            <Text style={{ color: colors.textMuted, marginTop: 6, marginBottom: 12, lineHeight: 20 }}>
+              Guest mode is temporary. Create an account to move these transactions to the cloud.
+              Uninstalling the app deletes them.
+            </Text>
+            <PrimaryButton label="Create account" onPress={() => router.push('/(auth)/signup')} gradient />
+          </Card>
+        ) : null}
+
         <Text style={[styles.section, { color: colors.text }]}>Account</Text>
         <Card style={styles.linkCard}>
           <LinkRow
@@ -228,6 +236,41 @@ export default function SettingsScreen() {
         </View>
 
         <Card style={[styles.linkCard, { marginTop: 12 }]}>
+          <View style={{ paddingHorizontal: 4, paddingTop: 8, paddingBottom: 4 }}>
+            <Text style={{ color: colors.text, fontWeight: '600' }}>Week starts on</Text>
+            <Text style={{ color: colors.textMuted, marginTop: 2, fontSize: 13, marginBottom: 10 }}>
+              Used on Home and Stats for this week
+            </Text>
+            <View style={styles.chipRow}>
+              {(
+                [
+                  { key: 1 as const, label: 'Monday' },
+                  { key: 0 as const, label: 'Sunday' },
+                ] as const
+              ).map((opt) => {
+                const selected = weekStartsOn === opt.key;
+                return (
+                  <Pressable
+                    key={String(opt.key)}
+                    onPress={() => void setWeekStartsOn(opt.key)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: selected ? colors.primary : colors.backgroundAlt,
+                        borderColor: selected ? colors.primary : colors.border,
+                      },
+                    ]}>
+                    <Text style={{ color: selected ? '#fff' : colors.text, fontWeight: '700' }}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        </Card>
+
+        <Card style={[styles.linkCard, { marginTop: 12 }]}>
           <Pressable onPress={() => setCurrencyOpen(true)} style={styles.linkRow}>
             <View style={[styles.linkIcon, { backgroundColor: colors.primarySoft }]}>
               <FontAwesome name="money" size={14} color={colors.primary} />
@@ -251,36 +294,42 @@ export default function SettingsScreen() {
             onPress={() => router.push('/categories')}
             colors={colors}
           />
+          {!isGuest ? (
+            <>
+              <LinkRow
+                label="Goals & savings"
+                icon="flag"
+                onPress={() => router.push('/goals')}
+                colors={colors}
+              />
+              <LinkRow
+                label="Reminders & tasks"
+                icon="check-square-o"
+                onPress={() => router.push('/tasks')}
+                colors={colors}
+              />
+              <LinkRow
+                label="Subscriptions"
+                icon="refresh"
+                onPress={() => router.push('/subscriptions')}
+                colors={colors}
+              />
+            </>
+          ) : null}
           <LinkRow
-            label="Goals & savings"
-            icon="flag"
-            onPress={() => router.push('/goals')}
-            colors={colors}
-          />
-          <LinkRow
-            label="Reminders & tasks"
-            icon="check-square-o"
-            onPress={() => router.push('/tasks')}
-            colors={colors}
-          />
-          <LinkRow
-            label="Subscriptions"
-            icon="refresh"
-            onPress={() => router.push('/subscriptions')}
-            colors={colors}
-          />
-          <LinkRow
-            label="Monthly budget"
+            label="Budgets"
             icon="pie-chart"
             onPress={() => router.push('/budget-form')}
             colors={colors}
           />
-          <LinkRow
-            label="Recurring rules"
-            icon="repeat"
-            onPress={() => router.push('/recurring-form')}
-            colors={colors}
-          />
+          {!isGuest ? (
+            <LinkRow
+              label="Recurring rules"
+              icon="repeat"
+              onPress={() => router.push('/recurring-form')}
+              colors={colors}
+            />
+          ) : null}
         </Card>
 
         <Text style={[styles.section, { color: colors.text }]}>Data</Text>
@@ -291,55 +340,61 @@ export default function SettingsScreen() {
             onPress={() => router.push('/search')}
             colors={colors}
           />
-          <LinkRow
-            label={exporting ? 'Exporting…' : 'Export my data'}
-            icon="download"
-            onPress={onExport}
-            colors={colors}
-            muted={exporting}
-          />
+          {!isGuest ? (
+            <LinkRow
+              label={exporting ? 'Exporting…' : 'Export my data'}
+              icon="download"
+              onPress={onExport}
+              colors={colors}
+              muted={exporting}
+            />
+          ) : null}
         </Card>
 
-        <Text style={[styles.section, { color: colors.text }]}>Notifications</Text>
-        <Card style={styles.linkCard}>
-          <LinkRow
-            label="Notification inbox"
-            icon="bell"
-            onPress={() => router.push('/notifications')}
-            colors={colors}
-          />
-        </Card>
-        <Card>
-          <View style={styles.switchRow}>
-            <Text style={{ color: colors.text, flex: 1 }}>Daily reminder</Text>
-            <Switch
-              value={notifyDaily}
-              onValueChange={(v) => toggleNotify('notify_daily', v)}
-              trackColor={{ true: colors.primary }}
-            />
-          </View>
-          <View style={styles.switchRow}>
-            <Text style={{ color: colors.text, flex: 1 }}>Budget alerts</Text>
-            <Switch
-              value={notifyBudget}
-              onValueChange={(v) => toggleNotify('notify_budget', v)}
-              trackColor={{ true: colors.primary }}
-            />
-          </View>
-        </Card>
+        {!isGuest ? (
+          <>
+            <Text style={[styles.section, { color: colors.text }]}>Reminders</Text>
+            <Card>
+              <View style={styles.switchRow}>
+                <Text style={{ color: colors.text, flex: 1 }}>Daily reminder</Text>
+                <Switch
+                  value={notifyDaily}
+                  onValueChange={(v) => toggleNotify('notify_daily', v)}
+                  trackColor={{ true: colors.primary }}
+                />
+              </View>
+              <View style={styles.switchRow}>
+                <Text style={{ color: colors.text, flex: 1 }}>Budget alerts</Text>
+                <Switch
+                  value={notifyBudget}
+                  onValueChange={(v) => toggleNotify('notify_budget', v)}
+                  trackColor={{ true: colors.primary }}
+                />
+              </View>
+            </Card>
+          </>
+        ) : null}
 
         <Text style={[styles.section, { color: colors.text }]}>App</Text>
         <Card style={styles.linkCard}>
           <LinkRow
-            label="Reset onboarding"
+            label="View welcome slides"
             icon="info-circle"
-            onPress={onResetOnboarding}
+            onPress={() => {
+              beginOnboardingPreview();
+              router.push('/onboarding?preview=1');
+            }}
             colors={colors}
           />
         </Card>
 
         <View style={styles.logout}>
-          <PrimaryButton label="Log out" variant="danger" onPress={onLogout} loading={loggingOut} />
+          <PrimaryButton
+            label={isGuest ? 'Leave guest mode' : 'Log out'}
+            variant="danger"
+            onPress={onLogout}
+            loading={loggingOut}
+          />
         </View>
       </View>
 

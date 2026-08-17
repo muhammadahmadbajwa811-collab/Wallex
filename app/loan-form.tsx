@@ -15,6 +15,7 @@ import {
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import { GuestLocked } from '@/components/GuestLocked';
 import { listAccounts, preferredSpendAccountId } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import {
@@ -328,9 +329,48 @@ function InterestFields({
   );
 }
 
+function BudgetToggle({
+  value,
+  onChange,
+  moneyOut,
+  colors,
+}: {
+  value: boolean;
+  onChange: (v: boolean) => void;
+  moneyOut: boolean;
+  colors: {
+    text: string;
+    textMuted: string;
+    primary: string;
+    card: string;
+    border: string;
+  };
+}) {
+  return (
+    <View style={[styles.toggleRow, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: colors.text, fontWeight: '700' }}>
+          {moneyOut ? 'Count in monthly budget' : "Count as this month's income"}
+        </Text>
+        <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 4 }}>
+          {moneyOut
+            ? 'Include this in Home and Stats spending. Off by default — loans are not everyday spend.'
+            : 'Include this in this month’s income on Home and Stats. Off by default.'}
+        </Text>
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onChange}
+        trackColor={{ false: colors.border, true: colors.primary }}
+        thumbColor="#fff"
+      />
+    </View>
+  );
+}
+
 export default function LoanFormScreen() {
   const colors = Colors[useColorScheme()];
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { formatMoney } = useCurrency();
   const params = useLocalSearchParams<{ id?: string | string[]; mode?: string | string[] }>();
   const loanId = paramString(params.id);
@@ -348,6 +388,7 @@ export default function LoanFormScreen() {
   const [taxAmount, setTaxAmount] = useState('');
   const [remaining, setRemaining] = useState('');
   const [pastLoan, setPastLoan] = useState(false);
+  const [countInBudget, setCountInBudget] = useState(false);
   const [note, setNote] = useState('');
   const [loanDate, setLoanDate] = useState(toDateInputValue(new Date()));
   const [dueDate, setDueDate] = useState<string | null>(null);
@@ -619,6 +660,7 @@ export default function LoanFormScreen() {
         account_id: accountId,
         adjustBalance: !pastLoan,
         fee_amount: pastLoan ? 0 : Number(feeAmount || '0') + Number(taxAmount || '0'),
+        count_in_budget: !pastLoan && countInBudget,
         ...interest,
       });
       safeGoBack();
@@ -661,6 +703,7 @@ export default function LoanFormScreen() {
         account_id: accountId,
         note,
         paid_at: paidAt,
+        count_in_budget: countInBudget,
       });
       safeGoBack();
     } catch (err) {
@@ -708,6 +751,15 @@ export default function LoanFormScreen() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (isGuest) {
+    return (
+      <GuestLocked
+        title="Loans need an account"
+        body="Track money you lent or borrowed after you create an account."
+      />
+    );
   }
 
   if (loading) return <LoadingView />;
@@ -767,6 +819,13 @@ export default function LoanFormScreen() {
                     )}`}
               </Text>
             ) : null}
+
+            <BudgetToggle
+              value={countInBudget}
+              onChange={setCountInBudget}
+              moneyOut={!receive}
+              colors={colors}
+            />
 
             <Label>{receive ? 'Into my account' : 'From my account'}</Label>
             <Text style={[styles.hint, { color: colors.textMuted }]}>
@@ -1149,6 +1208,15 @@ export default function LoanFormScreen() {
               ) : null}
             </>
           )}
+
+          {!pastLoan ? (
+            <BudgetToggle
+              value={countInBudget}
+              onChange={setCountInBudget}
+              moneyOut={direction === 'lent'}
+              colors={colors}
+            />
+          ) : null}
 
           <Label>Linked account</Label>
           <AccountChips

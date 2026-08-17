@@ -45,7 +45,7 @@ function authProviderLabel(user: { app_metadata?: { provider?: string }; identit
 
 export default function ProfileScreen() {
   const colors = Colors[useColorScheme()];
-  const { user, signOut } = useAuth();
+  const { user, signOut, isGuest } = useAuth();
   const { currency } = useCurrency();
   const router = useRouter();
   const [displayName, setDisplayName] = useState('');
@@ -125,7 +125,12 @@ export default function ProfileScreen() {
   }
 
   async function onLogout() {
-    const ok = await confirmAction('Log out', 'Are you sure you want to log out?');
+    const ok = await confirmAction(
+      isGuest ? 'Leave guest mode' : 'Log out',
+      isGuest
+        ? 'You’ll go back to the login screen. Guest data stays on this phone until you uninstall the app.'
+        : 'Are you sure you want to log out?'
+    );
     if (!ok) return;
     setLoggingOut(true);
     await signOut();
@@ -198,7 +203,10 @@ export default function ProfileScreen() {
             </Text>
           </Card>
 
-          <Text style={[styles.section, { color: colors.text }]}>Profile</Text>
+          {!isGuest ? (
+            <Text style={[styles.section, { color: colors.text }]}>Profile</Text>
+          ) : null}
+          {!isGuest ? (
           <Card style={styles.linkCard}>
             <Pressable onPress={() => router.push('/profile-name')} style={styles.linkRow}>
               <Text style={{ color: colors.text, fontWeight: '600' }}>
@@ -211,6 +219,15 @@ export default function ProfileScreen() {
               <Text style={{ color: colors.primary }}>›</Text>
             </Pressable>
           </Card>
+          ) : (
+            <Card style={[styles.linkCard, { padding: 14, marginBottom: 8 }]}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>Guest profile</Text>
+              <Text style={{ color: colors.textMuted, marginTop: 6, marginBottom: 12, lineHeight: 20 }}>
+                Create an account to sync this phone’s data, add a name and photo, and unlock loans.
+              </Text>
+              <PrimaryButton label="Create account" onPress={() => router.push('/(auth)/signup')} gradient />
+            </Card>
+          )}
 
           <Text style={[styles.section, { color: colors.text }]}>Security</Text>
           <Card style={styles.linkCard}>
@@ -218,12 +235,13 @@ export default function ProfileScreen() {
               <Text style={{ color: colors.text, fontWeight: '600' }}>App lock (PIN / fingerprint)</Text>
               <Text style={{ color: colors.primary }}>›</Text>
             </Pressable>
-            {!isGoogle ? (
+            {!isGuest && !isGoogle ? (
               <Pressable onPress={() => router.push('/change-password')} style={styles.linkRow}>
                 <Text style={{ color: colors.text, fontWeight: '600' }}>Change password</Text>
                 <Text style={{ color: colors.primary }}>›</Text>
               </Pressable>
             ) : null}
+            {!isGuest ? (
             <Pressable
               onPress={() => {
                 setResetEmail(user?.email ?? '');
@@ -233,8 +251,11 @@ export default function ProfileScreen() {
               <Text style={{ color: colors.primary, fontWeight: '600' }}>Forgot password</Text>
               <Text style={{ color: colors.primary }}>›</Text>
             </Pressable>
+            ) : null}
           </Card>
 
+          {!isGuest ? (
+          <>
           <Text style={[styles.section, { color: colors.text }]}>Data</Text>
           <Card style={styles.linkCard}>
             <Pressable onPress={onExport} style={styles.linkRow} disabled={exporting}>
@@ -244,9 +265,17 @@ export default function ProfileScreen() {
               <Text style={{ color: colors.primary }}>›</Text>
             </Pressable>
           </Card>
+          </>
+          ) : null}
 
           <View style={styles.actions}>
-            <PrimaryButton label="Log out" variant="danger" onPress={onLogout} loading={loggingOut} />
+            <PrimaryButton
+              label={isGuest ? 'Leave guest mode' : 'Log out'}
+              variant="danger"
+              onPress={onLogout}
+              loading={loggingOut}
+            />
+            {!isGuest ? (
             <View style={{ marginTop: 10 }}>
               <PrimaryButton
                 label="Delete account"
@@ -255,6 +284,7 @@ export default function ProfileScreen() {
                 loading={deleting}
               />
             </View>
+            ) : null}
           </View>
         </View>
       </ScrollView>

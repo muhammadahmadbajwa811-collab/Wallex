@@ -6,6 +6,7 @@ import { PopupOverlay } from '@/components/PopupOverlay';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { toDateInputValue } from '@/lib/expenses';
+import { useWeekStart } from '@/lib/weekStart';
 
 type CalendarProps = {
   current?: string;
@@ -14,6 +15,7 @@ type CalendarProps = {
   theme?: Record<string, string | undefined>;
   maxDate?: string;
   minDate?: string;
+  firstDay?: number;
   disableAllTouchEventsForDisabledDays?: boolean;
   enableSwipeMonths?: boolean;
 };
@@ -27,6 +29,7 @@ export function CalendarField({
   emptyLabel = 'No date',
   maxDate,
   minDate,
+  compact = false,
 }: {
   value: string | null;
   onChange: (yyyyMmDd: string) => void;
@@ -37,8 +40,10 @@ export function CalendarField({
   /** `yyyy-MM-dd` — later days are disabled. */
   maxDate?: string;
   minDate?: string;
+  compact?: boolean;
 }) {
   const colors = Colors[useColorScheme()];
+  const { weekStartsOn } = useWeekStart();
   const [open, setOpen] = useState(false);
   const [Calendar, setCalendar] = useState<ComponentType<CalendarProps> | null>(null);
   const calendarValue = value || toDateInputValue(new Date());
@@ -57,20 +62,32 @@ export function CalendarField({
   }, [open, Calendar]);
 
   return (
-    <View style={{ marginBottom: 14 }}>
-      <Text style={[styles.label, { color: colors.text }]}>{label}</Text>
+    <View style={{ marginBottom: compact ? 0 : 14 }}>
+      {compact ? null : <Text style={[styles.label, { color: colors.text }]}>{label}</Text>}
       <Pressable
         onPress={() => setOpen(true)}
-        style={[styles.field, { borderColor: colors.border, backgroundColor: colors.card }]}>
+        style={[
+          styles.field,
+          compact && styles.fieldCompact,
+          { borderColor: colors.border, backgroundColor: colors.card },
+        ]}>
         <Text
           style={{
             color: value ? colors.text : colors.textMuted,
-            fontSize: 16,
+            fontSize: compact ? 13 : 16,
             fontWeight: '600',
           }}>
-          {value ? format(parseISO(value), 'EEE, MMM d, yyyy') : emptyLabel}
+          {compact
+            ? value
+              ? `${label} · ${format(parseISO(value), 'MMM d')}`
+              : label
+            : value
+              ? format(parseISO(value), 'EEE, MMM d, yyyy')
+              : emptyLabel}
         </Text>
-        <Text style={{ color: colors.primary, fontWeight: '700' }}>Calendar</Text>
+        {compact ? null : (
+          <Text style={{ color: colors.primary, fontWeight: '700' }}>Calendar</Text>
+        )}
       </Pressable>
 
       <PopupOverlay
@@ -83,6 +100,7 @@ export function CalendarField({
             current={calendarValue}
             minDate={minDate}
             maxDate={maxDate}
+            firstDay={weekStartsOn}
             enableSwipeMonths
             disableAllTouchEventsForDisabledDays
             onDayPress={(day) => {
@@ -141,6 +159,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+  },
+  fieldCompact: {
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
   },
   sheetTitle: {
     fontSize: 18,

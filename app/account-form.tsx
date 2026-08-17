@@ -14,11 +14,12 @@ import {
   LoadingView,
   PrimaryButton,
 } from '@/components/ui';
-import { ACCOUNT_PRESETS, type AccountKind } from '@/constants/Banks';
+import { ACCOUNT_PRESETS, type Account, type AccountKind } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { createAccount, getAccount, getAccountIconUrl, reconcileAccountBalance, roundMoney, updateAccount, uploadAccountIcon } from '@/lib/accounts';
+import { createAccount, getAccount, getAccountIconUrl, listAccounts, reconcileAccountBalance, roundMoney, updateAccount, uploadAccountIcon } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
+import { guestAccountKindError, guestAccountSlots } from '@/lib/guest';
 import { useCurrency } from '@/lib/currency';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
 import { confirmAction, paramString, safeGoBack } from '@/lib/uiFeedback';
@@ -26,7 +27,7 @@ import { confirmAction, paramString, safeGoBack } from '@/lib/uiFeedback';
 export default function AccountFormScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { formatMoney } = useCurrency();
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const editId = paramString(params.id);
@@ -51,6 +52,33 @@ export default function AccountFormScreen() {
   const [iconUri, setIconUri] = useState<string | null>(null);
   const [iconPath, setIconPath] = useState<string | null>(null);
   const [iconRemoved, setIconRemoved] = useState(false);
+  const [existingAccounts, setExistingAccounts] = useState<Account[]>([]);
+
+  useEffect(() => {
+    if (!user || isEdit) return;
+    let active = true;
+    listAccounts()
+      .then((rows) => {
+        if (!active) return;
+        setExistingAccounts(rows);
+        if (!isGuest) return;
+        const slots = guestAccountSlots(rows);
+        if (slots.canAddCash) {
+          setSelectedPreset('Cash Wallet');
+          setKind('cash');
+          return;
+        }
+        const firstLinked = ACCOUNT_PRESETS.find((p) => p.kind === 'wallet' || p.kind === 'bank');
+        if (firstLinked && slots.canAddLinked) {
+          setSelectedPreset(firstLinked.name);
+          setKind(firstLinked.kind);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [user, isEdit, isGuest]);
 
   useEffect(() => {
     if (!user || isEdit) return;
@@ -198,6 +226,14 @@ export default function AccountFormScreen() {
       ? kind
       : ACCOUNT_PRESETS.find((p) => p.name === selectedPreset)?.kind ?? kind;
 
+    if (isGuest && !isEdit) {
+      const kindError = guestAccountKindError(resolvedKind, existingAccounts);
+      if (kindError) {
+        setError(kindError);
+        return;
+      }
+    }
+
     if (isEdit && editId && !isArchived && corrected != null && roundMoney(corrected) !== roundMoney(originalBalance)) {
       const ok = await confirmAction(
         'Post a balance adjustment?',
@@ -249,6 +285,16 @@ export default function AccountFormScreen() {
   }
 
   const kinds: AccountKind[] = ['cash', 'wallet', 'bank', 'custom'];
+  const guestSlots = isGuest ? guestAccountSlots(existingAccounts) : null;
+  const visiblePresets =
+    isGuest && !isEdit
+      ? ACCOUNT_PRESETS.filter((preset) => {
+          if (preset.name === 'Other / Custom') return false;
+          if (preset.kind === 'cash') return guestSlots?.canAddCash;
+          if (preset.kind === 'bank' || preset.kind === 'wallet') return guestSlots?.canAddLinked;
+          return false;
+        })
+      : ACCOUNT_PRESETS;
 
   if (loading) return <LoadingView />;
 
@@ -291,12 +337,17 @@ export default function AccountFormScreen() {
 
         {!isEdit && step === 1 ? (
           <>
-            <Label>Choose bank, wallet, or cash</Label>
+            <Label>{isGuest ? 'Choose a bank or mobile wallet' : 'Choose bank, wallet, or cash'}</Label>
             <Text style={[styles.hint, { color: colors.textMuted }]}>
-              Pick where this money lives. You’ll add the holder name and balance next.
+              {isGuest
+                ? 'Guest mode includes your cash wallet plus one bank or mobile account.'
+                : 'Pick where this money lives. You’ll add the holder name and balance next.'}
             </Text>
+            {isGuest && guestSlots && !guestSlots.canAdd ? (
+              <ErrorText message="Guest mode already has cash plus one bank or mobile account. Create an account to add more." />
+            ) : null}
             <View style={styles.presetGrid}>
-              {ACCOUNT_PRESETS.map((preset) => {
+              {visiblePresets.map((preset) => {
                 const selected = selectedPreset === preset.name;
                 const isCustom = preset.name === 'Other / Custom';
                 return (
@@ -336,7 +387,12 @@ export default function AccountFormScreen() {
                 );
               })}
             </View>
-            <PrimaryButton label="Continue" onPress={() => setStep(2)} gradient />
+            <PrimaryButton
+              label="Continue"
+              onPress={() => setStep(2)}
+              gradient
+              disabled={isGuest && visiblePresets.length === 0}
+            />
           </>
         ) : (
           <>
@@ -415,6 +471,15 @@ export default function AccountFormScreen() {
                   placeholder="Account name"
                 />
                 <Label>Kind</Label>
+                {isGuest ? (
+                  <Text style={[styles.hint, { color: colors.textMuted, marginBottom: 8 }]}>
+                    {kind === 'cash'
+                      ? 'Cash wallet — guest mode keeps this as your cash card.'
+                      : kind === 'wallet'
+                        ? 'Mobile account — guest mode allows one bank or mobile account.'
+                        : 'Bank account — guest mode allows one bank or mobile account.'}
+                  </Text>
+                ) : (
                 <View style={styles.kindRow}>
                   {kinds.map((k) => {
                     const selected = kind === k;
@@ -436,6 +501,7 @@ export default function AccountFormScreen() {
                     );
                   })}
                 </View>
+                )}
                 <Label>Icon (optional)</Label>
                 <Text style={[styles.hint, { color: colors.textMuted }]}>
                   Pick a picture for this account. Official bank logos can be added here later.

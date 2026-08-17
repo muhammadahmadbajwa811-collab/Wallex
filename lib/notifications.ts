@@ -157,8 +157,8 @@ export async function scheduleDailyExpenseReminder(
   }
 }
 
-function budgetAlertStorageKey(userId: string, tier: '80' | '100') {
-  return `budget_alert:${userId}:${currentMonthKey()}:${tier}`;
+function budgetAlertStorageKey(userId: string, tier: '80' | '100', periodKey: string) {
+  return `budget_alert:${userId}:${periodKey}:${tier}`;
 }
 
 function loanOverdueStorageKey(userId: string, loanId: string, dayKey: string) {
@@ -168,45 +168,49 @@ function loanOverdueStorageKey(userId: string, loanId: string, dayKey: string) {
 export async function notifyBudgetWarning(
   spent: number,
   budget: number,
-  opts?: { userId?: string }
+  opts?: { userId?: string; period?: 'daily' | 'weekly' | 'monthly'; periodKey?: string }
 ) {
   if (Platform.OS === 'web') return;
   if (budget <= 0) return;
   const ratio = spent / budget;
   if (ratio < 0.8) return;
 
+  const period = opts?.period ?? 'monthly';
+  const periodKey = opts?.periodKey ?? currentMonthKey();
+  const label =
+    period === 'daily' ? 'today’s budget' : period === 'weekly' ? 'this week’s budget' : 'this month’s budget';
   const tier: '80' | '100' = ratio >= 1 ? '100' : '80';
   if (opts?.userId) {
-    const key = budgetAlertStorageKey(opts.userId, tier);
+    const key = budgetAlertStorageKey(opts.userId, tier, `${period}:${periodKey}`);
     const already = await AsyncStorage.getItem(key);
     if (already) return;
   }
+
+  const title = tier === '100' ? 'Budget reached' : 'Budget warning';
+  const body =
+    tier === '100'
+      ? `You’ve hit ${label}. Review spending before adding more.`
+      : `You’ve used over 80% of ${label}.`;
 
   try {
     const ok = await ensureNotificationPermissions({ offerSettings: false });
     if (!ok) return;
     await scheduleNotificationAsync({
       content: {
-        title: tier === '100' ? 'Budget reached' : 'Budget warning',
-        body:
-          tier === '100'
-            ? 'You’ve hit this month’s budget. Review spending before adding more.'
-            : 'You’ve used over 80% of this month’s budget.',
+        title,
+        body,
         ...androidNotificationContent(),
       },
       trigger: Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : null,
     });
     await addInboxNotification({
-      title: tier === '100' ? 'Budget reached' : 'Budget warning',
-      body:
-        tier === '100'
-          ? 'You’ve hit this month’s budget. Review spending before adding more.'
-          : 'You’ve used over 80% of this month’s budget.',
+      title,
+      body,
       kind: 'budget',
-      id: `budget:${opts?.userId ?? 'local'}:${currentMonthKey()}:${tier}`,
+      id: `budget:${opts?.userId ?? 'local'}:${period}:${periodKey}:${tier}`,
     });
     if (opts?.userId) {
-      await AsyncStorage.setItem(budgetAlertStorageKey(opts.userId, tier), '1');
+      await AsyncStorage.setItem(budgetAlertStorageKey(opts.userId, tier, `${period}:${periodKey}`), '1');
     }
   } catch {
     // Local notifications may be unavailable; keep UI usable.

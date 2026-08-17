@@ -2,8 +2,12 @@ import type { ComponentProps } from 'react';
 import type FontAwesome from '@expo/vector-icons/FontAwesome';
 import type { ExpenseCategory } from '@/types/expense';
 
+export function isFixedBudgetCategory(category: string): boolean {
+  return category === 'Bills';
+}
+
 export function isIncomeOnlyCategory(category: string): boolean {
-  return category === 'Salary' || category === 'Friends & family';
+  return category === 'Salary';
 }
 
 export const DEFAULT_CATEGORIES: {
@@ -44,6 +48,7 @@ export function getCategoryColor(category: string, fallback = '#64748B'): string
   if (category === 'Borrowed' || category === 'Received') return '#0F766E';
   if (category === 'Interest received' || category === 'Interest paid') return '#7C3AED';
   if (category === 'Bank fee') return '#B45309';
+  if (category === 'Savings goal') return '#0F766E';
   if (CATEGORY_COLORS[category]) return CATEGORY_COLORS[category];
   // Stable tint for custom / unknown category names
   const palette = ['#7C3AED', '#EA580C', '#0891B2', '#BE185D', '#4F46E5', '#CA8A04', '#0F766E'];
@@ -63,6 +68,7 @@ export function getCategoryIcon(category: string): ComponentProps<typeof FontAwe
   if (category === 'Received' || category === 'Repaid') return 'exchange';
   if (category === 'Interest received' || category === 'Interest paid') return 'percent';
   if (category === 'Bank fee') return 'credit-card';
+  if (category === 'Savings goal') return 'flag';
   const found = DEFAULT_CATEGORIES.find((c) => c.name === category);
   return found?.icon ?? 'tag';
 }
@@ -82,6 +88,7 @@ export const LOAN_REPAID = 'Repaid';
 export const LOAN_INTEREST_RECEIVED = 'Interest received';
 export const LOAN_INTEREST_PAID = 'Interest paid';
 export const BANK_FEE = 'Bank fee';
+export const GOAL_SAVINGS = 'Savings goal';
 
 export function isLoanLedgerCategory(category: string): boolean {
   return (
