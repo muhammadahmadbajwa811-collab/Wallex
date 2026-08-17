@@ -8,7 +8,7 @@ import {
   startOfWeek,
 } from 'date-fns';
 
-import { isAccountLifecycleCategory, isBalanceAdjustmentCategory, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
+import { BANK_FEE, isAccountLifecycleCategory, isBalanceAdjustmentCategory, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
 import { applyBalanceMoves, assertAccountUsable, assertSufficientFunds, roundMoney } from '@/lib/accounts';
 import { cacheFindByPrefix, cacheGet, cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
@@ -31,6 +31,7 @@ function mapExpense(row: Record<string, unknown>): Expense {
     counterparty_name: row.counterparty_name == null ? null : String(row.counterparty_name),
     counterparty_bank: row.counterparty_bank == null ? null : String(row.counterparty_bank),
     loan_id: row.loan_id == null ? null : String(row.loan_id),
+    fee_amount: Number(row.fee_amount ?? 0),
   };
 }
 
@@ -84,8 +85,11 @@ export function formatTransactionDescription(
     const toSav = Boolean(item.to_account_id && savingsIds[item.to_account_id]);
     const noteLower = note.toLowerCase();
     if (!fromSav && toSav && !noteLower.includes('saved')) parts.push('Saved');
-    if (fromSav && !toSav && !noteLower.includes('used savings')) parts.push('Used savings');
+  if (fromSav && !toSav && !noteLower.includes('used savings')) parts.push('Used savings');
   }
+
+  const fee = Number(item.fee_amount ?? 0);
+  if (fee > 0) parts.push(`Fee ${fee}`);
 
   return parts.join(' · ');
 }
@@ -216,10 +220,12 @@ function ledgerDeltas(row: {
   account_id?: string | null;
   to_account_id?: string | null;
   category?: string;
+  fee_amount?: number | null;
 }): Map<string, number> {
   const map = new Map<string, number>();
   const type = row.type ?? 'expense';
   const amount = roundMoney(row.amount);
+  const fee = roundMoney(row.fee_amount ?? 0);
   const category = row.category ?? '';
   if (type === 'loan' || isLoanLedgerCategory(category)) {
     if (isLoanMoneyInCategory(category)) addDelta(map, row.account_id, amount);
@@ -229,13 +235,13 @@ function ledgerDeltas(row: {
   if (type === 'transfer') {
     // Opening/closing records are transfers with no destination — they must not move money.
     if (row.account_id && row.to_account_id) {
-      addDelta(map, row.account_id, -amount);
+      addDelta(map, row.account_id, -(amount + fee));
       addDelta(map, row.to_account_id, amount);
     }
     return map;
   }
-  if (type === 'expense') addDelta(map, row.account_id, -amount);
-  if (type === 'income') addDelta(map, row.account_id, amount);
+  if (type === 'expense') addDelta(map, row.account_id, -(amount + fee));
+  if (type === 'income') addDelta(map, row.account_id, amount - fee);
   return map;
 }
 
@@ -251,6 +257,7 @@ async function assertLedgerAffordable(
     account_id?: string | null;
     to_account_id?: string | null;
     category?: string;
+    fee_amount?: number | null;
   }
 ) {
   const net = new Map<string, number>();
@@ -290,7 +297,13 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
     account_id: input.account_id,
     to_account_id: input.to_account_id,
     category: input.category,
+    fee_amount: input.fee_amount,
   });
+  const feeAmount = roundMoney(input.fee_amount ?? 0);
+  if (feeAmount < 0) throw new Error('Fee cannot be negative.');
+  if (type === 'income' && feeAmount >= roundMoney(input.amount)) {
+    throw new Error('Fee must be less than the amount they sent.');
+  }
   const baseRow: Record<string, unknown> = {
     user_id: userId,
     amount: input.amount,
@@ -304,6 +317,7 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
     counterparty_name: input.counterparty_name?.trim() || null,
     counterparty_bank: input.counterparty_bank?.trim() || null,
     loan_id: input.loan_id || null,
+    fee_amount: feeAmount,
   };
 
   const undo = await applyBalanceMoves(
@@ -314,6 +328,7 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
         account_id: input.account_id,
         to_account_id: input.to_account_id,
         category: input.category,
+        fee_amount: feeAmount,
       })
     )
   );
@@ -331,6 +346,11 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
 
     if (result.error && /loan_id/i.test(message)) {
       delete payload.loan_id;
+      result = await supabase.from('expenses').insert(payload).select('*').single();
+      message = result.error?.message ?? '';
+    }
+    if (result.error && /fee_amount/i.test(message)) {
+      delete payload.fee_amount;
       result = await supabase.from('expenses').insert(payload).select('*').single();
       message = result.error?.message ?? '';
     }
@@ -370,6 +390,26 @@ export async function createExpense(userId: string, input: ExpenseInsert): Promi
   return mapExpense(data);
 }
 
+/** Fee-only charge when a send failed or a bank kept money with no transfer. */
+export async function recordBankCharge(input: {
+  userId: string;
+  accountId: string;
+  amount: number;
+  note?: string;
+  spent_at: string;
+}): Promise<Expense> {
+  const amount = roundMoney(input.amount);
+  if (amount <= 0) throw new Error('Enter a fee greater than 0.');
+  return createExpense(input.userId, {
+    amount,
+    category: BANK_FEE,
+    note: input.note?.trim() || 'Bank fee',
+    spent_at: input.spent_at,
+    type: 'expense',
+    account_id: input.accountId,
+  });
+}
+
 export async function updateExpense(id: string, input: ExpenseUpdate): Promise<Expense> {
   const existing = await getExpense(id);
   if (!existing) throw new Error('Expense not found');
@@ -394,7 +434,13 @@ export async function updateExpense(id: string, input: ExpenseUpdate): Promise<E
     account_id: input.account_id !== undefined ? input.account_id : existing.account_id,
     to_account_id: input.to_account_id !== undefined ? input.to_account_id : existing.to_account_id,
     category: input.category ?? existing.category,
+    fee_amount: input.fee_amount !== undefined ? input.fee_amount : existing.fee_amount,
   };
+  const nextFee = roundMoney(next.fee_amount ?? 0);
+  if (nextFee < 0) throw new Error('Fee cannot be negative.');
+  if (next.type === 'income' && nextFee >= roundMoney(next.amount)) {
+    throw new Error('Fee must be less than the amount they sent.');
+  }
   if (
     next.type === 'transfer' &&
     next.account_id &&
@@ -430,6 +476,7 @@ export async function updateExpense(id: string, input: ExpenseUpdate): Promise<E
   if (input.counterparty_bank !== undefined) {
     payload.counterparty_bank = input.counterparty_bank?.trim() || null;
   }
+  if (input.fee_amount !== undefined) payload.fee_amount = roundMoney(input.fee_amount ?? 0);
 
   let data: Record<string, unknown> | null = null;
   let error: { message: string } | null = null;
@@ -438,13 +485,14 @@ export async function updateExpense(id: string, input: ExpenseUpdate): Promise<E
     const first = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
     if (
       first.error &&
-      /spent_time|counterparty_name|counterparty_bank/i.test(first.error.message)
+      /spent_time|counterparty_name|counterparty_bank|fee_amount/i.test(first.error.message)
     ) {
       if (/spent_time/i.test(first.error.message)) delete payload.spent_time;
       if (/counterparty_name|counterparty_bank/i.test(first.error.message)) {
         delete payload.counterparty_name;
         delete payload.counterparty_bank;
       }
+      if (/fee_amount/i.test(first.error.message)) delete payload.fee_amount;
       const retry = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
       data = retry.data as Record<string, unknown> | null;
       error = retry.error;
@@ -531,8 +579,47 @@ export function transactionScreen(item: Expense): {
   return { pathname: '/expense-form', params: { id: item.id } };
 }
 
+export function feeAmountOf(item: { fee_amount?: number | null }): number {
+  return roundMoney(Number(item.fee_amount ?? 0));
+}
+
+/** Wallet-facing amount for lists (income net, expense including fee). */
+export function displayedTxAmount(item: Expense): number {
+  const fee = feeAmountOf(item);
+  const type = item.type ?? 'expense';
+  if (type === 'income') return roundMoney(Math.max(0, Number(item.amount) - fee));
+  if (type === 'expense' && !isLoanLedgerCategory(item.category)) {
+    return roundMoney(Number(item.amount) + fee);
+  }
+  return roundMoney(Number(item.amount));
+}
+
+export function spendTotalOf(item: Expense): number {
+  if (isBalanceAdjustmentCategory(item.category) || isAccountLifecycleCategory(item.category)) return 0;
+  if (item.type === 'loan' || isLoanLedgerCategory(item.category)) return 0;
+  const fee = feeAmountOf(item);
+  const type = item.type ?? 'expense';
+  if (type === 'expense') return roundMoney(Number(item.amount) + fee);
+  if (type === 'transfer') return fee;
+  return 0;
+}
+
+export function incomeTotalOf(item: Expense): number {
+  if (item.type !== 'income') return 0;
+  if (isLoanLedgerCategory(item.category) || isBalanceAdjustmentCategory(item.category)) return 0;
+  return roundMoney(Math.max(0, Number(item.amount) - feeAmountOf(item)));
+}
+
 export function sumAmounts(expenses: Expense[]): number {
   return expenses.reduce((total, item) => total + Number(item.amount), 0);
+}
+
+function sumSpend(rows: Expense[]): number {
+  return rows.reduce((total, item) => total + spendTotalOf(item), 0);
+}
+
+function sumIncome(rows: Expense[]): number {
+  return rows.reduce((total, item) => total + incomeTotalOf(item), 0);
 }
 
 export function filterByRange(expenses: Expense[], start: Date, end: Date): Expense[] {
@@ -542,30 +629,36 @@ export function filterByRange(expenses: Expense[], start: Date, end: Date): Expe
 }
 
 export function getPeriodTotals(expenses: Expense[], now = new Date()) {
-  const spend = onlyExpenses(expenses);
   const todayStart = startOfDay(now);
   const weekStart = startOfWeek(now, { weekStartsOn: 1 });
   const weekEnd = endOfWeek(now, { weekStartsOn: 1 });
   const monthStart = startOfMonth(now);
   const monthEnd = endOfMonth(now);
 
-  const monthSpend = filterByRange(spend, monthStart, monthEnd);
-  const monthIncome = filterByRange(onlyIncome(expenses), monthStart, monthEnd);
+  const monthRows = filterByRange(expenses, monthStart, monthEnd);
 
   return {
-    today: sumAmounts(filterByRange(spend, todayStart, todayStart)),
-    week: sumAmounts(filterByRange(spend, weekStart, weekEnd)),
-    month: sumAmounts(monthSpend),
-    monthIncome: sumAmounts(monthIncome),
-    monthBalance: sumAmounts(monthIncome) - sumAmounts(monthSpend),
-    dailyAverage: sumAmounts(monthSpend) / Math.max(now.getDate(), 1),
+    today: sumSpend(filterByRange(expenses, todayStart, todayStart)),
+    week: sumSpend(filterByRange(expenses, weekStart, weekEnd)),
+    month: sumSpend(monthRows),
+    monthIncome: sumIncome(monthRows),
+    monthBalance: sumIncome(monthRows) - sumSpend(monthRows),
+    dailyAverage: sumSpend(monthRows) / Math.max(now.getDate(), 1),
   };
 }
 
 export function groupByCategory(expenses: Expense[]): { category: string; total: number }[] {
   const map = new Map<string, number>();
-  for (const item of onlyExpenses(expenses)) {
-    map.set(item.category, (map.get(item.category) ?? 0) + Number(item.amount));
+  for (const item of expenses) {
+    if (isBalanceAdjustmentCategory(item.category) || isAccountLifecycleCategory(item.category)) continue;
+    const type = item.type ?? 'expense';
+    if (type === 'expense' && !isLoanLedgerCategory(item.category)) {
+      map.set(item.category, roundMoney((map.get(item.category) ?? 0) + Number(item.amount)));
+    }
+    const fee = feeAmountOf(item);
+    if (fee > 0 && item.category !== BANK_FEE && (type === 'expense' || type === 'transfer')) {
+      map.set(BANK_FEE, roundMoney((map.get(BANK_FEE) ?? 0) + fee));
+    }
   }
   return Array.from(map.entries())
     .map(([category, total]) => ({ category, total }))
@@ -581,8 +674,10 @@ export function groupByDay(
   const daysInMonth = end.getDate();
   const totals = new Map<string, number>();
 
-  for (const item of onlyExpenses(expenses)) {
-    totals.set(item.spent_at, (totals.get(item.spent_at) ?? 0) + Number(item.amount));
+  for (const item of expenses) {
+    const add = spendTotalOf(item);
+    if (add <= 0) continue;
+    totals.set(item.spent_at, roundMoney((totals.get(item.spent_at) ?? 0) + add));
   }
 
   const points: { label: string; value: number; date: string }[] = [];
@@ -627,9 +722,9 @@ export function validateExpenseInput(input: {
 }
 
 export function toCsv(rows: Expense[]): string {
-  const header = 'date,type,category,amount,note';
+  const header = 'date,type,category,amount,fee,note';
   const lines = rows.map((r) =>
-    [r.spent_at, r.type ?? 'expense', r.category, r.amount, JSON.stringify(r.note ?? '')].join(',')
+    [r.spent_at, r.type ?? 'expense', r.category, r.amount, r.fee_amount ?? 0, JSON.stringify(r.note ?? '')].join(',')
   );
   return [header, ...lines].join('\n');
 }

@@ -28,19 +28,22 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatMonthLabel } from '@/components/AuthGate';
 import { formatTimeDisplay } from '@/components/TimeField';
 import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
-import { getCategoryColor, getCategoryIcon } from '@/constants/Categories';
+import { BANK_FEE, getCategoryColor, getCategoryIcon } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
 import { listAccounts, savingsFlagMap } from '@/lib/accounts';
 import {
+  displayedTxAmount,
+  feeAmountOf,
   formatTransactionDescription,
+  incomeTotalOf,
   listExpensesInRange,
   onlyExpenses,
   onlyIncome,
   peekCachedExpensesInRange,
-  sumAmounts,
+  spendTotalOf,
 } from '@/lib/expenses';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
@@ -68,10 +71,22 @@ function formatHourLabel(hour: number): string {
   return format(date, 'ha').toLowerCase();
 }
 
-function groupByCategory(rows: Expense[]) {
+function rowImpact(item: Expense, tab: TabType) {
+  return tab === 'income' ? incomeTotalOf(item) : spendTotalOf(item);
+}
+
+function groupByCategory(rows: Expense[], tab: TabType) {
   const map = new Map<string, number>();
   for (const item of rows) {
-    map.set(item.category, (map.get(item.category) ?? 0) + Number(item.amount));
+    if (tab === 'income') {
+      map.set(item.category, (map.get(item.category) ?? 0) + incomeTotalOf(item));
+    } else {
+      map.set(item.category, (map.get(item.category) ?? 0) + Number(item.amount));
+      const fee = feeAmountOf(item);
+      if (fee > 0 && item.category !== BANK_FEE) {
+        map.set(BANK_FEE, (map.get(BANK_FEE) ?? 0) + fee);
+      }
+    }
   }
   return Array.from(map.entries())
     .map(([category, total]) => ({ category, total }))
@@ -160,8 +175,11 @@ export default function SummaryScreen() {
   );
 
   const filteredRows = useMemo(() => rowsForTab(expenses, tab), [expenses, tab]);
-  const periodTotal = useMemo(() => sumAmounts(filteredRows), [filteredRows]);
-  const breakdown = useMemo(() => groupByCategory(filteredRows), [filteredRows]);
+  const periodTotal = useMemo(
+    () => filteredRows.reduce((sum, item) => sum + rowImpact(item, tab), 0),
+    [filteredRows, tab]
+  );
+  const breakdown = useMemo(() => groupByCategory(filteredRows, tab), [filteredRows, tab]);
   const breakdownTotal = useMemo(
     () => breakdown.reduce((sum, item) => sum + item.total, 0),
     [breakdown]
@@ -181,7 +199,7 @@ export default function SummaryScreen() {
     if (period === 'daily') {
       const totals = new Array(24).fill(0) as number[];
       for (const item of filteredRows) {
-        totals[hourFromExpense(item)] += Number(item.amount);
+        totals[hourFromExpense(item)] += rowImpact(item, tab);
       }
       let first = totals.findIndex((v) => v > 0);
       let last = totals.reduce((acc, v, i) => (v > 0 ? i : acc), -1);
@@ -210,7 +228,7 @@ export default function SummaryScreen() {
       const end = endOfWeek(new Date(), { weekStartsOn: 1 });
       const totals = new Map<string, number>();
       for (const item of filteredRows) {
-        totals.set(item.spent_at, (totals.get(item.spent_at) ?? 0) + Number(item.amount));
+        totals.set(item.spent_at, (totals.get(item.spent_at) ?? 0) + rowImpact(item, tab));
       }
       return eachDayOfInterval({ start, end }).map((day) => {
         const key = format(day, 'yyyy-MM-dd');
@@ -227,7 +245,7 @@ export default function SummaryScreen() {
     const end = endOfMonth(month);
     const totals = new Map<string, number>();
     for (const item of filteredRows) {
-      totals.set(item.spent_at, (totals.get(item.spent_at) ?? 0) + Number(item.amount));
+      totals.set(item.spent_at, (totals.get(item.spent_at) ?? 0) + rowImpact(item, tab));
     }
     return eachDayOfInterval({ start, end }).map((day) => {
       const key = format(day, 'yyyy-MM-dd');
@@ -239,12 +257,12 @@ export default function SummaryScreen() {
         meta: format(day, 'MMM d'),
       };
     });
-  }, [filteredRows, period, month, colors.primary]);
+  }, [filteredRows, period, month, colors.primary, tab]);
 
   const insights = useMemo(() => {
     const top = breakdown[0];
     const biggest = filteredRows.reduce<Expense | null>((best, row) => {
-      if (!best || Number(row.amount) > Number(best.amount)) return row;
+      if (!best || rowImpact(row, tab) > rowImpact(best, tab)) return row;
       return best;
     }, null);
 
@@ -268,12 +286,12 @@ export default function SummaryScreen() {
       topAmount: top?.total ?? 0,
       averageLabel,
       averageValue,
-      biggestAmount: biggest ? Number(biggest.amount) : 0,
+      biggestAmount: biggest ? rowImpact(biggest, tab) : 0,
       biggestLabel: biggest
         ? formatTransactionDescription(biggest, accountNames, savingsIds)
         : '—',
     };
-  }, [breakdown, filteredRows, period, periodTotal, chartPoints, month, accountNames, savingsIds]);
+  }, [breakdown, filteredRows, period, periodTotal, chartPoints, month, accountNames, savingsIds, tab]);
 
   const timeline = useMemo(
     () => (period === 'daily' ? sortByTimeDesc(filteredRows) : []),
@@ -632,7 +650,7 @@ export default function SummaryScreen() {
                           fontSize: 15,
                         }}>
                         {isIncome ? '+' : '-'}
-                        {formatMoney(Number(item.amount))}
+                        {formatMoney(displayedTxAmount(item))}
                       </Text>
                     </Pressable>
                   );

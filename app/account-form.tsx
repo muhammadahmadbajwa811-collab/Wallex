@@ -1,6 +1,6 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as ImagePicker from 'expo-image-picker';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
@@ -25,6 +25,7 @@ import { confirmAction, paramString, safeGoBack } from '@/lib/uiFeedback';
 
 export default function AccountFormScreen() {
   const colors = Colors[useColorScheme()];
+  const router = useRouter();
   const { user } = useAuth();
   const { formatMoney } = useCurrency();
   const params = useLocalSearchParams<{ id?: string | string[] }>();
@@ -200,7 +201,7 @@ export default function AccountFormScreen() {
     if (isEdit && editId && !isArchived && corrected != null && roundMoney(corrected) !== roundMoney(originalBalance)) {
       const ok = await confirmAction(
         'Post a balance adjustment?',
-        `This will change ${name} from ${formatMoney(originalBalance)} to ${formatMoney(corrected)}. It shows on your dashboard and does not count as income or spending.`,
+        `This will change ${name} from ${formatMoney(originalBalance)} to ${formatMoney(corrected)}. Use this only when the statement is right and you cannot explain the difference. If a bank took a fee or tax, record a Bank fee instead — adjustments hide the real reason.`,
         { confirmLabel: 'Adjust', cancelLabel: 'Cancel' }
       );
       if (!ok) return;
@@ -505,7 +506,7 @@ export default function AccountFormScreen() {
                 <Text style={[styles.hint, { color: colors.textMuted }]}>
                   {isArchived
                     ? 'Restore this account from Wallet before transferring or correcting the balance.'
-                    : 'Leave the field below blank to keep this amount. A correction posts a Balance adjustment — it does not count as income or spending.'}
+                    : 'Leave the field below blank to keep this amount. A correction posts a Balance adjustment. If a bank took a fee or tax, record that as a Bank fee instead — do not hide it here.'}
                 </Text>
                 {isArchived ? null : (
                   <>
@@ -516,6 +517,27 @@ export default function AccountFormScreen() {
                       keyboardType="decimal-pad"
                       placeholder="Leave blank to keep current"
                     />
+                    {correctTo.trim() &&
+                    !Number.isNaN(Number(correctTo)) &&
+                    roundMoney(Number(correctTo)) < roundMoney(originalBalance) - 0.001 ? (
+                      <PrimaryButton
+                        label="Record the missing money as a bank fee"
+                        onPress={() => {
+                          if (!editId) return;
+                          const missing = roundMoney(originalBalance - Number(correctTo));
+                          router.push({
+                            pathname: '/expense-form',
+                            params: {
+                              type: 'expense',
+                              purpose: 'fee',
+                              account: editId,
+                              amount: String(missing),
+                            },
+                          });
+                        }}
+                        variant="ghost"
+                      />
+                    ) : null}
                   </>
                 )}
               </>

@@ -26,7 +26,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { accountHasFunds, archiveAccount, deleteAccount, listAccounts, savingsFlagMap, splitWallet, unarchiveAccount } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
-import { formatTransactionDescription, listExpensesForAccount, transactionScreen } from '@/lib/expenses';
+import { formatTransactionDescription, displayedTxAmount, listExpensesForAccount, transactionScreen } from '@/lib/expenses';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
 import type { Expense } from '@/types/expense';
@@ -418,6 +418,20 @@ export default function AccountsScreen() {
               <FontAwesome name="exchange" size={14} color={colors.primary} />
               <Text style={[styles.actionSecondaryText, { color: colors.primary }]}>Transfer</Text>
             </Pressable>
+            <Pressable
+              onPress={() => router.push({ pathname: '/transfer-form', params: { mode: 'atm' } })}
+              style={({ pressed }) => [
+                styles.actionPill,
+                styles.actionSecondary,
+                {
+                  backgroundColor: colors.card,
+                  borderColor: colors.border,
+                  opacity: pressed ? 0.9 : 1,
+                },
+              ]}>
+              <FontAwesome name="money" size={14} color={colors.primary} />
+              <Text style={[styles.actionSecondaryText, { color: colors.primary }]}>ATM</Text>
+            </Pressable>
           </View>
 
           <ErrorText message={error} />
@@ -596,6 +610,19 @@ export default function AccountsScreen() {
                           <Text style={{ color: colors.text, fontWeight: '800' }}>Transfer</Text>
                         </Pressable>
                         )}
+                        {activeAccount.is_archived ? null : (
+                        <Pressable
+                          onPress={() =>
+                            router.push({
+                              pathname: '/transfer-form',
+                              params: { from: activeAccount.id, mode: 'atm' },
+                            })
+                          }
+                          style={[styles.detailBtn, { backgroundColor: colors.backgroundAlt }]}>
+                          <FontAwesome name="money" size={14} color={colors.text} />
+                          <Text style={{ color: colors.text, fontWeight: '800' }}>ATM</Text>
+                        </Pressable>
+                        )}
                         <Pressable
                           onPress={() => openMenu(activeAccount)}
                           style={[styles.detailBtn, { backgroundColor: colors.backgroundAlt }]}>
@@ -664,7 +691,7 @@ export default function AccountsScreen() {
                                   fontSize: 14,
                                 }}>
                                 {isTransfer ? '' : moneyIn ? '+' : '-'}
-                                {formatMoney(tx.amount)}
+                                {formatMoney(displayedTxAmount(tx))}
                   </Text>
                   </Pressable>
                           );
@@ -741,6 +768,32 @@ export default function AccountsScreen() {
                   <FontAwesome name="pencil" size={16} color={colors.text} />
                   <Text style={[styles.sheetRowText, { color: colors.text }]}>Edit account</Text>
                 </Pressable>
+                {menuAccount && !menuAccount.is_archived ? (
+                  <>
+                    <Pressable
+                      onPress={() => {
+                        const id = menuAccount.id;
+                        setMenuAccount(null);
+                        router.push({ pathname: '/transfer-form', params: { from: id, mode: 'atm' } });
+                      }}
+                      disabled={busy}
+                      style={[styles.sheetRow, { borderColor: colors.border }]}>
+                      <FontAwesome name="money" size={16} color={colors.text} />
+                      <Text style={[styles.sheetRowText, { color: colors.text }]}>ATM cash</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        const id = menuAccount.id;
+                        setMenuAccount(null);
+                        router.push({ pathname: '/transfer-form', params: { from: id, mode: 'fee' } });
+                      }}
+                      disabled={busy}
+                      style={[styles.sheetRow, { borderColor: colors.border }]}>
+                      <FontAwesome name="credit-card" size={16} color={colors.text} />
+                      <Text style={[styles.sheetRowText, { color: colors.text }]}>Fee only (failed send)</Text>
+                    </Pressable>
+                  </>
+                ) : null}
                 {menuAccount?.is_archived ? (
                   <Pressable
                     onPress={onRestore}
@@ -849,6 +902,7 @@ const styles = StyleSheet.create({
   body: { marginTop: -18 },
   actionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginBottom: 14,
     paddingHorizontal: 16,
@@ -916,7 +970,7 @@ const styles = StyleSheet.create({
   },
   detailTitle: { fontSize: 17, fontWeight: '800' },
   detailSub: { fontSize: 12, fontWeight: '600', marginTop: 4 },
-  detailActions: { flexDirection: 'row', gap: 8, marginTop: 14 },
+  detailActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 },
   detailBtn: {
     flex: 1,
     borderRadius: 14,

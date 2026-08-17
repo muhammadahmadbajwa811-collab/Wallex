@@ -20,7 +20,7 @@ import { setNotificationChannelAsync } from 'expo-notifications/build/setNotific
 
 import { listRecurring } from '@/lib/budgets';
 import { clampDayOfMonth } from '@/lib/calendar';
-import { listLoans } from '@/lib/loans';
+import { listLoans, loanDueSummary, loanTotalDue } from '@/lib/loans';
 import { addInboxNotification, startNotificationInboxListener } from '@/lib/notificationInbox';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
 
@@ -161,6 +161,10 @@ function budgetAlertStorageKey(userId: string, tier: '80' | '100') {
   return `budget_alert:${userId}:${currentMonthKey()}:${tier}`;
 }
 
+function loanOverdueStorageKey(userId: string, loanId: string, dayKey: string) {
+  return `loan_overdue:${userId}:${loanId}:${dayKey}`;
+}
+
 export async function notifyBudgetWarning(
   spent: number,
   budget: number,
@@ -239,14 +243,11 @@ export async function refreshMoneyReminders(userId: string) {
       'expo-notifications/build/getAllScheduledNotificationsAsync'
     );
     const existing = await getAllScheduledNotificationsAsync();
-    await Promise.all(
-      existing
-        .filter(
-          (n) =>
-            n.identifier.startsWith(SUB_PREFIX) || n.identifier.startsWith(LOAN_PREFIX)
-        )
-        .map((n) => cancelScheduledNotificationAsync(n.identifier).catch(() => undefined))
-    );
+    const cancelIds = existing
+      .map((n) => n.identifier)
+      .filter((id) => id.startsWith(SUB_PREFIX) || (id.startsWith(LOAN_PREFIX) && !id.endsWith(':overdue')));
+    await Promise.all(cancelIds.map((id) => cancelScheduledNotificationAsync(id).catch(() => undefined)));
+    const scheduledIds = new Set(existing.map((n) => n.identifier).filter((id) => !cancelIds.includes(id)));
 
     const [rules, loans] = await Promise.all([
       listRecurring().catch(() => []),
@@ -265,8 +266,10 @@ export async function refreshMoneyReminders(userId: string) {
       fire.setHours(9, 0, 0, 0);
       if (fire <= new Date()) continue;
 
+      const subId = `${SUB_PREFIX}${rule.id}:${format(due, 'yyyy-MM-dd')}`;
+      if (scheduledIds.has(subId)) continue;
       await scheduleNotificationAsync({
-        identifier: `${SUB_PREFIX}${rule.id}:${format(due, 'yyyy-MM-dd')}`,
+        identifier: subId,
         content: {
           title: 'Subscription due',
           body: `${rule.title} bills today.`,
@@ -278,6 +281,7 @@ export async function refreshMoneyReminders(userId: string) {
           ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
         },
       }).catch(() => undefined);
+      scheduledIds.add(subId);
     }
 
     const openLoans = loans.filter((l) => l.status !== 'paid' && l.due_date);
@@ -285,56 +289,67 @@ export async function refreshMoneyReminders(userId: string) {
     for (const loan of openLoans) {
       if (!loan.due_date) continue;
       const due = startOfDay(new Date(loan.due_date + 'T12:00:00'));
+      const total = loanTotalDue(loan);
       const body =
         loan.direction === 'lent'
-          ? `${loan.person_name} owes you.`
-          : `Payment to ${loan.person_name} is due.`;
+          ? `${loan.person_name} owes you ${total}.`
+          : `You owe ${loan.person_name} ${total}.`;
 
       const eveningBefore = new Date(subDays(due, 1));
       eveningBefore.setHours(20, 0, 0, 0);
       if (eveningBefore > now && eveningBefore <= addDays(today, 3)) {
-        await scheduleNotificationAsync({
-          identifier: `${LOAN_PREFIX}${loan.id}:${loan.due_date}:eve`,
-          content: {
-            title: 'Loan due tomorrow',
-            body,
-            ...androidNotificationContent(),
-          },
-          trigger: {
-            type: SchedulableTriggerInputTypes.DATE,
-            date: eveningBefore,
-            ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
-          },
-        }).catch(() => undefined);
+        const eveId = `${LOAN_PREFIX}${loan.id}:${loan.due_date}:eve`;
+        if (!scheduledIds.has(eveId)) {
+          await scheduleNotificationAsync({
+            identifier: eveId,
+            content: {
+              title: 'Loan due tomorrow',
+              body,
+              ...androidNotificationContent(),
+            },
+            trigger: {
+              type: SchedulableTriggerInputTypes.DATE,
+              date: eveningBefore,
+              ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
+            },
+          }).catch(() => undefined);
+          scheduledIds.add(eveId);
+        }
       }
 
       const morning = new Date(due);
       morning.setHours(9, 0, 0, 0);
       if (morning > now && due <= addDays(today, 3)) {
-        await scheduleNotificationAsync({
-          identifier: `${LOAN_PREFIX}${loan.id}:${loan.due_date}:day`,
-          content: {
-            title: 'Loan due today',
-            body:
-              loan.direction === 'lent'
-                ? `${loan.person_name} owes you — due today.`
-                : `Payment to ${loan.person_name} is due today.`,
-            ...androidNotificationContent(),
-          },
-          trigger: {
-            type: SchedulableTriggerInputTypes.DATE,
-            date: morning,
-            ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
-          },
-        }).catch(() => undefined);
+        const dayId = `${LOAN_PREFIX}${loan.id}:${loan.due_date}:day`;
+        if (!scheduledIds.has(dayId)) {
+          await scheduleNotificationAsync({
+            identifier: dayId,
+            content: {
+              title: 'Loan due today',
+              body:
+                loan.direction === 'lent'
+                  ? `${loan.person_name} owes you ${total} — due today.`
+                  : `You owe ${loan.person_name} ${total} — due today.`,
+              ...androidNotificationContent(),
+            },
+            trigger: {
+              type: SchedulableTriggerInputTypes.DATE,
+              date: morning,
+              ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : {}),
+            },
+          }).catch(() => undefined);
+          scheduledIds.add(dayId);
+        }
       } else if (due <= today) {
+        const todayKey = format(today, 'yyyy-MM-dd');
+        const overdueId = `${LOAN_PREFIX}${loan.id}:${todayKey}:overdue`;
+        const sentKey = loanOverdueStorageKey(userId, loan.id, todayKey);
+        if (scheduledIds.has(overdueId) || (await AsyncStorage.getItem(sentKey))) {
+          continue;
+        }
         const soon = new Date(now.getTime() + 4000);
-        const overdueId = `${LOAN_PREFIX}${loan.id}:${format(today, 'yyyy-MM-dd')}:overdue`;
         const overdueTitle = due < today ? 'Loan overdue' : 'Loan due today';
-        const overdueBody =
-          loan.direction === 'lent'
-            ? `${loan.person_name} still owes you.`
-            : `Payment to ${loan.person_name} is still due.`;
+        const overdueBody = loanDueSummary(loan);
         await scheduleNotificationAsync({
           identifier: overdueId,
           content: {
@@ -354,6 +369,8 @@ export async function refreshMoneyReminders(userId: string) {
           body: overdueBody,
           kind: 'loan',
         }).catch(() => undefined);
+        await AsyncStorage.setItem(sentKey, '1').catch(() => undefined);
+        scheduledIds.add(overdueId);
       }
     }
   } catch {

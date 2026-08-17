@@ -15,7 +15,7 @@ import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts, savingsFlagMap } from '@/lib/accounts';
 import { searchExpenses, toDateInputValue, transactionScreen } from '@/lib/expenses';
-import { isLoanOverdue, listLoans } from '@/lib/loans';
+import { isLoanOverdue, listLoans, loanInterestSummary, loanTotalDue } from '@/lib/loans';
 import { friendlyDbError } from '@/lib/profiles';
 import { useCategoryOptions } from '@/lib/useCategories';
 import { useCurrency } from '@/lib/currency';
@@ -209,7 +209,7 @@ export default function SearchScreen() {
                           marginTop: 2,
                           fontWeight: isLoanOverdue(loan) ? '800' : '400',
                         }}>
-                        {loan.direction === 'lent' ? 'Owed to me' : 'I owe'} · {formatMoney(loan.remaining)} left
+                        {loan.direction === 'lent' ? 'Owed to me' : 'I owe'} · {formatMoney(loanTotalDue(loan))} due
                         {loan.status === 'paid'
                           ? ' · Settled'
                           : loan.due_date
@@ -217,6 +217,8 @@ export default function SearchScreen() {
                               ? ` · Overdue ${loan.due_date}`
                               : ` · due ${loan.due_date}`
                             : ''}
+                        {loan.status !== 'paid' && loanInterestSummary(loan).frozen ? ' · Frozen' : ''}
+                        {loan.status !== 'paid' && loanInterestSummary(loan).atCap ? ' · Cap reached' : ''}
                       </Text>
                     </Pressable>
                   ))}

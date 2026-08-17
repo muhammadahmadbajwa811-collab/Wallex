@@ -42,6 +42,8 @@ export function getCategoryColor(category: string, fallback = '#64748B'): string
   if (category === 'Balance adjustment') return '#7C3AED';
   if (category === 'Lent' || category === 'Repaid') return '#C2410C';
   if (category === 'Borrowed' || category === 'Received') return '#0F766E';
+  if (category === 'Interest received' || category === 'Interest paid') return '#7C3AED';
+  if (category === 'Bank fee') return '#B45309';
   if (CATEGORY_COLORS[category]) return CATEGORY_COLORS[category];
   // Stable tint for custom / unknown category names
   const palette = ['#7C3AED', '#EA580C', '#0891B2', '#BE185D', '#4F46E5', '#CA8A04', '#0F766E'];
@@ -59,6 +61,8 @@ export function getCategoryIcon(category: string): ComponentProps<typeof FontAwe
   if (category === 'Balance adjustment') return 'adjust';
   if (category === 'Lent' || category === 'Borrowed') return 'users';
   if (category === 'Received' || category === 'Repaid') return 'exchange';
+  if (category === 'Interest received' || category === 'Interest paid') return 'percent';
+  if (category === 'Bank fee') return 'credit-card';
   const found = DEFAULT_CATEGORIES.find((c) => c.name === category);
   return found?.icon ?? 'tag';
 }
@@ -75,17 +79,26 @@ export const LOAN_LENT = 'Lent';
 export const LOAN_BORROWED = 'Borrowed';
 export const LOAN_RECEIVED = 'Received';
 export const LOAN_REPAID = 'Repaid';
+export const LOAN_INTEREST_RECEIVED = 'Interest received';
+export const LOAN_INTEREST_PAID = 'Interest paid';
+export const BANK_FEE = 'Bank fee';
 
 export function isLoanLedgerCategory(category: string): boolean {
   return (
     category === LOAN_LENT ||
     category === LOAN_BORROWED ||
     category === LOAN_RECEIVED ||
-    category === LOAN_REPAID
+    category === LOAN_REPAID ||
+    category === LOAN_INTEREST_RECEIVED ||
+    category === LOAN_INTEREST_PAID
   );
 }
 
 /** Wallet increased (borrowed, or they paid you back). */
 export function isLoanMoneyInCategory(category: string): boolean {
-  return category === LOAN_BORROWED || category === LOAN_RECEIVED;
+  return (
+    category === LOAN_BORROWED ||
+    category === LOAN_RECEIVED ||
+    category === LOAN_INTEREST_RECEIVED
+  );
 }

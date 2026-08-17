@@ -6,7 +6,7 @@ import { getCategoryColor, isLoanLedgerCategory, isLoanMoneyInCategory } from '@
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useCurrency } from '@/lib/currency';
-import { formatTransactionDescription } from '@/lib/expenses';
+import { formatTransactionDescription, displayedTxAmount } from '@/lib/expenses';
 import type { Expense } from '@/types/expense';
 
 export function ExpenseListItem({
@@ -62,7 +62,7 @@ export function ExpenseListItem({
       <View style={styles.right}>
         <Text style={[styles.amount, { color: amountColor }]}>
           {prefix}
-          {formatMoney(expense.amount)}
+          {formatMoney(displayedTxAmount(expense))}
         </Text>
         <Text style={[styles.date, { color: colors.textMuted }]}>
           {format(parseISO(expense.spent_at), 'MMM d')}

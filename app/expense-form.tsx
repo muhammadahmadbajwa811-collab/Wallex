@@ -27,7 +27,7 @@ import {
 } from '@/components/ui';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
-import { isAccountLifecycleCategory, isBalanceAdjustmentCategory, isIncomeOnlyCategory, isLoanLedgerCategory } from '@/constants/Categories';
+import { isAccountLifecycleCategory, isBalanceAdjustmentCategory, isIncomeOnlyCategory, isLoanLedgerCategory, BANK_FEE } from '@/constants/Categories';
 import { useColorScheme } from '@/components/useColorScheme';
 import { getAccount, listAccounts, preferredSpendAccountId, roundMoney } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
@@ -53,19 +53,33 @@ export default function ExpenseFormScreen() {
   const router = useRouter();
   const { user } = useAuth();
   const { formatMoney } = useCurrency();
-  const params = useLocalSearchParams<{ id?: string | string[]; type?: string | string[] }>();
+  const params = useLocalSearchParams<{
+    id?: string | string[];
+    type?: string | string[];
+    purpose?: string | string[];
+    account?: string | string[];
+    amount?: string | string[];
+  }>();
   const editingId = paramString(params.id);
   const typeParam = paramString(params.type);
+  const purposeParam = paramString(params.purpose);
+  const accountParam = paramString(params.account);
+  const amountParam = paramString(params.amount);
+  const feeOnlyPurpose = purposeParam === 'fee';
   const initialType: TxType =
     typeParam === 'income' ? 'income' : typeParam === 'expense' ? 'expense' : 'expense';
 
   const [txType, setTxType] = useState<TxType>(initialType);
-  const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState(initialType === 'income' ? 'Salary' : 'Food');
-  const [note, setNote] = useState('');
+  const [amount, setAmount] = useState(amountParam ?? '');
+  const [feeAmount, setFeeAmount] = useState('');
+  const [taxAmount, setTaxAmount] = useState('');
+  const [category, setCategory] = useState(
+    feeOnlyPurpose ? BANK_FEE : initialType === 'income' ? 'Salary' : 'Food'
+  );
+  const [note, setNote] = useState(feeOnlyPurpose ? 'Bank fee' : '');
   const [spentAt, setSpentAt] = useState(toDateInputValue(new Date()));
   const [spentTime, setSpentTime] = useState(nowTimeValue());
-  const [accountId, setAccountId] = useState<string | null>(null);
+  const [accountId, setAccountId] = useState<string | null>(accountParam || null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [counterpartyName, setCounterpartyName] = useState('');
   const [counterpartyBank, setCounterpartyBank] = useState<string | null>(null);
@@ -104,6 +118,10 @@ export default function ExpenseFormScreen() {
   useEffect(() => {
     if (loading || editingId) return;
     if (accountId && accounts.some((a) => a.id === accountId)) return;
+    if (accountParam && accounts.some((a) => a.id === accountParam)) {
+      setAccountId(accountParam);
+      return;
+    }
     const preferred = preferredSpendAccountId(accounts);
     if (preferred) setAccountId(preferred);
   }, [loading, editingId, accountId, accounts]);
@@ -136,6 +154,7 @@ export default function ExpenseFormScreen() {
         }
         setTxType(expense.type ?? 'expense');
         setAmount(String(expense.amount));
+        setFeeAmount(expense.fee_amount ? String(expense.fee_amount) : '');
         setCategory(expense.category);
         setNote(expense.note ?? '');
         setSpentAt(expense.spent_at);
@@ -238,8 +257,9 @@ export default function ExpenseFormScreen() {
       setError('Add a wallet/account first from the Wallet tab.');
       return;
     }
+    const extra = roundMoney(Number(feeAmount || '0') + Number(taxAmount || '0'));
     if (!editingId && txType === 'expense' && linkedAccount) {
-      const spend = roundMoney(Number(amount));
+      const spend = roundMoney(Number(amount) + extra);
       if (spend > roundMoney(linkedAccount.balance) + 0.001) {
         setError(`Insufficient balance. Available ${formatMoney(linkedAccount.balance)}.`);
         return;
@@ -253,10 +273,13 @@ export default function ExpenseFormScreen() {
         finalReceiptPath = await uploadReceipt(user.id, receiptUri);
       }
 
+      const extra = roundMoney(Number(feeAmount || '0') + Number(taxAmount || '0'));
+      const tax = Number(taxAmount || '0');
       const payload = {
         amount: Number(amount),
-        category,
-        note,
+        fee_amount: extra,
+        category: feeOnlyPurpose ? BANK_FEE : category,
+        note: tax > 0 ? `${note.trim() ? `${note.trim()} · ` : ''}Tax ${tax}` : note,
         spent_at: spentAt,
         spent_time: spentTime,
         type: txType,
@@ -283,7 +306,9 @@ export default function ExpenseFormScreen() {
         try {
           await saveOfflineDraft({
             amount: Number(amount),
-            category,
+            fee_amount: extra,
+            category: feeOnlyPurpose ? BANK_FEE : category,
+            note: tax > 0 ? `${note.trim() ? `${note.trim()} · ` : ''}Tax ${tax}` : note,
             note,
             spent_at: spentAt,
             spent_time: spentTime,
@@ -336,15 +361,17 @@ export default function ExpenseFormScreen() {
       : isTransferRecord
         ? 'Transfer'
         : 'Edit transaction'
-    : txType === 'income'
-      ? 'Add income'
-      : 'Add expense';
+    : feeOnlyPurpose
+      ? 'Bank fee'
+      : txType === 'income'
+        ? 'Add income'
+        : 'Add expense';
 
   return (
     <>
       <Stack.Screen options={{ title }} />
       <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
-          {!editingId ? (
+          {!editingId && !feeOnlyPurpose ? (
             <View style={styles.typeRow}>
               {(['expense', 'income'] as const).map((t) => {
                 const active = txType === t;
@@ -388,7 +415,13 @@ export default function ExpenseFormScreen() {
             </Text>
           ) : null}
 
-          <Label>Amount</Label>
+          {feeOnlyPurpose ? (
+            <Text style={{ color: colors.textMuted, marginBottom: 14, lineHeight: 20 }}>
+              Record money the bank kept — a fee or tax that did not go to another person or wallet.
+            </Text>
+          ) : null}
+
+          <Label>{feeOnlyPurpose ? 'Fee or tax amount' : 'Amount'}</Label>
           <Field
             value={amount}
             onChangeText={setAmount}
@@ -409,8 +442,43 @@ export default function ExpenseFormScreen() {
           </View>
           )}
 
+          {isLockedRecord || feeOnlyPurpose ? null : (
+            <>
+              <Label>Bank fee (optional)</Label>
+              <Field
+                value={feeAmount}
+                onChangeText={setFeeAmount}
+                keyboardType="decimal-pad"
+                placeholder="0"
+              />
+              <Label>Tax / WHT (optional)</Label>
+              <Field
+                value={taxAmount}
+                onChangeText={setTaxAmount}
+                keyboardType="decimal-pad"
+                placeholder="0"
+              />
+              <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: -8, marginBottom: 12, lineHeight: 17 }}>
+                {txType === 'income'
+                  ? 'What they sent, minus fee and tax, is what lands in your wallet.'
+                  : 'Extra charged by the bank. It does not go to the other person.'}
+              </Text>
+              {Number(amount) > 0 ? (
+                <Text style={{ color: colors.text, fontWeight: '700', marginTop: -4, marginBottom: 12 }}>
+                  {txType === 'income'
+                    ? `Arrives in wallet: ${formatMoney(
+                        Math.max(0, Number(amount) - Number(feeAmount || '0') - Number(taxAmount || '0'))
+                      )}`
+                    : `Leaves wallet: ${formatMoney(
+                        Number(amount) + Number(feeAmount || '0') + Number(taxAmount || '0')
+                      )}`}
+                </Text>
+              ) : null}
+            </>
+          )}
+
           <Label>Category</Label>
-          {isLockedRecord ? (
+          {isLockedRecord || feeOnlyPurpose ? (
             <Text style={{ color: colors.text, fontWeight: '700', marginBottom: 14 }}>{category}</Text>
           ) : (
             <CategoryPicker value={category} onChange={setCategory} type={txType === 'income' ? 'income' : 'expense'} />

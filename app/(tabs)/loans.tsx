@@ -16,13 +16,18 @@ import { EmptyState, ErrorText, LoadingView, PrimaryButton } from '@/components/
 import { SlideUpView } from '@/components/Motion';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listLoans, loanTotals, isLoanOverdue } from '@/lib/loans';
+import { isLoanOverdue, listLoans, loanInterestSummary, loanTotalDue, loanTotals, sortLoansForSection } from '@/lib/loans';
 import { useCurrency } from '@/lib/currency';
 import { friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
 import type { Loan } from '@/types/expense';
 
 type Section = 'lent' | 'borrowed' | 'history';
+
+function initialFromName(name: string): string {
+  const first = Array.from(name.trim())[0];
+  return (first ?? '?').toUpperCase();
+}
 
 export default function LoansScreen() {
   const colors = Colors[useColorScheme()];
@@ -57,8 +62,11 @@ export default function LoansScreen() {
 
   const totals = loanTotals(loans);
   const filtered = useMemo(() => {
-    if (section === 'history') return loans.filter((l) => l.status === 'paid');
-    return loans.filter((l) => l.direction === section && l.status !== 'paid');
+    const rows =
+      section === 'history'
+        ? loans.filter((l) => l.status === 'paid')
+        : loans.filter((l) => l.direction === section && l.status !== 'paid');
+    return sortLoansForSection(rows, section);
   }, [loans, section]);
   const openCount = useMemo(() => loans.filter((l) => l.status !== 'paid').length, [loans]);
 
@@ -144,9 +152,9 @@ export default function LoansScreen() {
 
           <View style={styles.tabs}>
             {([
-              { key: 'lent' as const, label: 'Owed to me' },
-              { key: 'borrowed' as const, label: 'I owe' },
-              { key: 'history' as const, label: 'History' },
+              { key: 'lent' as const, label: 'Lent' },
+              { key: 'borrowed' as const, label: 'Borrowed' },
+              { key: 'history' as const, label: 'Settled' },
             ]).map((tab) => {
               const active = section === tab.key;
               return (
@@ -198,8 +206,16 @@ export default function LoansScreen() {
               const progress =
                 loan.amount > 0 ? Math.min(1, (loan.amount - loan.remaining) / loan.amount) : 0;
               const overdue = isLoanOverdue(loan);
+              const interestDue = loan.accrued_interest ?? 0;
+              const totalDue = loanTotalDue(loan);
+              const interestSummary = loanInterestSummary(loan);
+              const interestPaidTotal = loan.interest_paid_total ?? 0;
               return (
                 <SlideUpView key={loan.id} index={Math.min(index, 8)} delay={30}>
+                <Pressable
+                    onPress={() => onEditLoan(loan)}
+                    style={({ pressed }) => [{ opacity: pressed ? 0.9 : 1 }]}
+                    hitSlop={4}>
                 <View
                     style={[
                     styles.loanCard,
@@ -222,17 +238,34 @@ export default function LoansScreen() {
                   />
                   <View style={[styles.avatar, { backgroundColor: colors.primarySoft }]}>
                     <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 18 }}>
-                      {loan.person_name.charAt(0).toUpperCase()}
+                      {initialFromName(loan.person_name)}
                     </Text>
                   </View>
                   <View style={styles.meta}>
                     <Text style={[styles.person, { color: colors.text }]} numberOfLines={1}>
                       {loan.person_name}
                     </Text>
-                    <Text style={[styles.note, { color: colors.textMuted }]} numberOfLines={1}>
+                    <Text style={[styles.note, { color: colors.textMuted }]} numberOfLines={2}>
                       {loan.status === 'paid'
-                        ? `Settled · ${formatMoney(loan.amount)}`
+                        ? `${loan.written_off ? 'Written off' : 'Settled'} · ${formatMoney(loan.amount)}${
+                            interestPaidTotal > 0
+                              ? ` · ${formatMoney(interestPaidTotal)} interest ${
+                                  loan.direction === 'lent' ? 'received' : 'paid'
+                                }`
+                              : ''
+                          }`
                         : `${loan.status === 'partial' ? 'Partly paid · ' : ''}of ${formatMoney(loan.amount)}`}
+                      {interestDue > 0 && loan.status !== 'paid' ? (
+                        <Text style={{ color: colors.textMuted, fontWeight: '600' }}>
+                          {` · +${formatMoney(interestDue)} interest`}
+                        </Text>
+                      ) : null}
+                      {loan.status !== 'paid' && interestSummary.frozen ? (
+                        <Text style={{ color: colors.textMuted, fontWeight: '700' }}> · Interest frozen</Text>
+                      ) : null}
+                      {loan.status !== 'paid' && interestSummary.atCap ? (
+                        <Text style={{ color: colors.textMuted, fontWeight: '700' }}> · Cap reached</Text>
+                      ) : null}
                       {loan.due_date && loan.status !== 'paid' ? (
                         <Text style={{ color: overdue ? colors.danger : colors.textMuted, fontWeight: overdue ? '800' : '500' }}>
                           {overdue ? ` · Overdue ${loan.due_date}` : ` · due ${loan.due_date}`}
@@ -259,7 +292,7 @@ export default function LoansScreen() {
                     <Text
                       style={[styles.remaining, { color: overdue ? colors.danger : colors.text }]}
                       numberOfLines={1}>
-                      {formatMoney(loan.remaining)}
+                      {section === 'history' ? formatMoney(loan.amount) : formatMoney(totalDue)}
                     </Text>
                     <View style={styles.loanActions}>
                       <Pressable
@@ -283,6 +316,7 @@ export default function LoansScreen() {
                     </View>
                   </View>
                 </View>
+                </Pressable>
                 </SlideUpView>
               );
             })

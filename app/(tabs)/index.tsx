@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BouncePressable, FadeInView, PopInView, SlideUpView } from '@/components/Motion';
 import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { formatTimeDisplay } from '@/components/TimeField';
-import { getCategoryColor, getCategoryIcon, isBalanceAdjustmentCategory, isIncomeOnlyCategory, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
+import { getCategoryColor, getCategoryIcon, isBalanceAdjustmentCategory, isIncomeOnlyCategory, isLoanLedgerCategory, isLoanMoneyInCategory, BANK_FEE } from '@/constants/Categories';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -25,7 +25,7 @@ import { listAccounts, savingsFlagMap, splitWallet } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { getMonthlyBudget, listCategoryBudgets, processRecurringForCurrentMonth } from '@/lib/budgets';
 import { useCurrency } from '@/lib/currency';
-import { getPeriodTotals, listExpensesInRange, formatTransactionDescription, transactionScreen } from '@/lib/expenses';
+import { getPeriodTotals, listExpensesInRange, formatTransactionDescription, displayedTxAmount, transactionScreen } from '@/lib/expenses';
 import { notifyBudgetWarning, refreshMoneyReminders } from '@/lib/notifications';
 import { clearOfflineDrafts, listOfflineDrafts, syncOfflineDrafts } from '@/lib/offline';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
@@ -220,6 +220,10 @@ export default function HomeScreen() {
     )
     .reduce<Record<string, number>>((acc, e) => {
       acc[e.category] = (acc[e.category] ?? 0) + Number(e.amount);
+      const fee = Number(e.fee_amount ?? 0);
+      if (fee > 0 && e.category !== BANK_FEE) {
+        acc[BANK_FEE] = (acc[BANK_FEE] ?? 0) + fee;
+      }
       return acc;
     }, {});
 
@@ -622,7 +626,7 @@ export default function HomeScreen() {
                           fontSize: 15,
                         }}>
                         {amountPrefix}
-                        {formatMoney(expense.amount)}
+                        {formatMoney(displayedTxAmount(expense))}
                       </Text>
                     </Pressable>
                   );

@@ -378,6 +378,7 @@ export async function transferBetweenAccounts(input: {
   fromId: string;
   toId: string;
   amount: number;
+  fee_amount?: number;
   note?: string;
   date: string;
 }): Promise<void> {
@@ -385,8 +386,10 @@ export async function transferBetweenAccounts(input: {
     throw new Error('You cannot transfer from an account to the same account.');
   }
   const amount = roundMoney(input.amount);
+  const fee = roundMoney(input.fee_amount ?? 0);
   if (amount <= 0) throw new Error('Enter a valid amount.');
-  await assertSufficientFunds(input.fromId, amount);
+  if (fee < 0) throw new Error('Fee cannot be negative.');
+  await assertSufficientFunds(input.fromId, amount + fee);
   const destination = await getAccount(input.toId);
   if (!destination) throw new Error('Account not found.');
   if (destination.is_archived) {
@@ -394,20 +397,26 @@ export async function transferBetweenAccounts(input: {
   }
 
   const undo = await applyBalanceMoves([
-    { id: input.fromId, delta: -amount },
+    { id: input.fromId, delta: -(amount + fee) },
     { id: input.toId, delta: amount },
   ]);
 
-  const { error } = await supabase.from('expenses').insert({
+  const payload: Record<string, unknown> = {
     user_id: input.userId,
     amount,
+    fee_amount: fee,
     category: 'Transfer',
     note: input.note?.trim() || 'Transfer',
     spent_at: input.date,
     type: 'transfer',
     account_id: input.fromId,
     to_account_id: input.toId,
-  });
+  };
+  let { error } = await supabase.from('expenses').insert(payload);
+  if (error && /fee_amount/i.test(error.message)) {
+    delete payload.fee_amount;
+    ({ error } = await supabase.from('expenses').insert(payload));
+  }
   if (error) {
     await undo();
     throw new Error(error.message);
