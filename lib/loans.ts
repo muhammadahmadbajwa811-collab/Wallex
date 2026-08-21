@@ -13,6 +13,7 @@ import {
 import { applyBalanceMoves, assertAccountUsable, assertSufficientFunds, roundMoney } from '@/lib/accounts';
 import { createExpense, toDateInputValue } from '@/lib/expenses';
 import { isGuest } from '@/lib/guest';
+import { ledgerDeltas, movesFromDeltas } from '@/lib/ledgerMath';
 import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 import type { Expense, Loan, LoanInterestPeriod, LoanPayment } from '@/types/expense';
@@ -325,6 +326,7 @@ export type LoanPerson = { name: string; openCount: number };
 
 /** Unique people from existing loans, so new loans can reuse the same name. */
 export async function listLoanPeople(): Promise<LoanPerson[]> {
+  if (isGuest()) return [];
   const { data, error } = await supabase.from('loans').select('person_name, status');
   if (error) throw new Error(error.message);
   const map = new Map<string, LoanPerson>();
@@ -415,6 +417,46 @@ function normalizeInterestInput(input: {
   };
 }
 
+/** Move the original loan money (and origin bank fee) from one account to another. */
+async function relocateLoanOrigin(loan: Loan, newAccountId: string) {
+  await assertAccountUsable(newAccountId);
+  const { data, error } = await supabase.from('expenses').select('*').eq('loan_id', loan.id);
+  if (error) throw new Error(error.message);
+  const originDate = loan.originated_at;
+  const rows = (data ?? []).filter((row) => {
+    const cat = String(row.category ?? '');
+    const accountId = row.account_id == null ? null : String(row.account_id);
+    if (accountId !== loan.account_id) return false;
+    if (cat === LOAN_LENT || cat === LOAN_BORROWED) return true;
+    return cat === BANK_FEE && String(row.spent_at ?? '') === originDate;
+  });
+  const moves: { id: string; delta: number }[] = [];
+  for (const row of rows) {
+    const mapped = {
+      type: (row.type as Expense['type']) ?? undefined,
+      amount: Number(row.amount),
+      account_id: row.account_id == null ? null : String(row.account_id),
+      to_account_id: row.to_account_id == null ? null : String(row.to_account_id),
+      category: String(row.category ?? ''),
+      fee_amount: Number(row.fee_amount ?? 0),
+    };
+    const reverse = movesFromDeltas(ledgerDeltas(mapped)).map((m) => ({
+      id: m.id,
+      delta: -m.delta,
+    }));
+    moves.push(...reverse, ...movesFromDeltas(ledgerDeltas({ ...mapped, account_id: newAccountId })));
+  }
+  await applyBalanceMoves(moves);
+  for (const row of rows) {
+    const { error: up } = await supabase
+      .from('expenses')
+      .update({ account_id: newAccountId })
+      .eq('id', String(row.id));
+    if (up) throw new Error(up.message);
+  }
+  cacheInvalidate('accounts', 'expenses');
+}
+
 /** Update loan details only (name, note, due date, default linked account). Amount/remaining change via payments. */
 export async function updateLoan(input: {
   id: string;
@@ -427,11 +469,23 @@ export async function updateLoan(input: {
   interest_grace_days?: number;
   interest_cap_pct?: number | null;
   interest_frozen?: boolean;
+  /** When the linked account changes, move the original loan money (+ origin fee). */
+  moveWallet?: boolean;
 }): Promise<void> {
   const person = input.person_name.trim();
   if (!person) throw new Error('Enter a person name.');
   const previous = await getLoan(input.id);
   if (!previous) throw new Error('Loan not found.');
+
+  const nextAccountId = input.account_id || null;
+  if (
+    input.moveWallet &&
+    previous.account_id &&
+    nextAccountId &&
+    previous.account_id !== nextAccountId
+  ) {
+    await relocateLoanOrigin(previous, nextAccountId);
+  }
 
   const interest = normalizeInterestInput({
     interest_rate: input.interest_rate,

@@ -1,5 +1,5 @@
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
   Keyboard,
@@ -110,8 +110,7 @@ export default function VerifyEmailScreen() {
       inputRefs.current[0]?.focus();
       return;
     }
-    showMessage('Email confirmed', 'You’re signed in. Welcome!');
-    router.replace('/(tabs)');
+    router.replace('/welcome' as Href);
   }
 
   async function onResend() {

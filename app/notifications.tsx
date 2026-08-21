@@ -124,7 +124,12 @@ export default function NotificationsScreen() {
                 title="No notifications yet"
                 body="When a reminder or alert arrives, you’ll see it listed here — including ones you already opened."
               />
-              <PrimaryButton label="Refresh" onPress={() => void load()} variant="ghost" />
+              <PrimaryButton
+                label="Refresh"
+                onPress={() => void load()}
+                variant="ghost"
+                style={{ marginHorizontal: 8 }}
+              />
             </View>
           ) : (
             items.map((item) => (

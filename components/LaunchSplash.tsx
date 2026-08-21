@@ -87,15 +87,10 @@ export function LaunchSplash({ onDone }: Props) {
       accessibilityLabel="Loading Expense Tracker"
       style={[styles.overlay, overlayStyle]}>
       <View style={styles.stage}>
-        <Image
-          source={require('../assets/images/splash-tick.png')}
-          style={[styles.tick, styles.ghost]}
-          resizeMode="contain"
-        />
         <Animated.View style={[styles.clip, clipStyle]}>
           <Image
             source={require('../assets/images/splash-tick.png')}
-            style={[styles.tick, styles.tickFill]}
+            style={styles.tick}
             resizeMode="contain"
           />
         </Animated.View>
@@ -128,16 +123,5 @@ const styles = StyleSheet.create({
   tick: {
     width: TICK_WIDTH,
     height: TICK_HEIGHT,
-  },
-  tickFill: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-  },
-  ghost: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    opacity: 0.22,
   },
 });

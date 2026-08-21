@@ -744,7 +744,7 @@ const styles = StyleSheet.create({
     gap: 14,
     marginBottom: 16,
   },
-  congrats: { alignItems: 'center', gap: 10, paddingTop: 8 },
+  congrats: { alignItems: 'stretch', gap: 10, paddingTop: 8, paddingHorizontal: 8 },
   congratsIcon: {
     width: 64,
     height: 64,
@@ -752,6 +752,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 4,
+    alignSelf: 'center',
   },
   congratsTitle: { fontSize: 22, fontWeight: '800' },
   congratsBody: { fontSize: 15, lineHeight: 22, textAlign: 'center', marginBottom: 8 },

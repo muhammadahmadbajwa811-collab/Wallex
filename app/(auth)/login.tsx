@@ -2,7 +2,6 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Link, useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
-  Alert,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -15,17 +14,18 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { KeyboardScreen } from '@/components/KeyboardScreen';
-import { ErrorText, Field, Label, PrimaryButton, Subtitle, Title } from '@/components/ui';
+import { ButtonStack, ErrorText, Field, Label, PrimaryButton, Subtitle, Title } from '@/components/ui';
 import { FadeInView, SlideUpView } from '@/components/Motion';
 import { GoogleAuthButton } from '@/components/GoogleAuthButton';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
+import { showMessage } from '@/lib/uiFeedback';
 
 export default function LoginScreen() {
   const colors = Colors[useColorScheme()];
-  const { signIn, configured, resendSignupOtp, enterGuestMode } = useAuth();
+  const { signIn, configured, enterGuestMode } = useAuth();
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -50,30 +50,11 @@ export default function LoginScreen() {
       setError(result.error);
       const lower = result.error.toLowerCase();
       if (lower.includes('not confirmed') || lower.includes('confirm')) {
-        Alert.alert(
-          'Confirm your email',
-          'Enter the code from your inbox, or resend a new one.',
-          [
-            { text: 'Cancel', style: 'cancel' },
-            {
-              text: 'Enter code',
-              onPress: () =>
-                router.push({
-                  pathname: '/(auth)/verify-email',
-                  params: { email: email.trim() },
-                }),
-            },
-            {
-              text: 'Resend code',
-              onPress: () => {
-                void resendSignupOtp(email.trim()).then((r) => {
-                  if (r.error) Alert.alert('Error', r.error);
-                  else Alert.alert('Sent', 'Check your email for a new code.');
-                });
-              },
-            },
-          ]
-        );
+        showMessage('Confirm your email', 'Enter the code we sent to your inbox.');
+        router.push({
+          pathname: '/(auth)/verify-email',
+          params: { email: email.trim() },
+        });
       }
     }
   }
@@ -94,18 +75,18 @@ export default function LoginScreen() {
   async function onForgotPassword() {
     const target = resetEmail.trim() || email.trim();
     if (!target) {
-      Alert.alert('Email required', 'Enter your email address.');
+      showMessage('Email required', 'Enter your email address.');
       return;
     }
     setResetLoading(true);
     const { error: resetError } = await supabase.auth.resetPasswordForEmail(target);
     setResetLoading(false);
     if (resetError) {
-      Alert.alert('Error', resetError.message);
+      showMessage('Error', resetError.message);
       return;
     }
     setForgotOpen(false);
-    Alert.alert('Check your email', 'Password reset link sent if the account exists.');
+    showMessage('Check your email', 'Password reset link sent if the account exists.');
   }
 
   return (
@@ -176,14 +157,18 @@ export default function LoginScreen() {
             </Pressable>
 
             <ErrorText message={error} />
+            <ButtonStack>
             <PrimaryButton label="Log in" onPress={onSubmit} loading={loading} gradient />
+            </ButtonStack>
             <GoogleAuthButton onError={setError} />
+            <ButtonStack>
             <PrimaryButton
               label="Continue as guest"
               onPress={onGuest}
               loading={guestLoading}
               variant="ghost"
             />
+            </ButtonStack>
             <Text style={[styles.guestHint, { color: colors.textMuted }]}>
               Guest data stays on this phone (up to 60 transactions, one cash wallet, and one bank
               or mobile account). Create an account later to keep it. Uninstalling the app deletes

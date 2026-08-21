@@ -18,6 +18,7 @@ import { AccountIcon } from '@/components/AccountIcon';
 import { BankPickerModal } from '@/components/BankPickerModal';
 import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
+  ButtonStack,
   ErrorText,
   Field,
   Label,
@@ -91,6 +92,7 @@ export default function ExpenseFormScreen() {
   const [deleting, setDeleting] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [linkedLoanId, setLinkedLoanId] = useState<string | null>(null);
+  const [moreDetails, setMoreDetails] = useState(Boolean(editingId));
 
   useFocusEffect(
     useCallback(() => {
@@ -535,6 +537,30 @@ export default function ExpenseFormScreen() {
             </View>
           )}
 
+          <ErrorText message={error} />
+          {isLockedRecord ? null : (
+            <PrimaryButton
+              label={editingId ? 'Save changes' : txType === 'income' ? 'Add income' : 'Add expense'}
+              onPress={onSave}
+              loading={saving}
+              gradient
+            />
+          )}
+
+          <Pressable
+            onPress={() => setMoreDetails((v) => !v)}
+            accessibilityRole="button"
+            style={{ paddingVertical: 14, marginBottom: 4 }}>
+            <Text style={{ color: colors.text, fontWeight: '800' }}>
+              {moreDetails ? 'Hide extra details' : 'More details'}
+            </Text>
+            <Text style={{ color: colors.textMuted, marginTop: 4, fontSize: 13 }}>
+              Date, time, note, who you paid, receipt
+            </Text>
+          </Pressable>
+
+          {moreDetails ? (
+            <>
           <Label>
             {txType === 'income' ? 'Sender name (optional)' : 'Receiver name (optional)'}
           </Label>
@@ -612,16 +638,8 @@ export default function ExpenseFormScreen() {
           ) : receiptPath ? (
             <Text style={{ color: colors.textMuted, marginBottom: 8 }}>Receipt attached</Text>
           ) : null}
-
-          <ErrorText message={error} />
-          {isLockedRecord ? null : (
-          <PrimaryButton
-            label={editingId ? 'Save changes' : txType === 'income' ? 'Add income' : 'Add expense'}
-            onPress={onSave}
-            loading={saving}
-            gradient
-          />
-          )}
+            </>
+          ) : null}
 
           {isLoanRecord && linkedLoanId ? (
             <PrimaryButton
@@ -635,7 +653,9 @@ export default function ExpenseFormScreen() {
 
           {editingId && !isLoanRecord ? (
             <View style={styles.deleteWrap}>
+              <ButtonStack>
               <PrimaryButton label="Delete" variant="danger" onPress={onDelete} loading={deleting} />
+              </ButtonStack>
             </View>
           ) : null}
         </KeyboardScreen>

@@ -144,7 +144,7 @@ export default function LoansScreen() {
               setRefreshing(true);
               load();
             }}
-            tintColor="#fff"
+            tintColor={colors.primary}
           />
         }>
         <LinearGradient

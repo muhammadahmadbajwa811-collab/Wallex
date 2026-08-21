@@ -1,5 +1,8 @@
 import { Alert, Platform } from 'react-native';
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
+
+import { addInboxNotification } from '@/lib/notificationInbox';
+import { emitToast } from '@/lib/toast';
 
 /** Normalize expo-router search params (web often returns string[]). */
 export function paramString(value: string | string[] | undefined): string | undefined {
@@ -8,14 +11,28 @@ export function paramString(value: string | string[] | undefined): string | unde
   return undefined;
 }
 
+function looksLikeError(title: string) {
+  const t = title.toLowerCase();
+  return (
+    t.includes('error') ||
+    t.includes('needed') ||
+    t.includes('invalid') ||
+    t.includes('could not') ||
+    t.includes('failed') ||
+    t.includes('required')
+  );
+}
+
+/** Non-blocking toast. Success also lands in the in-app notification inbox. */
 export function showMessage(title: string, message?: string) {
-  const text = message ? `${title}\n\n${message}` : title;
-  if (Platform.OS === 'web') {
-    // Alert.alert button actions are unreliable on web
-    window.alert(text);
-    return;
+  emitToast(title, message);
+  if (!looksLikeError(title)) {
+    void addInboxNotification({
+      title,
+      body: message ?? '',
+      kind: 'app',
+    });
   }
-  Alert.alert(title, message);
 }
 
 export function confirmAction(
@@ -47,5 +64,5 @@ export function safeGoBack(fallback: string = '/(tabs)') {
     router.back();
     return;
   }
-  router.replace(fallback);
+  router.replace((fallback || '/(tabs)') as Href);
 }

@@ -12,6 +12,7 @@ import { AuthGate } from '@/components/AuthGate';
 import { AppLockGate } from '@/components/AppLockGate';
 import { LaunchSplash } from '@/components/LaunchSplash';
 import { ModalHeaderBack } from '@/components/ModalHeaderBack';
+import { ToastHost } from '@/components/ToastHost';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { AuthProvider } from '@/lib/auth';
@@ -86,6 +87,7 @@ const modalScreens = [
   { name: 'profile-name', title: 'Update name' },
   { name: 'app-lock', title: 'App lock' },
   { name: 'change-password', title: 'Change password' },
+  { name: 'welcome', title: 'Welcome' },
 ] as const;
 
 const HERO_BACK_SCREENS = new Set(['goals', 'tasks', 'subscriptions']);
@@ -131,22 +133,26 @@ function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
             {modalScreens.map((screen) => {
               const useHeroBack = HERO_BACK_SCREENS.has(screen.name);
               const isOnboarding = screen.name === 'onboarding';
+              const isWelcome = screen.name === 'welcome';
               return (
                 <Stack.Screen
                   key={screen.name}
                   name={screen.name}
                   options={{
-                    presentation: isOnboarding ? 'fullScreenModal' : 'modal',
-                    headerShown: !useHeroBack && !isOnboarding,
+                    presentation: isOnboarding || isWelcome ? 'fullScreenModal' : 'modal',
+                    headerShown: !useHeroBack && !isOnboarding && !isWelcome,
                     title: screen.title,
-                    headerBackTitle: 'Back',
-                    headerTintColor: colors.primary,
-                    headerLeft: useHeroBack || isOnboarding ? undefined : () => <ModalHeaderBack />,
+                    headerBackTitle: '',
+                    headerBackVisible: false,
+                    headerTitleAlign: 'center',
+                    headerTintColor: colors.text,
+                    headerLeft: useHeroBack || isOnboarding || isWelcome ? undefined : () => <ModalHeaderBack />,
                   }}
                 />
               );
             })}
           </Stack>
+          <ToastHost />
         </AppLockGate>
       </AuthGate>
     </ThemeProvider>

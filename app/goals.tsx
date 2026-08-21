@@ -134,7 +134,7 @@ export default function GoalsScreen() {
               setRefreshing(true);
               load();
             }}
-            tintColor="#fff"
+            tintColor={colors.primary}
           />
         }>
         <ScreenHero title="Goals" subtitle="Track savings toward what matters" compact showBack>

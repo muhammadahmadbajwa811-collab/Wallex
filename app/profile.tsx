@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 
-import { Card, Field, PrimaryButton } from '@/components/ui';
+import { ButtonStack, Card, Field, Label, PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
@@ -24,6 +24,7 @@ import {
   ensureProfile,
   friendlyDbError,
   getAvatarSignedUrl,
+  updateProfile,
   uploadAvatar,
 } from '@/lib/profiles';
 import { supabase } from '@/lib/supabase';
@@ -49,6 +50,10 @@ export default function ProfileScreen() {
   const { currency } = useCurrency();
   const router = useRouter();
   const [displayName, setDisplayName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [age, setAge] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [joined, setJoined] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -64,6 +69,8 @@ export default function ProfileScreen() {
     try {
       const profile = await ensureProfile(user.id);
       setDisplayName(profile?.display_name?.trim() ?? '');
+      setPhone(profile?.phone?.trim() ?? '');
+      setAge(profile?.age != null ? String(profile.age) : '');
       const url = await getAvatarSignedUrl(profile?.avatar_path);
       setAvatarUrl(url);
     } catch {
@@ -84,6 +91,40 @@ export default function ProfileScreen() {
       void load();
     }, [load])
   );
+
+  async function onSaveProfile() {
+    if (!user) return;
+    setProfileError(null);
+    const name = displayName.trim();
+    const phoneVal = phone.trim();
+    const digits = phoneVal.replace(/\D/g, '');
+    if (!name) {
+      setProfileError('Name is required.');
+      return;
+    }
+    if (digits.length < 7 || digits.length > 15) {
+      setProfileError('Enter a valid phone number (7–15 digits, any country).');
+      return;
+    }
+    let ageVal: number | null = null;
+    if (age.trim()) {
+      const n = Number(age.trim());
+      if (!Number.isInteger(n) || n < 13 || n > 120) {
+        setProfileError('Age is optional. If you add it, use 13–120.');
+        return;
+      }
+      ageVal = n;
+    }
+    setSavingProfile(true);
+    try {
+      await updateProfile(user.id, { display_name: name, phone: phoneVal, age: ageVal });
+      showMessage('Saved', 'Your profile was updated.');
+    } catch (err) {
+      setProfileError(friendlyDbError(err));
+    } finally {
+      setSavingProfile(false);
+    }
+  }
 
   async function onPickPhoto() {
     if (!user) return;
@@ -204,21 +245,38 @@ export default function ProfileScreen() {
           </Card>
 
           {!isGuest ? (
-            <Text style={[styles.section, { color: colors.text }]}>Profile</Text>
-          ) : null}
-          {!isGuest ? (
-          <Card style={styles.linkCard}>
-            <Pressable onPress={() => router.push('/profile-name')} style={styles.linkRow}>
-              <Text style={{ color: colors.text, fontWeight: '600' }}>
-                {displayName ? 'Update name' : 'Add name'}
-              </Text>
-              <Text style={{ color: colors.primary }}>›</Text>
-            </Pressable>
-            <Pressable onPress={onPickPhoto} style={styles.linkRow}>
-              <Text style={{ color: colors.text, fontWeight: '600' }}>Change photo</Text>
-              <Text style={{ color: colors.primary }}>›</Text>
-            </Pressable>
+            <>
+          <Text style={[styles.section, { color: colors.text }]}>Your details</Text>
+          <Card>
+            <Label>Name</Label>
+            <Field value={displayName} onChangeText={setDisplayName} placeholder="Your name" autoCapitalize="words" />
+            <Label>Email</Label>
+            <Field value={user?.email ?? ''} editable={false} />
+            <Label>Phone</Label>
+            <Field
+              value={phone}
+              onChangeText={setPhone}
+              placeholder="+1 555 123 4567"
+              keyboardType="phone-pad"
+              autoComplete="tel"
+              textContentType="telephoneNumber"
+            />
+            <Label>Age (optional)</Label>
+            <Field
+              value={age}
+              onChangeText={setAge}
+              placeholder="Optional"
+              keyboardType="number-pad"
+              style={{ marginBottom: 10 }}
+            />
+            {profileError ? (
+              <Text style={{ color: colors.danger, marginBottom: 10 }}>{profileError}</Text>
+            ) : null}
+            <ButtonStack>
+              <PrimaryButton label="Save profile" onPress={onSaveProfile} loading={savingProfile} gradient />
+            </ButtonStack>
           </Card>
+            </>
           ) : (
             <Card style={[styles.linkCard, { padding: 14, marginBottom: 8 }]}>
               <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>Guest profile</Text>
@@ -269,6 +327,7 @@ export default function ProfileScreen() {
           ) : null}
 
           <View style={styles.actions}>
+            <ButtonStack>
             <PrimaryButton
               label={isGuest ? 'Leave guest mode' : 'Log out'}
               variant="danger"
@@ -276,15 +335,14 @@ export default function ProfileScreen() {
               loading={loggingOut}
             />
             {!isGuest ? (
-            <View style={{ marginTop: 10 }}>
               <PrimaryButton
                 label="Delete account"
-                variant="ghost"
+                variant="danger"
                 onPress={onDeleteAccount}
                 loading={deleting}
               />
-            </View>
             ) : null}
+            </ButtonStack>
           </View>
         </View>
       </ScrollView>

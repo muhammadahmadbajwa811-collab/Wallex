@@ -12,6 +12,8 @@ function mapProfile(data: Record<string, unknown>): Profile {
     notify_daily: Boolean(data.notify_daily),
     notify_budget: data.notify_budget !== false,
     avatar_path: data.avatar_path == null ? null : String(data.avatar_path),
+    phone: data.phone == null ? null : String(data.phone),
+    age: data.age == null ? null : Number(data.age),
   };
 }
 
@@ -25,6 +27,8 @@ function guestProfile(userId: string): Profile {
     notify_daily: false,
     notify_budget: false,
     avatar_path: null,
+    phone: null,
+    age: null,
   };
 }
 
@@ -70,6 +74,8 @@ export async function updateProfile(userId: string, patch: Partial<Profile>) {
   if (patch.notify_daily !== undefined) payload.notify_daily = patch.notify_daily;
   if (patch.notify_budget !== undefined) payload.notify_budget = patch.notify_budget;
   if (patch.avatar_path !== undefined) payload.avatar_path = patch.avatar_path;
+  if (patch.phone !== undefined) payload.phone = patch.phone;
+  if (patch.age !== undefined) payload.age = patch.age;
 
   const { data, error } = await supabase
     .from('profiles')
@@ -82,6 +88,9 @@ export async function updateProfile(userId: string, patch: Partial<Profile>) {
     // Older DBs may not have avatar_path yet
     if (patch.avatar_path !== undefined && /avatar_path/i.test(error.message)) {
       throw new Error('Run schema_v6_profile.sql in Supabase to enable profile photos.');
+    }
+    if ((patch.phone !== undefined || patch.age !== undefined) && /phone|age/i.test(error.message)) {
+      throw new Error('Run schema_v24_profile_details.sql in Supabase to save phone and age.');
     }
     throw new Error(error.message);
   }
@@ -137,7 +146,7 @@ export function friendlyDbError(error: unknown): string {
   if (
     /does not exist|could not find the table|schema cache|relation .* does not exist/i.test(msg)
   ) {
-    return 'Database table missing. Run schema.sql then schema_v2 through schema_v22 in the Supabase SQL Editor.';
+    return 'Database table missing. Run schema.sql then schema_v2 through schema_v24 in the Supabase SQL Editor.';
   }
   if (/row-level security|permission denied|violates/i.test(msg)) {
     return `Permission/database rule blocked this action: ${msg}`;

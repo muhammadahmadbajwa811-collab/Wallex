@@ -212,7 +212,6 @@ export default function SettingsScreen() {
           />
         </Card>
 
-        <Text style={[styles.section, { color: colors.text }]}>Appearance</Text>
         <View style={styles.chipRow}>
           {themeOptions.map((opt) => {
             const selected = mode === opt.key;
@@ -332,7 +331,7 @@ export default function SettingsScreen() {
           ) : null}
         </Card>
 
-        <Text style={[styles.section, { color: colors.text }]}>Data</Text>
+        <Text style={[styles.section, { color: colors.text }]}>Settings</Text>
         <Card style={styles.linkCard}>
           <LinkRow
             label="Search transactions"
@@ -350,33 +349,28 @@ export default function SettingsScreen() {
             />
           ) : null}
         </Card>
-
         {!isGuest ? (
-          <>
-            <Text style={[styles.section, { color: colors.text }]}>Reminders</Text>
-            <Card>
-              <View style={styles.switchRow}>
-                <Text style={{ color: colors.text, flex: 1 }}>Daily reminder</Text>
-                <Switch
-                  value={notifyDaily}
-                  onValueChange={(v) => toggleNotify('notify_daily', v)}
-                  trackColor={{ true: colors.primary }}
-                />
-              </View>
-              <View style={styles.switchRow}>
-                <Text style={{ color: colors.text, flex: 1 }}>Budget alerts</Text>
-                <Switch
-                  value={notifyBudget}
-                  onValueChange={(v) => toggleNotify('notify_budget', v)}
-                  trackColor={{ true: colors.primary }}
-                />
-              </View>
-            </Card>
-          </>
+          <Card style={[styles.linkCard, { marginTop: 12 }]}>
+            <View style={styles.switchRow}>
+              <Text style={{ color: colors.text, flex: 1 }}>Daily reminder</Text>
+              <Switch
+                value={notifyDaily}
+                onValueChange={(v) => toggleNotify('notify_daily', v)}
+                trackColor={{ true: colors.primary }}
+              />
+            </View>
+            <View style={styles.switchRow}>
+              <Text style={{ color: colors.text, flex: 1 }}>Budget alerts</Text>
+              <Switch
+                value={notifyBudget}
+                onValueChange={(v) => toggleNotify('notify_budget', v)}
+                trackColor={{ true: colors.primary }}
+              />
+            </View>
+          </Card>
         ) : null}
 
-        <Text style={[styles.section, { color: colors.text }]}>App</Text>
-        <Card style={styles.linkCard}>
+        <Card style={[styles.linkCard, { marginTop: 12 }]}>
           <LinkRow
             label="View welcome slides"
             icon="info-circle"

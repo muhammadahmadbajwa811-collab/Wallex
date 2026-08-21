@@ -798,7 +798,7 @@ export default function SummaryScreen() {
               setRefreshing(true);
               load();
             }}
-            tintColor="#fff"
+            tintColor={colors.primary}
           />
         }>
         <LinearGradient

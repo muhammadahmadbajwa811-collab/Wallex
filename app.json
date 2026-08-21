@@ -2,20 +2,22 @@
   "expo": {
     "name": "Expense Tracker",
     "slug": "expense-tracker",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "expensetracker",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "jsEngine": "hermes",
     "ios": {
       "supportsTablet": true,
-      "jsEngine": "hermes"
+      "jsEngine": "hermes",
+      "userInterfaceStyle": "automatic"
     },
     "android": {
       "package": "com.expensetracker.app",
-      "versionCode": 4,
-      "softwareKeyboardLayoutMode": "resize",
+      "versionCode": 5,
+      "softwareKeyboardLayoutMode": "pan",
+      "userInterfaceStyle": "automatic",
       "adaptiveIcon": {
         "backgroundColor": "#FF6B5B",
         "foregroundImage": "./assets/images/android-icon-foreground.png"
@@ -32,10 +34,7 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/splash-tick.png",
-          "resizeMode": "contain",
-          "backgroundColor": "#FF6B5B",
-          "imageWidth": 200
+          "backgroundColor": "#FF6B5B"
         }
       ],
       "expo-secure-store",

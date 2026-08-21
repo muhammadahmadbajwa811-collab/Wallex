@@ -1,11 +1,11 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet } from 'react-native';
 
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { safeGoBack } from '@/lib/uiFeedback';
 
-/** Stack header back control for modal feature screens. */
+/** Stack header back control — icon only so the screen title stays separate. */
 export function ModalHeaderBack() {
   const colors = Colors[useColorScheme()];
   return (
@@ -13,24 +13,19 @@ export function ModalHeaderBack() {
       accessibilityRole="button"
       accessibilityLabel="Go back"
       onPress={() => safeGoBack()}
-      hitSlop={10}
+      hitSlop={12}
       style={({ pressed }) => [styles.btn, { opacity: pressed ? 0.7 : 1 }]}>
-      <FontAwesome name="chevron-left" size={14} color={colors.primary} />
-      <Text style={[styles.label, { color: colors.primary }]}>Back</Text>
+      <FontAwesome name="chevron-left" size={16} color={colors.text} />
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   btn: {
-    flexDirection: 'row',
+    width: 40,
+    height: 40,
     alignItems: 'center',
-    gap: 4,
-    paddingVertical: 4,
-    paddingHorizontal: 4,
-  },
-  label: {
-    fontSize: 16,
-    fontWeight: '600',
+    justifyContent: 'center',
+    marginLeft: 4,
   },
 });

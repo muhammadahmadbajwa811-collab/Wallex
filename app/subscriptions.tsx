@@ -258,7 +258,7 @@ export default function SubscriptionsScreen() {
               setRefreshing(true);
               load();
             }}
-            tintColor="#fff"
+            tintColor={colors.primary}
           />
         }>
         <ScreenHero title="Subscriptions" subtitle="Recurring expenses and services" compact showBack>

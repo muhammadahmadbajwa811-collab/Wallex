@@ -88,6 +88,10 @@ export function Field(props: TextInputProps) {
   );
 }
 
+export function ButtonStack({ children }: { children: React.ReactNode }) {
+  return <View style={styles.buttonStack}>{children}</View>;
+}
+
 export function PrimaryButton({
   label,
   onPress,
@@ -95,6 +99,7 @@ export function PrimaryButton({
   loading,
   variant = 'primary',
   gradient = false,
+  style,
 }: {
   label: string;
   onPress: () => void;
@@ -102,12 +107,16 @@ export function PrimaryButton({
   loading?: boolean;
   variant?: 'primary' | 'danger' | 'ghost';
   gradient?: boolean;
+  style?: StyleProp<ViewStyle>;
 }) {
   const colors = useTheme();
   const useGradient = gradient && variant === 'primary';
-  const backgroundColor =
-    variant === 'danger' ? colors.danger : variant === 'ghost' ? 'transparent' : colors.primary;
-  const textColor = variant === 'ghost' ? colors.primary : '#fff';
+  const isDanger = variant === 'danger';
+  const isGhost = variant === 'ghost';
+  const backgroundColor = isDanger ? 'transparent' : isGhost ? 'transparent' : colors.primary;
+  const textColor = isDanger ? colors.danger : isGhost ? colors.text : '#fff';
+  const borderColor = isDanger ? colors.danger : colors.border;
+  const borderWidth = isDanger || isGhost ? 1.5 : 0;
   const opacity = disabled || loading ? 0.55 : 1;
 
   const content = loading ? (
@@ -121,7 +130,9 @@ export function PrimaryButton({
       <Pressable
         onPress={onPress}
         disabled={disabled || loading}
-        style={({ pressed }) => [{ opacity: pressed ? 0.85 : opacity }]}>
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        style={({ pressed }) => [{ opacity: pressed ? 0.85 : opacity, alignSelf: 'stretch' }, style]}>
         <LinearGradient
           colors={[colors.gradientFrom, colors.gradientTo]}
           start={{ x: 0, y: 0 }}
@@ -137,14 +148,17 @@ export function PrimaryButton({
     <Pressable
       onPress={onPress}
       disabled={disabled || loading}
+      accessibilityRole="button"
+      accessibilityLabel={label}
       style={({ pressed }) => [
         styles.button,
         {
           backgroundColor,
           opacity: disabled || loading ? 0.55 : pressed ? 0.85 : 1,
-          borderWidth: variant === 'ghost' ? 1 : 0,
-          borderColor: colors.primary,
+          borderWidth,
+          borderColor,
         },
+        style,
       ]}>
       {content}
     </Pressable>
@@ -230,12 +244,18 @@ const styles = StyleSheet.create({
     fontSize: 16,
     marginBottom: 14,
   },
+  buttonStack: {
+    gap: 12,
+    alignSelf: 'stretch',
+  },
   button: {
-    borderRadius: 12,
+    borderRadius: 14,
     paddingVertical: 14,
+    paddingHorizontal: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 48,
+    alignSelf: 'stretch',
+    minHeight: 52,
   },
   buttonText: {
     fontSize: 16,

@@ -22,7 +22,8 @@ export function useScrollOnFocus() {
 }
 
 /**
- * Keyboard-safe screen: auto-scrolls toward focused fields AND stays finger-scrollable.
+ * Keyboard-safe screen: stays finger-scrollable.
+ * Android uses window pan (app.json) so we do not also resize/jump the layout.
  */
 export function KeyboardScreen({
   children,
@@ -38,23 +39,22 @@ export function KeyboardScreen({
   const scrollRef = useRef<ScrollView>(null);
 
   const scrollFieldIntoView = useCallback(() => {
-    // Nudge content up so the focused field clears the keyboard; user can still drag freely.
-    setTimeout(() => {
-      scrollRef.current?.scrollToEnd({ animated: true });
-    }, 120);
+    // Intentionally empty: jumping to the end hid fields under the header.
   }, []);
 
   return (
     <KeyboardScrollContext.Provider value={scrollFieldIntoView}>
       <KeyboardAvoidingView
         style={[styles.flex, backgroundColor ? { backgroundColor } : null, style]}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        enabled={Platform.OS === 'ios'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}>
         <ScrollView
           ref={scrollRef}
           contentContainerStyle={[styles.content, contentContainerStyle]}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
           showsVerticalScrollIndicator={false}
           bounces
           alwaysBounceVertical={false}>

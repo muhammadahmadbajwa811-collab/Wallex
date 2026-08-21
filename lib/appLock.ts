@@ -9,38 +9,69 @@ const BIOMETRIC_KEY = 'expense_tracker_app_lock_biometric';
 
 /** In-memory only — lock again after app restart / cold start. */
 let unlockedThisSession = false;
+let lockUserId: string | null = null;
+
+export function setAppLockUser(userId: string | null) {
+  if (lockUserId === userId) return;
+  lockUserId = userId;
+  unlockedThisSession = false;
+}
+
+function scoped(base: string) {
+  return lockUserId ? `${base}:${lockUserId}` : base;
+}
 
 export async function isAppLockEnabled(): Promise<boolean> {
-  const value = await authStorage.getItem(LOCK_ENABLED_KEY);
-  return value === '1';
+  if (!lockUserId) return false;
+  const value = await authStorage.getItem(scoped(LOCK_ENABLED_KEY));
+  if (value === '1') return true;
+  // One-time migrate unscoped PIN onto this account.
+  const legacy = await authStorage.getItem(LOCK_ENABLED_KEY);
+  if (legacy === '1') {
+    const pin = await authStorage.getItem(PIN_KEY);
+    const bio = await authStorage.getItem(BIOMETRIC_KEY);
+    await authStorage.setItem(scoped(LOCK_ENABLED_KEY), '1');
+    if (pin) await authStorage.setItem(scoped(PIN_KEY), pin);
+    if (bio) await authStorage.setItem(scoped(BIOMETRIC_KEY), bio);
+    await authStorage.removeItem(LOCK_ENABLED_KEY);
+    await authStorage.removeItem(PIN_KEY);
+    await authStorage.removeItem(BIOMETRIC_KEY);
+    return true;
+  }
+  return false;
 }
 
 export async function setAppLockEnabled(enabled: boolean): Promise<void> {
-  await authStorage.setItem(LOCK_ENABLED_KEY, enabled ? '1' : '0');
+  if (!lockUserId) return;
+  await authStorage.setItem(scoped(LOCK_ENABLED_KEY), enabled ? '1' : '0');
   if (!enabled) {
-    await authStorage.removeItem(PIN_KEY);
-    await authStorage.setItem(BIOMETRIC_KEY, '0');
+    await authStorage.removeItem(scoped(PIN_KEY));
+    await authStorage.setItem(scoped(BIOMETRIC_KEY), '0');
     unlockedThisSession = true;
   }
 }
 
 export async function getAppLockPin(): Promise<string | null> {
-  return authStorage.getItem(PIN_KEY);
+  if (!lockUserId) return null;
+  return authStorage.getItem(scoped(PIN_KEY));
 }
 
 export async function setAppLockPin(pin: string): Promise<void> {
-  await authStorage.setItem(PIN_KEY, pin);
-  await authStorage.setItem(LOCK_ENABLED_KEY, '1');
+  if (!lockUserId) return;
+  await authStorage.setItem(scoped(PIN_KEY), pin);
+  await authStorage.setItem(scoped(LOCK_ENABLED_KEY), '1');
   unlockedThisSession = true;
 }
 
 export async function isBiometricUnlockEnabled(): Promise<boolean> {
-  const value = await authStorage.getItem(BIOMETRIC_KEY);
+  if (!lockUserId) return false;
+  const value = await authStorage.getItem(scoped(BIOMETRIC_KEY));
   return value === '1';
 }
 
 export async function setBiometricUnlockEnabled(enabled: boolean): Promise<void> {
-  await authStorage.setItem(BIOMETRIC_KEY, enabled ? '1' : '0');
+  if (!lockUserId) return;
+  await authStorage.setItem(scoped(BIOMETRIC_KEY), enabled ? '1' : '0');
 }
 
 export async function deviceSupportsBiometrics(): Promise<boolean> {

@@ -5,7 +5,6 @@ import { endOfMonth, format, startOfDay, startOfMonth, startOfWeek, subDays, sub
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Image,
   Modal,
   Pressable,
@@ -87,8 +86,12 @@ export default function HomeScreen() {
   const rangeStart = format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd');
   const rangeEnd = format(endOfMonth(now), 'yyyy-MM-dd');
   const monthKeyNow = format(now, 'yyyy-MM');
-  const cachedExpenses = cacheGet<Expense[]>(`expenses:${rangeStart}:${rangeEnd}`);
-  const cachedAccounts = cacheGet<Account[]>('accounts:true') ?? cacheGet<Account[]>('accounts:false');
+  const cachedExpenses = isGuest
+    ? undefined
+    : cacheGet<Expense[]>(`expenses:${rangeStart}:${rangeEnd}`);
+  const cachedAccounts = isGuest
+    ? undefined
+    : cacheGet<Account[]>('accounts:true') ?? cacheGet<Account[]>('accounts:false');
   const cachedBudget = user
     ? cacheGet<Budget | null>(`budget:month:${user.id}:${monthKeyNow}`)
     : undefined;
@@ -136,6 +139,7 @@ export default function HomeScreen() {
   const [error, setError] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [budgetTab, setBudgetTab] = useState<'daily' | 'weekly' | 'monthly'>('monthly');
   const [latest, setLatest] = useState<Expense[]>([]);
   const [recurringWarning, setRecurringWarning] = useState<string | null>(null);
   const hasLoadedOnce = useRef(hasSnapshot);
@@ -181,11 +185,12 @@ export default function HomeScreen() {
         setCategoryBudgets(catBudgets);
         setPendingDrafts(drafts.length);
         setDisplayName(profile?.display_name?.trim() || '');
-        const signed = await getAvatarSignedUrl(profile?.avatar_path).catch(() => null);
-        setAvatarUrl(signed);
         hasLoadedOnce.current = true;
         setLoading(false);
         setRefreshing(false);
+        void getAvatarSignedUrl(profile?.avatar_path)
+          .then((signed) => setAvatarUrl(signed))
+          .catch(() => setAvatarUrl(null));
 
         const periodTotals = getPeriodTotals(sorted, now, weekStartsOn);
         const yesterday = subDays(startOfDay(now), 1);
@@ -229,7 +234,7 @@ export default function HomeScreen() {
           const popupKey = `budget:popup:${user.id}:${format(now, 'yyyy-MM-dd')}`;
           const already = await AsyncStorage.getItem(popupKey).catch(() => null);
           if (!already) {
-            Alert.alert('Over budget', overs.join('\n'));
+            showMessage('Over budget', overs.join('\n'));
             await AsyncStorage.setItem(popupKey, '1').catch(() => undefined);
           }
         }
@@ -440,6 +445,8 @@ export default function HomeScreen() {
         }
       : null,
   ].filter((row): row is NonNullable<typeof row> => row != null);
+  const activeBudget =
+    budgetRows.find((row) => row.key === budgetTab) ?? budgetRows[budgetRows.length - 1] ?? null;
 
   const topInsight = useMemo(
     () =>
@@ -501,7 +508,7 @@ export default function HomeScreen() {
               setRefreshing(true);
               load({ soft: true });
             }}
-            tintColor="#fff"
+            tintColor={colors.primary}
           />
         }>
         <FadeInView>
@@ -519,12 +526,23 @@ export default function HomeScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="Open profile">
                 {avatarUrl ? (
-                  <Image source={{ uri: avatarUrl }} style={styles.heroAvatarImg} />
+                  <Image
+                    source={{ uri: avatarUrl }}
+                    style={styles.heroAvatarImg}
+                    resizeMode="cover"
+                  />
                 ) : (
                   <Text style={styles.heroInitials}>{greeting.charAt(0).toUpperCase()}</Text>
                 )}
               </Pressable>
-              <View style={{ flex: 1 }} />
+              <View style={styles.heroGreeting}>
+                <Text style={styles.hey} numberOfLines={1}>
+                  Hey, {greeting}
+                </Text>
+                <Text style={styles.heroSub} numberOfLines={1}>
+                  Here’s your month at a glance
+                </Text>
+              </View>
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
               <Pressable
                 onPress={() => router.push('/notifications')}
@@ -544,10 +562,6 @@ export default function HomeScreen() {
               </Pressable>
               </View>
             </View>
-            <Text style={styles.hey} numberOfLines={1}>
-              Hey, {greeting}
-            </Text>
-            <Text style={styles.heroSub}>Here’s your month at a glance</Text>
 
             <Text style={styles.primaryLabel}>This month</Text>
             <Text style={styles.primaryValue} numberOfLines={1} adjustsFontSizeToFit>
@@ -555,19 +569,34 @@ export default function HomeScreen() {
               {formatMoney(monthNet)}
             </Text>
 
-            {budgetRows.length > 0 ? (
-              <Pressable onPress={() => router.push('/budget-form')} style={styles.budgetStack}>
-                {budgetRows.map((row) => (
-                  <View
-                    key={row.key}
-                    style={[styles.budgetBlock, row.over && styles.budgetBlockOver]}>
+            {budgetRows.length > 0 && activeBudget ? (
+              <View style={styles.budgetStack}>
+                {budgetRows.length > 1 ? (
+                  <View style={styles.budgetTabs}>
+                    {budgetRows.map((row) => {
+                      const on = row.key === activeBudget.key;
+                      return (
+                        <Pressable
+                          key={row.key}
+                          onPress={() => setBudgetTab(row.key as 'daily' | 'weekly' | 'monthly')}
+                          style={[styles.budgetTab, on && styles.budgetTabOn]}>
+                          <Text style={[styles.budgetTabText, on && styles.budgetTabTextOn]}>
+                            {row.key === 'daily' ? 'Day' : row.key === 'weekly' ? 'Week' : 'Month'}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+                <Pressable onPress={() => router.push('/budget-form')} accessibilityRole="button">
+                  <View style={[styles.budgetBlock, activeBudget.over && styles.budgetBlockOver]}>
                     <View style={styles.budgetTop}>
-                      <Text style={[styles.budgetLabel, row.over && styles.budgetOverText]}>
-                        {row.label}
-                        Spent {formatMoney(row.spent)} of {formatMoney(row.limit)}
+                      <Text style={[styles.budgetLabel, activeBudget.over && styles.budgetOverText]}>
+                        {activeBudget.label}
+                        Spent {formatMoney(activeBudget.spent)} of {formatMoney(activeBudget.limit)}
                       </Text>
-                      <Text style={[styles.budgetPct, row.over && styles.budgetOverText]}>
-                        {Math.round(Math.min((row.spent / row.limit) * 100, 999))}%
+                      <Text style={[styles.budgetPct, activeBudget.over && styles.budgetOverText]}>
+                        {Math.round(Math.min((activeBudget.spent / activeBudget.limit) * 100, 999))}%
                       </Text>
                     </View>
                     <View style={styles.budgetTrack}>
@@ -575,24 +604,20 @@ export default function HomeScreen() {
                         style={[
                           styles.budgetFill,
                           {
-                            width: `${Math.round(row.pct * 100)}%`,
-                            backgroundColor: row.over ? '#FEE2E2' : '#fff',
+                            width: `${Math.round(activeBudget.pct * 100)}%`,
+                            backgroundColor: activeBudget.over ? '#FEE2E2' : '#fff',
                           },
                         ]}
                       />
                     </View>
-                    {row.hint ? (
-                      <Text
-                        style={[
-                          styles.budgetHint,
-                          row.over && styles.budgetOverText,
-                        ]}>
-                        {row.hint}
+                    {activeBudget.hint ? (
+                      <Text style={[styles.budgetHint, activeBudget.over && styles.budgetOverText]}>
+                        {activeBudget.hint}
                       </Text>
                     ) : null}
                   </View>
-                ))}
-              </Pressable>
+                </Pressable>
+              </View>
             ) : null}
 
             <Pressable
@@ -1010,29 +1035,36 @@ const styles = StyleSheet.create({
   heroTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 14,
+    alignItems: 'center',
+    marginBottom: 20,
     zIndex: 2,
   },
   heroAvatar: {
-    width: 56,
-    height: 56,
+    width: 36,
+    height: 36,
     borderRadius: 18,
-    borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.55)',
     backgroundColor: 'rgba(255,255,255,0.22)',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
-  heroAvatarImg: { width: '100%', height: '100%' },
-  heroInitials: { color: '#fff', fontSize: 22, fontWeight: '800' },
-  hey: { color: '#fff', fontSize: 26, fontWeight: '800', zIndex: 2 },
+  heroAvatarImg: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+  },
+  heroInitials: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  heroGreeting: {
+    flex: 1,
+    marginLeft: 12,
+    marginRight: 10,
+    minWidth: 0,
+  },
+  hey: { color: '#fff', fontSize: 20, fontWeight: '800', zIndex: 2 },
   heroSub: {
     color: 'rgba(255,255,255,0.85)',
-    marginTop: 4,
-    marginBottom: 18,
-    fontSize: 13,
+    marginTop: 2,
+    fontSize: 12,
     fontWeight: '600',
     zIndex: 2,
   },
@@ -1060,7 +1092,23 @@ const styles = StyleSheet.create({
     letterSpacing: -0.8,
     zIndex: 2,
   },
-  budgetStack: { marginTop: 12, zIndex: 2, gap: 10 },
+  budgetStack: { marginTop: 12, zIndex: 2, gap: 8 },
+  budgetTabs: {
+    flexDirection: 'row',
+    gap: 6,
+    backgroundColor: 'rgba(0,0,0,0.16)',
+    borderRadius: 12,
+    padding: 4,
+  },
+  budgetTab: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  budgetTabOn: { backgroundColor: 'rgba(255,255,255,0.95)' },
+  budgetTabText: { color: 'rgba(255,255,255,0.85)', fontWeight: '800', fontSize: 12 },
+  budgetTabTextOn: { color: '#C2410C' },
   budgetBlock: { zIndex: 2 },
   budgetBlockOver: {
     backgroundColor: 'rgba(127, 29, 29, 0.45)',

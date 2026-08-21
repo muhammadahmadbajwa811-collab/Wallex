@@ -6,6 +6,7 @@ import { AccountIcon } from '@/components/AccountIcon';
 import { CalendarField } from '@/components/CalendarField';
 import { KeyboardScreen } from '@/components/KeyboardScreen';
 import {
+  ButtonStack,
   ErrorText,
   Field,
   Label,
@@ -403,7 +404,7 @@ export default function LoanFormScreen() {
   const [archivedHint, setArchivedHint] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(paymentMode || editMode);
-  const [saving, setSaving] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [people, setPeople] = useState<LoanPerson[]>([]);
   const formHydrated = useRef(false);
   const lastAutoTotal = useRef<number | null>(null);
@@ -546,21 +547,33 @@ export default function LoanFormScreen() {
       setError(err instanceof Error ? err.message : 'Invalid interest settings.');
       return;
     }
-    setSaving(true);
+    setBusyKey('save');
     try {
+      const accountChanged = Boolean(loan.account_id && accountId && loan.account_id !== accountId);
+      let moveWallet = false;
+      if (accountChanged) {
+        const fromName = accounts.find((a) => a.id === loan.account_id)?.name ?? 'the previous account';
+        const toName = accounts.find((a) => a.id === accountId)?.name ?? 'the new account';
+        moveWallet = await confirmAction(
+          'Move this loan’s money?',
+          `Move the original loan amount from ${fromName} to ${toName}? Wallet balances will update. Payments already made stay on the accounts they used.`,
+          { confirmLabel: 'Move money', cancelLabel: 'Only change the link' }
+        );
+      }
       await updateLoan({
         id: loan.id,
         person_name: canonicalPersonName(personName, people),
         note,
         due_date: dueDate,
         account_id: accountId,
+        moveWallet,
         ...interest,
       });
       safeGoBack();
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
-      setSaving(false);
+      setBusyKey(null);
     }
   }
 
@@ -572,7 +585,7 @@ export default function LoanFormScreen() {
       { confirmLabel: 'Write off' }
     );
     if (!ok) return;
-    setSaving(true);
+    setBusyKey('writeoff');
     setError(null);
     try {
       await writeOffLoan(loan.id);
@@ -581,7 +594,7 @@ export default function LoanFormScreen() {
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
-      setSaving(false);
+      setBusyKey(null);
     }
   }
 
@@ -593,7 +606,7 @@ export default function LoanFormScreen() {
       { confirmLabel: 'Undo write-off' }
     );
     if (!ok) return;
-    setSaving(true);
+    setBusyKey('undoWrite');
     setError(null);
     try {
       await undoWriteOffLoan(loan.id);
@@ -602,7 +615,7 @@ export default function LoanFormScreen() {
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
-      setSaving(false);
+      setBusyKey(null);
     }
   }
 
@@ -646,7 +659,7 @@ export default function LoanFormScreen() {
       return;
     }
 
-    setSaving(true);
+    setBusyKey('create');
     try {
       await createLoan({
         userId: user.id,
@@ -667,7 +680,7 @@ export default function LoanFormScreen() {
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
-      setSaving(false);
+      setBusyKey(null);
     }
   }
 
@@ -693,7 +706,7 @@ export default function LoanFormScreen() {
       return;
     }
 
-    setSaving(true);
+    setBusyKey('pay');
     try {
       await addLoanPayment({
         userId: user.id,
@@ -709,7 +722,7 @@ export default function LoanFormScreen() {
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
-      setSaving(false);
+      setBusyKey(null);
     }
   }
 
@@ -721,7 +734,7 @@ export default function LoanFormScreen() {
       { confirmLabel: 'Undo payment' }
     );
     if (!ok) return;
-    setSaving(true);
+    setBusyKey('undoPay');
     setError(null);
     try {
       await undoLatestLoanPayment({ userId: user.id, loanId: loan.id });
@@ -729,7 +742,7 @@ export default function LoanFormScreen() {
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
-      setSaving(false);
+      setBusyKey(null);
     }
   }
 
@@ -741,7 +754,7 @@ export default function LoanFormScreen() {
       { confirmLabel: 'Void loan' }
     );
     if (!ok) return;
-    setSaving(true);
+    setBusyKey('void');
     setError(null);
     try {
       await voidLoan({ userId: user.id, loanId: loan.id });
@@ -749,7 +762,7 @@ export default function LoanFormScreen() {
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
-      setSaving(false);
+      setBusyKey(null);
     }
   }
 
@@ -874,12 +887,15 @@ export default function LoanFormScreen() {
             ) : null}
 
             <ErrorText message={error} />
+            <ButtonStack>
             <PrimaryButton
               label={receive ? 'Record received' : 'Record repayment'}
               onPress={onSavePayment}
-              loading={saving}
+              loading={busyKey === 'pay'}
+              disabled={Boolean(busyKey) && busyKey !== 'pay'}
               gradient
             />
+            </ButtonStack>
         </KeyboardScreen>
       </>
     );
@@ -952,22 +968,26 @@ export default function LoanFormScreen() {
             )}
 
             <ErrorText message={error} />
+            <ButtonStack>
             {loan.written_off ? (
               <PrimaryButton
                 label="Undo write-off"
                 onPress={onUndoWriteOff}
-                loading={saving}
+                loading={busyKey === 'undoWrite'}
+                disabled={Boolean(busyKey) && busyKey !== 'undoWrite'}
                 variant="ghost"
               />
             ) : payments.length > 0 ? (
               <PrimaryButton
                 label="Undo latest payment"
                 onPress={onUndoLatestPayment}
-                loading={saving}
+                loading={busyKey === 'undoPay'}
+                disabled={Boolean(busyKey) && busyKey !== 'undoPay'}
                 variant="ghost"
               />
             ) : null}
             <PrimaryButton label="Done" onPress={() => safeGoBack()} gradient />
+            </ButtonStack>
           </KeyboardScreen>
         </>
       );
@@ -1027,9 +1047,9 @@ export default function LoanFormScreen() {
 
             <PersonNameField value={personName} onChange={setPersonName} people={peopleForField} colors={colors} />
 
-            <Label>Default linked account</Label>
+            <Label>Linked account</Label>
             <Text style={[styles.hint, { color: colors.textMuted }]}>
-              Changing this does not move money. Payments can use any of your accounts.
+              This is the wallet the original loan money used. If you change it, we’ll ask whether to move that money. Payments can still use any account.
             </Text>
             {archivedHint ? (
               <Text style={[styles.hint, { color: colors.danger }]}>
@@ -1065,7 +1085,7 @@ export default function LoanFormScreen() {
               onCapChange={setInterestCapPct}
               frozen={interestFrozen}
               onFrozenChange={setInterestFrozen}
-              showFreeze={loan.status !== 'paid'}
+              showFreeze={loan.status === 'open' || loan.status === 'partial'}
               dueDate={dueDate}
               colors={colors}
             />
@@ -1092,12 +1112,20 @@ export default function LoanFormScreen() {
             ) : null}
 
             <ErrorText message={error} />
-            <PrimaryButton label="Save changes" onPress={onSaveEdit} loading={saving} gradient />
+            <ButtonStack>
+            <PrimaryButton
+              label="Save changes"
+              onPress={onSaveEdit}
+              loading={busyKey === 'save'}
+              disabled={Boolean(busyKey) && busyKey !== 'save'}
+              gradient
+            />
             {loanTotalDue(loan) > 0 ? (
               <PrimaryButton
                 label="Write off remaining"
                 onPress={onWriteOff}
-                loading={saving}
+                loading={busyKey === 'writeoff'}
+                disabled={Boolean(busyKey) && busyKey !== 'writeoff'}
                 variant="ghost"
               />
             ) : null}
@@ -1105,7 +1133,8 @@ export default function LoanFormScreen() {
               <PrimaryButton
                 label="Undo latest payment"
                 onPress={onUndoLatestPayment}
-                loading={saving}
+                loading={busyKey === 'undoPay'}
+                disabled={Boolean(busyKey) && busyKey !== 'undoPay'}
                 variant="ghost"
               />
             ) : null}
@@ -1113,10 +1142,12 @@ export default function LoanFormScreen() {
               <PrimaryButton
                 label="Void this loan"
                 onPress={onVoidLoan}
-                loading={saving}
+                loading={busyKey === 'void'}
+                disabled={Boolean(busyKey) && busyKey !== 'void'}
                 variant="danger"
               />
             ) : null}
+            </ButtonStack>
         </KeyboardScreen>
       </>
     );
@@ -1261,7 +1292,13 @@ export default function LoanFormScreen() {
           <Field value={note} onChangeText={setNote} placeholder="Details" />
 
           <ErrorText message={error} />
-          <PrimaryButton label="Create loan" onPress={onSaveCreate} loading={saving} gradient />
+          <PrimaryButton
+            label="Create loan"
+            onPress={onSaveCreate}
+            loading={busyKey === 'create'}
+            disabled={Boolean(busyKey) && busyKey !== 'create'}
+            gradient
+          />
       </KeyboardScreen>
     </>
   );

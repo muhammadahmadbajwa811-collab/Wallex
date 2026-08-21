@@ -359,7 +359,7 @@ export default function AccountsScreen() {
               setRefreshing(true);
               load();
             }}
-            tintColor="#fff"
+            tintColor={colors.primary}
           />
         }>
         <LinearGradient
@@ -432,22 +432,8 @@ export default function AccountsScreen() {
                   opacity: pressed ? 0.9 : 1,
                 },
               ]}>
-              <FontAwesome name="exchange" size={14} color={colors.primary} />
-              <Text style={[styles.actionSecondaryText, { color: colors.primary }]}>Transfer</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => router.push({ pathname: '/transfer-form', params: { mode: 'atm' } })}
-              style={({ pressed }) => [
-                styles.actionPill,
-                styles.actionSecondary,
-                {
-                  backgroundColor: colors.card,
-                  borderColor: colors.border,
-                  opacity: pressed ? 0.9 : 1,
-                },
-              ]}>
-              <FontAwesome name="money" size={14} color={colors.primary} />
-              <Text style={[styles.actionSecondaryText, { color: colors.primary }]}>ATM</Text>
+              <FontAwesome name="exchange" size={14} color={colors.text} />
+              <Text style={[styles.actionSecondaryText, { color: colors.text }]}>Move money</Text>
             </Pressable>
           </View>
 
@@ -614,20 +600,7 @@ export default function AccountsScreen() {
                           <FontAwesome name="pencil" size={14} color={colors.primary} />
                           <Text style={{ color: colors.primary, fontWeight: '800' }}>Edit</Text>
                         </Pressable>
-                        {activeAccount.is_archived ? null : (
-                        <Pressable
-                          onPress={() =>
-                            router.push({
-                              pathname: '/transfer-form',
-                              params: { from: activeAccount.id },
-                            })
-                          }
-                          style={[styles.detailBtn, { backgroundColor: colors.backgroundAlt }]}>
-                          <FontAwesome name="exchange" size={14} color={colors.text} />
-                          <Text style={{ color: colors.text, fontWeight: '800' }}>Transfer</Text>
-                        </Pressable>
-                        )}
-                        {activeAccount.is_archived ? null : (
+                        {activeAccount.is_archived ? null : activeAccount.kind === 'bank' ? (
                         <Pressable
                           onPress={() =>
                             router.push({
@@ -637,9 +610,9 @@ export default function AccountsScreen() {
                           }
                           style={[styles.detailBtn, { backgroundColor: colors.backgroundAlt }]}>
                           <FontAwesome name="money" size={14} color={colors.text} />
-                          <Text style={{ color: colors.text, fontWeight: '800' }}>ATM</Text>
+                          <Text style={{ color: colors.text, fontWeight: '800' }}>Cash out</Text>
                         </Pressable>
-                        )}
+                        ) : null}
                         <Pressable
                           onPress={() => openMenu(activeAccount)}
                           style={[styles.detailBtn, { backgroundColor: colors.backgroundAlt }]}>
@@ -796,7 +769,7 @@ export default function AccountsScreen() {
                       disabled={busy}
                       style={[styles.sheetRow, { borderColor: colors.border }]}>
                       <FontAwesome name="money" size={16} color={colors.text} />
-                      <Text style={[styles.sheetRowText, { color: colors.text }]}>ATM cash</Text>
+                      <Text style={[styles.sheetRowText, { color: colors.text }]}>Withdraw cash</Text>
                     </Pressable>
                     <Pressable
                       onPress={() => {
@@ -807,7 +780,7 @@ export default function AccountsScreen() {
                       disabled={busy}
                       style={[styles.sheetRow, { borderColor: colors.border }]}>
                       <FontAwesome name="credit-card" size={16} color={colors.text} />
-                      <Text style={[styles.sheetRowText, { color: colors.text }]}>Fee only (failed send)</Text>
+                      <Text style={[styles.sheetRowText, { color: colors.text }]}>Record a bank fee</Text>
                     </Pressable>
                   </>
                 ) : null}

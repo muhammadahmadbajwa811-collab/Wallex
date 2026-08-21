@@ -21,11 +21,14 @@ import {
   GUEST_USER_ID,
 } from '@/lib/guest';
 import { migrateGuestLedger } from '@/lib/guestMigrate';
-import { initGuestLedger } from '@/lib/localLedger';
+import { initGuestLedger, clearGuestLedger } from '@/lib/localLedger';
 import { markOnboardingComplete } from '@/lib/onboarding';
 import { setOfflineSyncUser, startBackgroundSync } from '@/lib/offline';
+import { setAppLockUser } from '@/lib/appLock';
+import { setInboxOwner } from '@/lib/notificationInbox';
 import { clearSessionCache, setSessionCacheUser } from '@/lib/sessionCache';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -167,6 +170,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const id = session?.user.id ?? (isGuest ? GUEST_USER_ID : null);
     setSessionCacheUser(id);
+    setInboxOwner(id);
+    setAppLockUser(session?.user.id ?? null);
     setOfflineSyncUser(session?.user.id ?? null);
     if (session?.user.id) startBackgroundSync();
   }, [session?.user.id, isGuest]);
@@ -222,6 +227,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           });
           if (!error && data.session) {
             await ensureProfileForSession(data.session);
+            if (type === 'recovery') {
+              await AsyncStorage.setItem('expense_tracker_password_recovery', '1');
+            }
           }
           return;
         }
@@ -247,12 +255,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const enterGuestMode = useCallback(async () => {
+    const hadSession = Boolean(session);
+    if (session) {
+      try {
+        const { cancelAllLocalNotifications } = await import('@/lib/notifications');
+        await cancelAllLocalNotifications();
+      } catch {
+        // guest can still continue
+      }
+      await supabase.auth.signOut();
+      setSession(null);
+    }
+    clearSessionCache();
+    setOfflineSyncUser(null);
+    setAppLockUser(null);
+    if (hadSession) {
+      await clearGuestLedger();
+    }
     await initGuestLedger();
     await markOnboardingComplete(GUEST_USER_ID);
     await setGuestMode(true);
     setIsGuest(true);
     setSessionCacheUser(GUEST_USER_ID);
-  }, []);
+    setInboxOwner(GUEST_USER_ID);
+  }, [session]);
 
   const leaveGuestMode = useCallback(async () => {
     await setGuestMode(false);

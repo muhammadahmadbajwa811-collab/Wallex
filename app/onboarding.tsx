@@ -22,7 +22,7 @@ const SLIDES: {
   accent: string;
 }[] = [
   {
-    title: 'See every rupee',
+    title: 'See every amount',
     body: 'Log spend and income in seconds. Home shows this month at a glance — what came in, what went out, and what’s left.',
     step: '01',
     icon: 'pie-chart',
@@ -30,7 +30,7 @@ const SLIDES: {
   },
   {
     title: 'One wallet, every account',
-    body: 'Banks, JazzCash, cash — keep them together. Transfer between them without losing the trail.',
+    body: 'Banks, cards, mobile wallets, and cash — keep them together. Move money between them without losing the trail.',
     step: '02',
     icon: 'credit-card',
     accent: 'rgba(186, 230, 253, 0.95)',

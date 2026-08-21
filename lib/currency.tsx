@@ -10,6 +10,8 @@ import React, {
 
 import { WORLD_CURRENCIES, type WorldCurrencyCode } from '@/constants/WorldCurrencies';
 import { useAuth } from '@/lib/auth';
+import { isGuestUserId } from '@/lib/guest';
+import { currencyFromDeviceLocale } from '@/lib/localeCurrency';
 import { supabase } from '@/lib/supabase';
 
 const CURRENCY_KEY = 'expense_tracker_currency';
@@ -44,20 +46,39 @@ function isCurrencyCode(value: string): value is CurrencyCode {
   return CURRENCIES.some((c) => c.code === value);
 }
 
+function storageKey(userId: string | null | undefined) {
+  return userId ? `${CURRENCY_KEY}:${userId}` : CURRENCY_KEY;
+}
+
 export function CurrencyProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
-  const [currency, setCurrencyState] = useState<CurrencyCode>('PKR');
+  const [currency, setCurrencyState] = useState<CurrencyCode>(() => currencyFromDeviceLocale());
 
   useEffect(() => {
-    AsyncStorage.getItem(CURRENCY_KEY).then((value) => {
+    const id = user?.id ?? null;
+    const fallback = currencyFromDeviceLocale();
+    AsyncStorage.getItem(storageKey(id)).then((value) => {
       if (value && isCurrencyCode(value)) {
         setCurrencyState(value);
+        return;
       }
+      if (id && !isGuestUserId(id)) {
+        AsyncStorage.getItem(CURRENCY_KEY).then((legacy) => {
+          if (legacy && isCurrencyCode(legacy)) {
+            setCurrencyState(legacy);
+            void AsyncStorage.setItem(storageKey(id), legacy);
+            return;
+          }
+          setCurrencyState(fallback);
+        });
+        return;
+      }
+      setCurrencyState(fallback);
     });
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || isGuestUserId(user.id)) return;
     supabase
       .from('profiles')
       .select('currency')
@@ -66,15 +87,15 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
       .then(({ data }) => {
         if (data?.currency && isCurrencyCode(String(data.currency))) {
           setCurrencyState(data.currency as CurrencyCode);
-          void AsyncStorage.setItem(CURRENCY_KEY, data.currency);
+          void AsyncStorage.setItem(storageKey(user.id), data.currency);
         }
       });
   }, [user]);
 
   const setCurrency = useCallback(async (code: CurrencyCode) => {
     setCurrencyState(code);
-    await AsyncStorage.setItem(CURRENCY_KEY, code);
-  }, []);
+    await AsyncStorage.setItem(storageKey(user?.id), code);
+  }, [user?.id]);
 
   const formatMoney = useCallback(
     (amount: number) => {

@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { GUEST_USER_ID, isGuest, isGuestUserId } from '@/lib/guest';
 import { supabase } from '@/lib/supabase';
 
 export type CategoryScope = 'expense' | 'income' | 'both';
@@ -60,9 +61,26 @@ function normalize(list: unknown, fallbackIndex = 0): CustomCategory[] {
     .filter((c) => c.name);
 }
 
+function scopedKey(userId: string) {
+  return `${STORAGE_KEY}:${userId}`;
+}
+
+async function localKey(): Promise<string> {
+  if (isGuest()) return scopedKey(GUEST_USER_ID);
+  const { data } = await supabase.auth.getUser();
+  const id = data.user?.id;
+  if (id && !isGuestUserId(id)) return scopedKey(id);
+  return scopedKey(GUEST_USER_ID);
+}
+
 async function readLocal(): Promise<CustomCategory[]> {
   try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEY);
+    const key = await localKey();
+    let raw = await AsyncStorage.getItem(key);
+    if (!raw && key !== STORAGE_KEY && !isGuest()) {
+      raw = await AsyncStorage.getItem(STORAGE_KEY);
+      if (raw) await AsyncStorage.setItem(key, raw);
+    }
     if (!raw) return [];
     return normalize(JSON.parse(raw));
   } catch {
@@ -71,11 +89,13 @@ async function readLocal(): Promise<CustomCategory[]> {
 }
 
 async function persist(list: CustomCategory[]) {
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  const key = await localKey();
+  await AsyncStorage.setItem(key, JSON.stringify(list));
   notify();
+  if (isGuest()) return;
   const { data } = await supabase.auth.getUser();
   const userId = data.user?.id;
-  if (!userId) return;
+  if (!userId || isGuestUserId(userId)) return;
   const { error } = await supabase
     .from('profiles')
     .update({ custom_categories: list, updated_at: new Date().toISOString() })
@@ -87,9 +107,10 @@ async function persist(list: CustomCategory[]) {
 
 export async function listCustomCategories(): Promise<CustomCategory[]> {
   const local = await readLocal();
+  if (isGuest()) return local;
   const { data: auth } = await supabase.auth.getUser();
   const userId = auth.user?.id;
-  if (!userId) return local;
+  if (!userId || isGuestUserId(userId)) return local;
 
   const { data, error } = await supabase
     .from('profiles')
@@ -101,7 +122,7 @@ export async function listCustomCategories(): Promise<CustomCategory[]> {
   const cloud = normalize(data.custom_categories);
   if (cloud.length) {
     const same = JSON.stringify(cloud) === JSON.stringify(local);
-    if (!same) await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(cloud));
+    if (!same) await AsyncStorage.setItem(scopedKey(userId), JSON.stringify(cloud));
     return cloud;
   }
   if (local.length) {

@@ -33,6 +33,15 @@ export const ACCOUNT_PRESETS: BankPreset[] = [
   { name: 'BML (Bank Makramah Limited)', kind: 'bank', gridLabel: 'BML' },
   { name: 'First Women Bank', kind: 'bank' },
   { name: 'Al Baraka', kind: 'bank' },
+  { name: 'PayPal', kind: 'wallet' },
+  { name: 'Wise', kind: 'wallet' },
+  { name: 'Revolut', kind: 'wallet' },
+  { name: 'Cash App', kind: 'wallet' },
+  { name: 'Venmo', kind: 'wallet' },
+  { name: 'Payoneer', kind: 'wallet' },
+  { name: 'Chase', kind: 'bank' },
+  { name: 'HSBC', kind: 'bank' },
+  { name: 'Citibank', kind: 'bank' },
   { name: 'Other / Custom', kind: 'custom' },
 ];
 

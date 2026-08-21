@@ -5,6 +5,8 @@ import {
 } from 'expo-notifications/build/NotificationsEmitter';
 import { Platform } from 'react-native';
 
+import { GUEST_USER_ID, isGuestUserId } from '@/lib/guest';
+
 export type InboxNotification = {
   id: string;
   title: string;
@@ -14,11 +16,12 @@ export type InboxNotification = {
   kind?: string;
 };
 
-const STORAGE_KEY = 'notification_inbox_v1';
+const LEGACY_KEY = 'notification_inbox_v1';
 const MAX_ITEMS = 80;
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
+let ownerId: string | null = null;
 
 function notifyListeners() {
   for (const fn of listeners) {
@@ -30,6 +33,12 @@ function notifyListeners() {
   }
 }
 
+export function setInboxOwner(userId: string | null) {
+  if (ownerId === userId) return;
+  ownerId = userId;
+  notifyListeners();
+}
+
 export function subscribeInbox(listener: Listener) {
   listeners.add(listener);
   return () => {
@@ -37,19 +46,39 @@ export function subscribeInbox(listener: Listener) {
   };
 }
 
+function ownerKey(id: string) {
+  return `${LEGACY_KEY}:${id}`;
+}
+
 async function readAll(): Promise<InboxNotification[]> {
+  const id = ownerId;
+  if (!id) return [];
   try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as InboxNotification[];
-    return Array.isArray(parsed) ? parsed : [];
+    const raw = await AsyncStorage.getItem(ownerKey(id));
+    if (raw) {
+      const parsed = JSON.parse(raw) as InboxNotification[];
+      return Array.isArray(parsed) ? parsed : [];
+    }
+    // Logged-in users keep their old unscoped inbox once. Guest never inherits it.
+    if (!isGuestUserId(id)) {
+      const legacy = await AsyncStorage.getItem(LEGACY_KEY);
+      if (legacy) {
+        await AsyncStorage.setItem(ownerKey(id), legacy);
+        await AsyncStorage.removeItem(LEGACY_KEY);
+        const parsed = JSON.parse(legacy) as InboxNotification[];
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    }
+    return [];
   } catch {
     return [];
   }
 }
 
 async function writeAll(items: InboxNotification[]) {
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, MAX_ITEMS)));
+  const id = ownerId;
+  if (!id) return;
+  await AsyncStorage.setItem(ownerKey(id), JSON.stringify(items.slice(0, MAX_ITEMS)));
   notifyListeners();
 }
 
@@ -69,6 +98,7 @@ export async function addInboxNotification(input: {
   kind?: string;
   createdAt?: string;
 }): Promise<void> {
+  if (!ownerId) return;
   const title = input.title.trim() || 'Notification';
   const body = input.body.trim();
   const id = input.id?.trim() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -114,6 +144,7 @@ export function startNotificationInboxListener() {
   listening = true;
   try {
     addNotificationReceivedListener((event) => {
+      if (!ownerId || ownerId === GUEST_USER_ID) return;
       const content = event.request.content;
       void addInboxNotification({
         id: event.request.identifier || undefined,
@@ -124,6 +155,7 @@ export function startNotificationInboxListener() {
     });
 
     addNotificationResponseReceivedListener((event) => {
+      if (!ownerId || ownerId === GUEST_USER_ID) return;
       const content = event.notification.request.content;
       const id = event.notification.request.identifier;
       void addInboxNotification({

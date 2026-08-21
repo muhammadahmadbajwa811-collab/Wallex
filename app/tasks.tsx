@@ -173,7 +173,7 @@ export default function TasksScreen() {
               setRefreshing(true);
               load();
             }}
-            tintColor="#fff"
+            tintColor={colors.primary}
           />
         }>
         <ScreenHero title="Tasks" subtitle="Financial reminders and to-dos" compact showBack>

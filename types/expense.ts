@@ -140,4 +140,6 @@ export type Profile = {
   notify_daily: boolean;
   notify_budget: boolean;
   avatar_path?: string | null;
+  phone?: string | null;
+  age?: number | null;
 };

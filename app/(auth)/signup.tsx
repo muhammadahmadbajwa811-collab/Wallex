@@ -1,5 +1,5 @@
 import { LinearGradient } from 'expo-linear-gradient';
-import { Link, useRouter } from 'expo-router';
+import { Link, useRouter, type Href } from 'expo-router';
 import { useState } from 'react';
 import { Keyboard, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -11,7 +11,6 @@ import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
 import { PASSWORD_HINT, validatePassword } from '@/lib/password';
-import { showMessage } from '@/lib/uiFeedback';
 
 export default function SignupScreen() {
   const colors = Colors[useColorScheme()];
@@ -50,10 +49,6 @@ export default function SignupScreen() {
     }
 
     if (result.needsEmailConfirmation) {
-      showMessage(
-        'Confirm your email',
-        'We sent a verification code to your inbox. Enter it on the next screen.'
-      );
       router.replace({
         pathname: '/(auth)/verify-email',
         params: { email: email.trim() },
@@ -61,8 +56,7 @@ export default function SignupScreen() {
       return;
     }
 
-    showMessage('Account created', 'You’re signed in.');
-    router.replace('/(tabs)');
+    router.replace('/welcome' as Href);
   }
 
   return (
