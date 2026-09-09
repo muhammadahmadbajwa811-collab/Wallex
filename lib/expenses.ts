@@ -11,7 +11,15 @@ import {
 
 import { BANK_FEE, GOAL_SAVINGS, isAccountLifecycleCategory, isBalanceAdjustmentCategory, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
 import { applyBalanceMoves, assertAccountUsable, assertSufficientFunds, listAccounts, roundMoney } from '@/lib/accounts';
+import {
+  getDeviceExpense,
+  listDeviceAccounts,
+  listDeviceExpenses,
+  upsertDeviceExpense,
+  deleteDeviceExpense,
+} from '@/lib/deviceLedger';
 import { isGuest } from '@/lib/guest';
+import { newUuid } from '@/lib/ids';
 import { addDelta, ledgerDeltas, movesFromDeltas } from '@/lib/ledgerMath';
 import {
   addGuestExpense,
@@ -23,15 +31,19 @@ import {
 import { isNetworkError } from '@/lib/network';
 import {
   enqueueCreateExpense,
+  enqueueDelete,
   enqueueDeleteExpense,
+  enqueuePut,
   enqueueUpdateExpense,
+  ensureLocalHydrated,
   isLocalExpenseId,
   listOfflineDrafts,
   loadExpenseSnapshot,
   mergeLiveExpenses,
   persistExpenseSnapshot,
+  requestSync,
 } from '@/lib/offline';
-import { cacheFindByPrefix, cacheGet, cacheInvalidate, cacheSet } from '@/lib/sessionCache';
+import { cacheFindByPrefix, cacheGet, cacheInvalidate, cacheSet, getSessionCacheUser } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 import type { Expense, ExpenseInsert, ExpenseUpdate, TxType } from '@/types/expense';
 
@@ -118,9 +130,26 @@ export function formatTransactionDescription(
   return parts.join(' · ');
 }
 
+async function queueExpenseAndAccounts(userId: string, expense: Expense) {
+  await enqueuePut('expenses', expense, userId);
+  const touched = [expense.account_id, expense.to_account_id].filter(Boolean) as string[];
+  if (!touched.length) return;
+  const accounts = await listDeviceAccounts(userId, true);
+  for (const account of accounts) {
+    if (touched.includes(account.id)) await enqueuePut('accounts', account, userId);
+  }
+}
+
 export async function listExpenses(limit = 150): Promise<Expense[]> {
   if (isGuest()) {
     const rows = (await listGuestExpenses()).slice(0, limit);
+    return cacheSet(`expenses:recent:${limit}`, rows);
+  }
+  const userId = getSessionCacheUser();
+  if (userId) {
+    await ensureLocalHydrated(userId);
+    const rows = (await listDeviceExpenses(userId)).slice(0, limit);
+    void requestSync(userId);
     return cacheSet(`expenses:recent:${limit}`, rows);
   }
   try {
@@ -138,15 +167,20 @@ export async function listExpenses(limit = 150): Promise<Expense[]> {
   } catch (err) {
     if (!isNetworkError(err)) throw err;
     const snap = await loadExpenseSnapshot();
-    const merged = (await mergeLiveExpenses(snap)).slice(0, limit);
-    if (merged.length) return cacheSet(`expenses:recent:${limit}`, merged);
-    throw err;
+    return cacheSet(`expenses:recent:${limit}`, (await mergeLiveExpenses(snap)).slice(0, limit));
   }
 }
 
 /** Full ledger for backups. Not cached. */
 export async function listAllExpenses(max = 10000): Promise<Expense[]> {
   if (isGuest()) return (await listGuestExpenses()).slice(0, max);
+  const userId = getSessionCacheUser();
+  if (userId) {
+    await ensureLocalHydrated(userId);
+    const rows = (await listDeviceExpenses(userId)).slice(0, max);
+    void requestSync(userId);
+    return rows;
+  }
   try {
     const pageSize = 1000;
     const all: Expense[] = [];
@@ -170,8 +204,7 @@ export async function listAllExpenses(max = 10000): Promise<Expense[]> {
   } catch (err) {
     if (!isNetworkError(err)) throw err;
     const merged = await mergeLiveExpenses(await loadExpenseSnapshot());
-    if (merged.length) return merged.slice(0, max);
-    throw err;
+    return merged.slice(0, max);
   }
 }
 
@@ -180,6 +213,15 @@ export async function listExpensesInRange(startDate: string, endDate: string): P
     const rows = (await listGuestExpenses()).filter(
       (row) => row.spent_at >= startDate && row.spent_at <= endDate
     );
+    return cacheSet(`expenses:${startDate}:${endDate}`, rows);
+  }
+  const userId = getSessionCacheUser();
+  if (userId) {
+    await ensureLocalHydrated(userId);
+    const rows = (await listDeviceExpenses(userId)).filter(
+      (row) => row.spent_at >= startDate && row.spent_at <= endDate
+    );
+    void requestSync(userId);
     return cacheSet(`expenses:${startDate}:${endDate}`, rows);
   }
   try {
@@ -212,8 +254,7 @@ export async function listExpensesInRange(startDate: string, endDate: string): P
     const merged = (await mergeLiveExpenses(snap)).filter(
       (row) => row.spent_at >= startDate && row.spent_at <= endDate
     );
-    if (merged.length || snap.length) return cacheSet(`expenses:${startDate}:${endDate}`, merged);
-    throw err;
+    return cacheSet(`expenses:${startDate}:${endDate}`, merged);
   }
 }
 
@@ -242,6 +283,15 @@ export async function listExpensesForAccount(accountId: string, limit = 12): Pro
       .slice(0, limit);
     return cacheSet(`expenses:account:${accountId}:${limit}`, rows);
   }
+  const userId = getSessionCacheUser();
+  if (userId) {
+    await ensureLocalHydrated(userId);
+    const rows = (await listDeviceExpenses(userId))
+      .filter((row) => row.account_id === accountId || row.to_account_id === accountId)
+      .slice(0, limit);
+    void requestSync(userId);
+    return cacheSet(`expenses:account:${accountId}:${limit}`, rows);
+  }
   try {
     const { data, error } = await supabase
       .from('expenses')
@@ -262,8 +312,7 @@ export async function listExpensesForAccount(accountId: string, limit = 12): Pro
     const merged = (await mergeLiveExpenses(await loadExpenseSnapshot()))
       .filter((row) => row.account_id === accountId || row.to_account_id === accountId)
       .slice(0, limit);
-    if (merged.length) return cacheSet(`expenses:account:${accountId}:${limit}`, merged);
-    throw err;
+    return cacheSet(`expenses:account:${accountId}:${limit}`, merged);
   }
 }
 
@@ -303,6 +352,13 @@ export async function searchExpenses(input: {
 
   if (isGuest()) return filterRows(await listGuestExpenses());
 
+  const userId = getSessionCacheUser();
+  if (userId) {
+    await ensureLocalHydrated(userId);
+    void requestSync(userId);
+    return filterRows(await listDeviceExpenses(userId));
+  }
+
   try {
     let q = supabase.from('expenses').select('*').order('spent_at', { ascending: false });
     if (input.category) q = q.eq('category', input.category);
@@ -325,6 +381,12 @@ export async function searchExpenses(input: {
 
 export async function getExpense(id: string): Promise<Expense | null> {
   if (isGuest()) return getGuestExpense(id);
+  const userId = getSessionCacheUser();
+  if (userId) {
+    await ensureLocalHydrated(userId);
+    const local = await getDeviceExpense(userId, id);
+    if (local) return local;
+  }
   const drafts = await listOfflineDrafts();
   if (drafts.some((d) => d.op === 'delete' && d.expense.id === id)) return null;
   const overlay = await mergeLiveExpenses([]);
@@ -374,7 +436,7 @@ async function assertLedgerAffordable(
 export async function createExpense(
   userId: string,
   input: ExpenseInsert,
-  opts: ExpenseWriteOpts = {}
+  _opts: ExpenseWriteOpts = {}
 ): Promise<Expense> {
   const type = input.type ?? 'expense';
   if ((type === 'expense' || type === 'income' || type === 'loan') && !input.account_id) {
@@ -395,28 +457,50 @@ export async function createExpense(
   }
   const queuedInput: ExpenseInsert = { ...input, type, fee_amount: feeAmount };
 
-  try {
-    await assertLedgerAffordable(null, {
-      type,
-      amount: input.amount,
-      account_id: input.account_id,
-      to_account_id: input.to_account_id,
-      category: input.category,
-      fee_amount: input.fee_amount,
-    });
-  } catch (err) {
-    if (!opts.skipOfflineQueue && isNetworkError(err)) {
-      return enqueueCreateExpense(userId, queuedInput);
+  await assertLedgerAffordable(null, {
+    type,
+    amount: input.amount,
+    account_id: input.account_id,
+    to_account_id: input.to_account_id,
+    category: input.category,
+    fee_amount: input.fee_amount,
+  });
+
+  const undo = await applyBalanceMoves(
+    movesFromDeltas(
+      ledgerDeltas({
+        type,
+        amount: input.amount,
+        account_id: input.account_id,
+        to_account_id: input.to_account_id,
+        category: input.category,
+        fee_amount: feeAmount,
+      })
+    )
+  );
+
+  if (isGuest()) {
+    try {
+      const expense = await addGuestExpense(userId, queuedInput);
+      cacheInvalidate('expenses');
+      cacheInvalidate('accounts');
+      return expense;
+    } catch (err) {
+      await undo();
+      throw err;
     }
-    throw err;
   }
 
-  const baseRow: Record<string, unknown> = {
+  const createdAt = new Date().toISOString();
+  const expense: Expense = {
+    id: newUuid(),
     user_id: userId,
-    amount: input.amount,
+    amount: roundMoney(input.amount),
     category: input.category,
     note: input.note?.trim() || null,
     spent_at: input.spent_at,
+    spent_time: input.spent_time || null,
+    created_at: createdAt,
     type,
     account_id: input.account_id || null,
     to_account_id: input.to_account_id || null,
@@ -425,104 +509,17 @@ export async function createExpense(
     counterparty_bank: input.counterparty_bank?.trim() || null,
     loan_id: input.loan_id || null,
     fee_amount: feeAmount,
+    count_in_budget: Boolean(input.count_in_budget),
   };
-  if (input.count_in_budget) baseRow.count_in_budget = true;
-
   try {
-    const undo = await applyBalanceMoves(
-      movesFromDeltas(
-        ledgerDeltas({
-          type,
-          amount: input.amount,
-          account_id: input.account_id,
-          to_account_id: input.to_account_id,
-          category: input.category,
-          fee_amount: feeAmount,
-        })
-      )
-    );
-
-    if (isGuest()) {
-      try {
-        const expense = await addGuestExpense(userId, queuedInput);
-        cacheInvalidate('expenses');
-        cacheInvalidate('accounts');
-        return expense;
-      } catch (err) {
-        await undo();
-        throw err;
-      }
-    }
-
-    let data: Record<string, unknown> | null = null;
-    let error: { message: string } | null = null;
-
-    try {
-      const payload: Record<string, unknown> = {
-        ...baseRow,
-        spent_time: input.spent_time || null,
-      };
-      let result = await supabase.from('expenses').insert(payload).select('*').single();
-      let message = result.error?.message ?? '';
-
-      if (result.error && /loan_id/i.test(message)) {
-        delete payload.loan_id;
-        result = await supabase.from('expenses').insert(payload).select('*').single();
-        message = result.error?.message ?? '';
-      }
-      if (result.error && /fee_amount/i.test(message)) {
-        if (feeAmount > 0) {
-          throw new Error(
-            'Bank fees need a database update. Run schema_v21_bank_fee.sql in the Supabase SQL Editor, then try again.'
-          );
-        }
-        delete payload.fee_amount;
-        result = await supabase.from('expenses').insert(payload).select('*').single();
-        message = result.error?.message ?? '';
-      }
-      if (result.error && /count_in_budget/i.test(message)) {
-        throw new Error(
-          'Counting loans in the monthly budget needs a database update. Run schema_v23_count_in_budget.sql in the Supabase SQL Editor, then try again.'
-        );
-      }
-      if (result.error && /spent_time|counterparty_name|counterparty_bank/i.test(message)) {
-        if (/counterparty_name|counterparty_bank/i.test(message)) {
-          delete payload.counterparty_name;
-          delete payload.counterparty_bank;
-        }
-        if (/spent_time/i.test(message)) delete payload.spent_time;
-        result = await supabase.from('expenses').insert(payload).select('*').single();
-        message = result.error?.message ?? '';
-      }
-      if (
-        result.error &&
-        payload.type === 'loan' &&
-        /type|check/i.test(message)
-      ) {
-        payload.type = isLoanMoneyInCategory(String(payload.category ?? '')) ? 'income' : 'expense';
-        result = await supabase.from('expenses').insert(payload).select('*').single();
-      }
-
-      data = result.data as Record<string, unknown> | null;
-      error = result.error;
-      if (error && /expenses_type_check|loan/i.test(error.message)) {
-        throw new Error(
-          'Loan transactions need a database update. Run schema_v15_loans.sql in the Supabase SQL Editor, then try again.'
-        );
-      }
-      if (error) throw new Error(error.message);
-      if (!data) throw new Error('Failed to create expense');
-    } catch (err) {
-      await undo();
-      throw err;
-    }
-
+    await upsertDeviceExpense(userId, expense);
+    await queueExpenseAndAccounts(userId, expense);
+    void requestSync(userId);
     cacheInvalidate('expenses');
-    return mapExpense(data);
+    cacheInvalidate('accounts');
+    return expense;
   } catch (err) {
-    if (!opts.skipOfflineQueue && isNetworkError(err)) {
-      return enqueueCreateExpense(userId, queuedInput);
-    }
+    await undo();
     throw err;
   }
 }
@@ -550,7 +547,7 @@ export async function recordBankCharge(input: {
 export async function updateExpense(
   id: string,
   input: ExpenseUpdate,
-  opts: ExpenseWriteOpts = {}
+  _opts: ExpenseWriteOpts = {}
 ): Promise<Expense> {
   const existing = await getExpense(id);
   if (!existing) throw new Error('Expense not found');
@@ -614,10 +611,6 @@ export async function updateExpense(
         : existing.counterparty_bank,
   };
 
-  if (isLocalExpenseId(id)) {
-    return enqueueUpdateExpense(existing.user_id, existing, merged);
-  }
-
   const net = new Map<string, number>();
   for (const [accountId, delta] of ledgerDeltas(existing)) {
     addDelta(net, accountId, -delta);
@@ -626,93 +619,40 @@ export async function updateExpense(
     addDelta(net, accountId, delta);
   }
 
-  try {
+  if (isGuest()) {
     const undo = await applyBalanceMoves(movesFromDeltas(net));
-
-    if (isGuest()) {
+    try {
       const row = await updateGuestExpense(id, input);
       cacheInvalidate('expenses');
       cacheInvalidate('accounts');
       return row;
-    }
-
-    const payload: Record<string, unknown> = {};
-  if (input.amount != null) payload.amount = input.amount;
-  if (input.category != null) payload.category = input.category;
-  if (input.note !== undefined) payload.note = input.note?.trim() || null;
-  if (input.spent_at != null) payload.spent_at = input.spent_at;
-  if (input.spent_time !== undefined) payload.spent_time = input.spent_time || null;
-  if (input.type != null) payload.type = input.type;
-  if (input.account_id !== undefined) payload.account_id = input.account_id;
-  if (input.to_account_id !== undefined) payload.to_account_id = input.to_account_id;
-  if (input.receipt_path !== undefined) payload.receipt_path = input.receipt_path;
-  if (input.counterparty_name !== undefined) {
-    payload.counterparty_name = input.counterparty_name?.trim() || null;
-  }
-  if (input.counterparty_bank !== undefined) {
-    payload.counterparty_bank = input.counterparty_bank?.trim() || null;
-  }
-  if (input.fee_amount !== undefined) payload.fee_amount = roundMoney(input.fee_amount ?? 0);
-
-  let data: Record<string, unknown> | null = null;
-  let error: { message: string } | null = null;
-
-  try {
-    const first = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
-    if (
-      first.error &&
-      /spent_time|counterparty_name|counterparty_bank|fee_amount/i.test(first.error.message)
-    ) {
-      if (/spent_time/i.test(first.error.message)) delete payload.spent_time;
-      if (/counterparty_name|counterparty_bank/i.test(first.error.message)) {
-        delete payload.counterparty_name;
-        delete payload.counterparty_bank;
-      }
-      if (/fee_amount/i.test(first.error.message)) {
-        if (nextFee > 0) {
-          throw new Error(
-            'Bank fees need a database update. Run schema_v21_bank_fee.sql in the Supabase SQL Editor, then try again.'
-          );
-        }
-        delete payload.fee_amount;
-      }
-      const retry = await supabase.from('expenses').update(payload).eq('id', id).select('*').single();
-      data = retry.data as Record<string, unknown> | null;
-      error = retry.error;
-    } else {
-      data = first.data as Record<string, unknown> | null;
-      error = first.error;
-    }
-
-    if (error) throw new Error(error.message);
-    if (!data) throw new Error('Failed to update expense');
-    cacheInvalidate('expenses');
-    return mapExpense(data);
     } catch (err) {
       await undo();
       throw err;
     }
+  }
+
+  const undo = await applyBalanceMoves(movesFromDeltas(net));
+  try {
+    await upsertDeviceExpense(existing.user_id, merged);
+    await queueExpenseAndAccounts(existing.user_id, merged);
+    void requestSync(existing.user_id);
+    cacheInvalidate('expenses');
+    cacheInvalidate('accounts');
+    return merged;
   } catch (err) {
-    if (!opts.skipOfflineQueue && isNetworkError(err)) {
-      return enqueueUpdateExpense(existing.user_id, existing, merged);
-    }
+    await undo();
     throw err;
   }
 }
 
-export async function deleteExpense(id: string, opts: ExpenseWriteOpts = {}): Promise<void> {
+export async function deleteExpense(id: string, _opts: ExpenseWriteOpts = {}): Promise<void> {
   const existing = await getExpense(id);
   if (
     existing &&
     (existing.type === 'loan' || isLoanLedgerCategory(existing.category))
   ) {
     throw new Error('Loan records are managed in the Loans tab and cannot be deleted here.');
-  }
-  if (existing && isLocalExpenseId(id)) {
-    await enqueueDeleteExpense(existing.user_id, existing);
-    cacheInvalidate('expenses');
-    cacheInvalidate('accounts');
-    return;
   }
   const reverseMoves = existing
     ? movesFromDeltas(
@@ -725,34 +665,28 @@ export async function deleteExpense(id: string, opts: ExpenseWriteOpts = {}): Pr
         })
       ).map((move) => ({ id: move.id, delta: -move.delta }))
     : [];
+  const undo = await applyBalanceMoves(reverseMoves, { allowArchived: true, allowMissing: true });
   try {
-    const undo = await applyBalanceMoves(reverseMoves, { allowArchived: true, allowMissing: true });
     if (isGuest()) {
       await deleteGuestExpense(id);
       cacheInvalidate('expenses');
       cacheInvalidate('accounts');
       return;
     }
-    try {
-      const { data, error } = await supabase.from('expenses').delete().eq('id', id).select('id');
-      if (error) throw new Error(error.message);
-      if (!data?.length) {
-        throw new Error(
-          'Could not delete this transaction. It may already be gone, or you may not have permission.'
-        );
+    if (existing) {
+      await deleteDeviceExpense(existing.user_id, id);
+      await enqueueDelete('expenses', id, existing.user_id);
+      const touched = [existing.account_id, existing.to_account_id].filter(Boolean) as string[];
+      const accounts = await listDeviceAccounts(existing.user_id, true);
+      for (const account of accounts) {
+        if (touched.includes(account.id)) await enqueuePut('accounts', account, existing.user_id);
       }
-    } catch (err) {
-      await undo();
-      throw err;
+      void requestSync(existing.user_id);
     }
     cacheInvalidate('expenses');
+    cacheInvalidate('accounts');
   } catch (err) {
-    if (existing && !opts.skipOfflineQueue && isNetworkError(err)) {
-      await enqueueDeleteExpense(existing.user_id, existing);
-      cacheInvalidate('expenses');
-      cacheInvalidate('accounts');
-      return;
-    }
+    await undo();
     throw err;
   }
 }
@@ -791,6 +725,17 @@ export function isLoanLedgerTx(item: { type?: string; category: string; loan_id?
 }
 
 export function transactionScreen(item: Expense): {
+  pathname: '/loan-form' | '/transaction-detail';
+  params: { id: string; mode?: string };
+} {
+  if (isLoanLedgerTx(item) && item.loan_id) {
+    return { pathname: '/loan-form', params: { id: item.loan_id, mode: 'edit' } };
+  }
+  return { pathname: '/transaction-detail', params: { id: item.id } };
+}
+
+/** Opens the editable form (from transaction detail Edit, etc.). */
+export function transactionEditScreen(item: Expense): {
   pathname: '/loan-form' | '/expense-form';
   params: { id: string; mode?: string };
 } {
@@ -813,6 +758,11 @@ export function displayedTxAmount(item: Expense): number {
     return roundMoney(Number(item.amount) + fee);
   }
   return roundMoney(Number(item.amount));
+}
+
+/** Home feed: hide opening/closing and balance corrections so empty Home stays a journal. */
+export function isHomeFeedTransaction(item: Expense): boolean {
+  return !isAccountLifecycleCategory(item.category) && !isBalanceAdjustmentCategory(item.category);
 }
 
 export function spendTotalOf(item: Expense): number {

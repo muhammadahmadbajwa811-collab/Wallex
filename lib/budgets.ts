@@ -1,19 +1,42 @@
-import { endOfMonth, format } from 'date-fns';
+import { addDays, endOfMonth, format, startOfDay } from 'date-fns';
 
-import type { Budget, RecurringRule } from '@/types/expense';
+import type { Budget, Expense, RecurringRule } from '@/types/expense';
 import { isFixedBudgetCategory } from '@/constants/Categories';
 import { clampDayOfMonth, shouldPostToday } from '@/lib/calendar';
 import { getAccount, roundMoney } from '@/lib/accounts';
-import { createExpense } from '@/lib/expenses';
-import { isGuest } from '@/lib/guest';
+import { createExpense, listExpensesInRange } from '@/lib/expenses';
+import {
+  deleteDeviceBudget,
+  deleteDeviceBudgetByKey,
+  deleteDeviceRecurring,
+  listDeviceBudgets,
+  listDeviceRecurring,
+  upsertDeviceBudget,
+  upsertDeviceRecurring,
+} from '@/lib/deviceLedger';
+import { isGuest, isGuestUserId } from '@/lib/guest';
+import { newUuid } from '@/lib/ids';
 import {
   deleteGuestBudgetByKey,
   listGuestBudgets,
   upsertGuestBudget,
 } from '@/lib/localLedger';
 import { isNetworkError } from '@/lib/network';
-import { loadBudgetSnapshot, persistBudgetSnapshot } from '@/lib/offline';
-import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
+import {
+  enqueueDelete,
+  enqueuePut,
+  ensureLocalHydrated,
+  loadBudgetSnapshot,
+  persistBudgetSnapshot,
+  requestSync,
+} from '@/lib/offline';
+import { cacheInvalidate, cacheSet, getSessionCacheUser } from '@/lib/sessionCache';
+import {
+  billingWindowForMonth,
+  findMatchingSubscriptionExpense,
+  findSubscriptionForExpense,
+  SUBSCRIPTION_MATCH_WINDOW_DAYS,
+} from '@/lib/subscriptionSync';
 import { supabase } from '@/lib/supabase';
 
 export function monthKey(date = new Date()) {
@@ -205,6 +228,37 @@ export async function getMonthlyBudget(userId: string, key = monthKey()): Promis
   return getBudgetByKey(userId, key, `budget:month:${userId}:${key}`);
 }
 
+async function writeSignedBudget(
+  userId: string,
+  month_key: string,
+  amount: number | null,
+  category: string | null,
+  existing?: Budget | null
+) {
+  if (amount == null || amount <= 0) {
+    if (existing?.id) {
+      await deleteDeviceBudget(userId, existing.id);
+      await enqueueDelete('budgets', existing.id, userId);
+    } else {
+      await deleteDeviceBudgetByKey(userId, month_key, category);
+    }
+    cacheInvalidate('budget');
+    void requestSync(userId);
+    return;
+  }
+  const row: Budget = {
+    id: existing?.id ?? newUuid(),
+    user_id: userId,
+    month_key,
+    amount: roundMoney(amount),
+    category,
+  };
+  await upsertDeviceBudget(userId, row);
+  await enqueuePut('budgets', row, userId);
+  cacheInvalidate('budget');
+  void requestSync(userId);
+}
+
 export async function upsertMonthlyBudget(userId: string, amount: number | null, key = monthKey()) {
   if (isGuest()) {
     if (amount == null || amount <= 0) {
@@ -217,30 +271,7 @@ export async function upsertMonthlyBudget(userId: string, amount: number | null,
     return;
   }
   const existing = await getMonthlyBudget(userId, key);
-  if (amount == null || amount <= 0) {
-    if (existing?.id) {
-      const { error } = await supabase.from('budgets').delete().eq('id', existing.id);
-      if (error) throw new Error(error.message);
-      cacheInvalidate('budget');
-    }
-    return;
-  }
-
-  if (existing?.id) {
-    const { error } = await supabase.from('budgets').update({ amount, category: '' }).eq('id', existing.id);
-    if (error) throw new Error(error.message);
-    cacheInvalidate('budget');
-    return;
-  }
-
-  const { error } = await supabase.from('budgets').insert({
-    user_id: userId,
-    month_key: key,
-    amount,
-    category: '',
-  });
-  if (error) throw new Error(error.message);
-  cacheInvalidate('budget');
+  await writeSignedBudget(userId, key, amount, '', existing);
 }
 
 async function getBudgetByKey(userId: string, key: string, cacheKey: string): Promise<Budget | null> {
@@ -251,41 +282,14 @@ async function getBudgetByKey(userId: string, key: string, cacheKey: string): Pr
       rows.find((b) => b.month_key === key && b.category == null);
     return cacheSet(cacheKey, row ?? null);
   }
-  try {
-    const primary = await supabase
-      .from('budgets')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('month_key', key)
-      .eq('category', '')
-      .maybeSingle();
-
-    if (!primary.error && primary.data) {
-      const mapped = mapBudget(primary.data as Record<string, unknown>, null);
-      void persistBudgetSnapshot([mapped], userId);
-      return cacheSet(cacheKey, mapped);
-    }
-
-    const fallback = await supabase
-      .from('budgets')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('month_key', key)
-      .is('category', null)
-      .maybeSingle();
-
-    if (fallback.error) throw new Error(fallback.error.message);
-    if (!fallback.data) return cacheSet(cacheKey, null);
-    const mapped = mapBudget(fallback.data as Record<string, unknown>, null);
-    void persistBudgetSnapshot([mapped], userId);
-    return cacheSet(cacheKey, mapped);
-  } catch (err) {
-    if (!isNetworkError(err)) throw err;
-    const snap = await loadBudgetSnapshot<Budget>(userId);
-    const row = snap.find((b) => b.month_key === key && !b.category) ?? null;
-    if (row || snap.length) return cacheSet(cacheKey, row);
-    throw err;
-  }
+  await ensureLocalHydrated(userId);
+  const rows = await listDeviceBudgets(userId);
+  const row =
+    rows.find((b) => b.month_key === key && !b.category) ??
+    rows.find((b) => b.month_key === key && b.category == null) ??
+    null;
+  void requestSync(userId);
+  return cacheSet(cacheKey, row);
 }
 
 /** Repeating daily or weekly spending cap (not tied to one calendar day/week). */
@@ -315,30 +319,7 @@ export async function upsertStandingBudget(
   }
   const key = standingBudgetKey(kind);
   const existing = await getStandingBudget(userId, kind);
-  if (amount == null || amount <= 0) {
-    if (existing?.id) {
-      const { error } = await supabase.from('budgets').delete().eq('id', existing.id);
-      if (error) throw new Error(error.message);
-      cacheInvalidate('budget');
-    }
-    return;
-  }
-
-  if (existing?.id) {
-    const { error } = await supabase.from('budgets').update({ amount, category: '' }).eq('id', existing.id);
-    if (error) throw new Error(error.message);
-    cacheInvalidate('budget');
-    return;
-  }
-
-  const { error } = await supabase.from('budgets').insert({
-    user_id: userId,
-    month_key: key,
-    amount,
-    category: '',
-  });
-  if (error) throw new Error(error.message);
-  cacheInvalidate('budget');
+  await writeSignedBudget(userId, key, amount, '', existing);
 }
 
 export async function listCategoryBudgets(userId: string, key = monthKey()): Promise<Budget[]> {
@@ -348,33 +329,12 @@ export async function listCategoryBudgets(userId: string, key = monthKey()): Pro
     );
     return cacheSet(`budget:cats:${userId}:${key}`, rows);
   }
-  try {
-    const { data, error } = await supabase
-      .from('budgets')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('month_key', key)
-      .not('category', 'is', null)
-      .neq('category', '');
-    if (error) throw new Error(error.message);
-    const rows = (data ?? [])
-      .map((row) => ({
-        id: String(row.id),
-        user_id: String(row.user_id),
-        month_key: String(row.month_key),
-        amount: Number(row.amount),
-        category: row.category == null ? null : String(row.category),
-      }))
-      .filter((row) => Boolean(row.category?.trim()));
-    void persistBudgetSnapshot(rows, userId);
-    return cacheSet(`budget:cats:${userId}:${key}`, rows);
-  } catch (err) {
-    if (!isNetworkError(err)) throw err;
-    const snap = (await loadBudgetSnapshot<Budget>(userId)).filter(
-      (row) => row.month_key === key && Boolean(row.category?.trim())
-    );
-    return cacheSet(`budget:cats:${userId}:${key}`, snap);
-  }
+  await ensureLocalHydrated(userId);
+  const rows = (await listDeviceBudgets(userId)).filter(
+    (row) => row.month_key === key && Boolean(row.category?.trim())
+  );
+  void requestSync(userId);
+  return cacheSet(`budget:cats:${userId}:${key}`, rows);
 }
 
 export async function upsertCategoryBudget(
@@ -388,17 +348,10 @@ export async function upsertCategoryBudget(
     cacheInvalidate('budget');
     return;
   }
-  const { error } = await supabase.from('budgets').upsert(
-    {
-      user_id: userId,
-      month_key: key,
-      amount,
-      category,
-    },
-    { onConflict: 'user_id,month_key,category' }
+  const existing = (await listDeviceBudgets(userId)).find(
+    (b) => b.month_key === key && b.category === category
   );
-  if (error) throw new Error(error.message);
-  cacheInvalidate('budget');
+  await writeSignedBudget(userId, key, amount, category, existing ?? null);
 }
 
 export async function deleteCategoryBudget(userId: string, category: string, key = monthKey()) {
@@ -407,39 +360,22 @@ export async function deleteCategoryBudget(userId: string, category: string, key
     cacheInvalidate('budget');
     return;
   }
-  const { error } = await supabase
-    .from('budgets')
-    .delete()
-    .eq('user_id', userId)
-    .eq('month_key', key)
-    .eq('category', category);
-  if (error) throw new Error(error.message);
-  cacheInvalidate('budget');
+  const existing = (await listDeviceBudgets(userId)).find(
+    (b) => b.month_key === key && b.category === category
+  );
+  await writeSignedBudget(userId, key, null, category, existing ?? null);
 }
 
 export async function listRecurring(): Promise<RecurringRule[]> {
   if (isGuest()) return cacheSet('recurring', [] as RecurringRule[]);
-  const { data, error } = await supabase
-    .from('recurring_rules')
-    .select('*')
-    .order('created_at', { ascending: false });
-  if (error) throw new Error(error.message);
-  return cacheSet(
-    'recurring',
-    (data ?? []).map((row) => ({
-      id: String(row.id),
-      user_id: String(row.user_id),
-      title: String(row.title),
-      amount: Number(row.amount),
-      category: String(row.category),
-      account_id: row.account_id == null ? null : String(row.account_id),
-      type: row.type as 'expense' | 'income',
-      day_of_month: Number(row.day_of_month),
-      active: Boolean(row.active),
-      last_generated_month: row.last_generated_month == null ? null : String(row.last_generated_month),
-      is_subscription: Boolean(row.is_subscription),
-    }))
-  );
+  const userId = getSessionCacheUser();
+  if (userId) {
+    await ensureLocalHydrated(userId);
+    const rows = await listDeviceRecurring(userId);
+    void requestSync(userId);
+    return cacheSet('recurring', rows);
+  }
+  return cacheSet('recurring', [] as RecurringRule[]);
 }
 
 export async function createRecurring(input: {
@@ -458,7 +394,8 @@ export async function createRecurring(input: {
   if (!input.account_id) {
     throw new Error('Choose an account for this rule.');
   }
-  const { error } = await supabase.from('recurring_rules').insert({
+  const rule: RecurringRule = {
+    id: newUuid(),
     user_id: input.userId,
     title: input.title.trim(),
     amount: input.amount,
@@ -466,9 +403,13 @@ export async function createRecurring(input: {
     account_id: input.account_id || null,
     type: input.type ?? 'expense',
     day_of_month: input.day_of_month,
+    active: true,
+    last_generated_month: null,
     is_subscription: input.is_subscription ?? false,
-  });
-  if (error) throw new Error(error.message);
+  };
+  await upsertDeviceRecurring(input.userId, rule);
+  await enqueuePut('recurring_rules', rule, input.userId);
+  void requestSync(input.userId);
   cacheInvalidate('recurring');
 }
 
@@ -480,6 +421,7 @@ export async function updateRecurring(input: {
   day_of_month: number;
   account_id?: string | null;
 }): Promise<void> {
+  if (isGuest()) throw new Error('Create an account to manage subscriptions.');
   const title = input.title.trim();
   if (!title) throw new Error('Enter a title.');
   if (!(input.amount > 0)) throw new Error('Enter a valid amount.');
@@ -489,31 +431,76 @@ export async function updateRecurring(input: {
   if (!input.account_id) {
     throw new Error('Choose an account for this rule.');
   }
-
-  const { error } = await supabase
-    .from('recurring_rules')
-    .update({
-      title,
-      amount: input.amount,
-      category: input.category,
-      day_of_month: input.day_of_month,
-      account_id: input.account_id || null,
-    })
-    .eq('id', input.id);
-  if (error) throw new Error(error.message);
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) throw new Error('Choose an account for this rule.');
+  const existing = (await listDeviceRecurring(userId)).find((r) => r.id === input.id);
+  if (!existing) throw new Error('Rule not found.');
+  const next: RecurringRule = {
+    ...existing,
+    title,
+    amount: input.amount,
+    category: input.category,
+    day_of_month: input.day_of_month,
+    account_id: input.account_id || null,
+  };
+  await upsertDeviceRecurring(userId, next);
+  await enqueuePut('recurring_rules', next, userId);
+  void requestSync(userId);
   cacheInvalidate('recurring');
 }
 
 export async function deleteRecurring(id: string): Promise<void> {
-  const { error } = await supabase.from('recurring_rules').delete().eq('id', id);
-  if (error) throw new Error(error.message);
+  if (isGuest()) return;
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return;
+  await deleteDeviceRecurring(userId, id);
+  await enqueueDelete('recurring_rules', id, userId);
+  void requestSync(userId);
   cacheInvalidate('recurring');
 }
 
 export async function setRecurringActive(id: string, active: boolean): Promise<void> {
-  const { error } = await supabase.from('recurring_rules').update({ active }).eq('id', id);
-  if (error) throw new Error(error.message);
+  if (isGuest()) return;
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return;
+  const existing = (await listDeviceRecurring(userId)).find((r) => r.id === id);
+  if (!existing) return;
+  const next = { ...existing, active };
+  await upsertDeviceRecurring(userId, next);
+  await enqueuePut('recurring_rules', next, userId);
+  void requestSync(userId);
   cacheInvalidate('recurring');
+}
+
+/** Mark a subscription cycle as settled for a month (no second auto-post). */
+export async function markRecurringCyclePaid(
+  ruleId: string,
+  paidMonthKey: string
+): Promise<void> {
+  if (isGuest()) return;
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return;
+  const existing = (await listDeviceRecurring(userId)).find((r) => r.id === ruleId);
+  if (!existing) return;
+  if (existing.last_generated_month === paidMonthKey) return;
+  const next = { ...existing, last_generated_month: paidMonthKey };
+  await upsertDeviceRecurring(userId, next);
+  await enqueuePut('recurring_rules', next, userId);
+  void requestSync(userId);
+  cacheInvalidate('recurring');
+}
+
+/**
+ * When a bank notification (or manual expense) matches a subscription in its
+ * billing window, mark that cycle paid so the schedule does not double-post.
+ */
+export async function linkExpenseToSubscriptions(expense: Expense): Promise<boolean> {
+  if (isGuest()) return false;
+  const rules = await listRecurring();
+  const hit = findSubscriptionForExpense(expense, rules);
+  if (!hit) return false;
+  await markRecurringCyclePaid(hit.rule.id, hit.window.monthKey);
+  return true;
 }
 
 let recurringProcessing: Promise<{ posted: number; skipped: string[] }> | null = null;
@@ -529,35 +516,64 @@ export async function processRecurringForCurrentMonth(
     const rules = await listRecurring();
     const active = rules.filter((r) => r.active && r.last_generated_month !== key);
     const today = new Date();
+    const todayKey = format(today, 'yyyy-MM-dd');
     let posted = 0;
     const skipped: string[] = [];
 
+    const year = today.getFullYear();
+    const month = today.getMonth() + 1;
+    const rangeStart = format(
+      addDays(startOfDay(today), -(SUBSCRIPTION_MATCH_WINDOW_DAYS + 5)),
+      'yyyy-MM-dd'
+    );
+    const rangeEnd = format(
+      addDays(startOfDay(today), SUBSCRIPTION_MATCH_WINDOW_DAYS + 5),
+      'yyyy-MM-dd'
+    );
+    const nearbyExpenses = active.some((r) => r.is_subscription)
+      ? await listExpensesInRange(rangeStart, rangeEnd).catch(() => [] as Expense[])
+      : [];
+
     for (const rule of active) {
-      // Bill day 31 → last day of short months (Netflix/Spotify style).
-      if (!shouldPostToday(rule.day_of_month, today)) continue;
-
-      const dueDay = clampDayOfMonth(today.getFullYear(), today.getMonth() + 1, rule.day_of_month);
-
       if (!rule.account_id) continue;
       const account = await getAccount(rule.account_id);
       if (!account || account.is_archived) continue;
+      if (rule.last_generated_month === key) continue;
 
-      // Claim this month first so concurrent home focuses cannot double-post.
-      const claim = await supabase
-        .from('recurring_rules')
-        .update({ last_generated_month: key })
-        .eq('id', rule.id)
-        .or(`last_generated_month.is.null,last_generated_month.neq.${key}`)
-        .select('id');
-      if (claim.error) throw new Error(claim.error.message);
-      if (!claim.data?.length) continue;
+      const dueDay = clampDayOfMonth(year, month, rule.day_of_month);
 
-      const spentAt = `${key}-${String(dueDay).padStart(2, '0')}`;
+      // Subscriptions: capture is preferred. Match early/late bank hits in a
+      // ±N day window; only fall back to auto-post after the window ends.
+      if (rule.is_subscription) {
+        const window = billingWindowForMonth(year, month, rule.day_of_month);
+        const matched = findMatchingSubscriptionExpense(rule, nearbyExpenses, window);
+        if (matched) {
+          const claimed = { ...rule, last_generated_month: key };
+          await upsertDeviceRecurring(userId, claimed);
+          await enqueuePut('recurring_rules', claimed, userId);
+          continue;
+        }
+        if (todayKey < window.windowStart) continue;
+        if (todayKey <= window.windowEnd) continue;
+        // Past window with no bank match → one scheduled fallback post.
+      } else if (!shouldPostToday(rule.day_of_month, today)) {
+        continue;
+      }
+
+      const claimed = { ...rule, last_generated_month: key };
+      await upsertDeviceRecurring(userId, claimed);
+      await enqueuePut('recurring_rules', claimed, userId);
+
+      const spentAt = rule.is_subscription
+        ? todayKey
+        : `${key}-${String(dueDay).padStart(2, '0')}`;
       try {
         await createExpense(userId, {
           amount: rule.amount,
           category: rule.category,
-          note: `Recurring: ${rule.title}`,
+          note: rule.is_subscription
+            ? `Subscription: ${rule.title}`
+            : `Recurring: ${rule.title}`,
           spent_at: spentAt,
           type: rule.type,
           account_id: rule.account_id,
@@ -567,10 +583,9 @@ export async function processRecurringForCurrentMonth(
         skipped.push(
           `${rule.title}: ${err instanceof Error ? err.message : 'Could not post this month'}`
         );
-        await supabase
-          .from('recurring_rules')
-          .update({ last_generated_month: rule.last_generated_month })
-          .eq('id', rule.id);
+        const rollback = { ...rule, last_generated_month: rule.last_generated_month };
+        await upsertDeviceRecurring(userId, rollback);
+        await enqueuePut('recurring_rules', rollback, userId);
       }
     }
     cacheInvalidate('recurring');

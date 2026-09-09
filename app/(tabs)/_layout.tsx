@@ -5,17 +5,20 @@ import type { ColorValue } from 'react-native';
 import { useClientOnlyValue } from '@/components/useClientOnlyValue';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
+import { APP_FONT_FAMILY } from '@/constants/Typography';
+import { useLanguage } from '@/lib/i18n';
 
 function TabIcon(props: {
   name: React.ComponentProps<typeof FontAwesome>['name'];
   color: ColorValue;
 }) {
-  return <FontAwesome size={22} style={{ marginBottom: -2 }} color={props.color as string} name={props.name} />;
+  return <FontAwesome size={22} style={{ marginBottom: 4 }} color={props.color as string} name={props.name} />;
 }
 
 export default function TabLayout() {
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme];
+  const { t } = useLanguage();
 
   return (
     <Tabs
@@ -26,28 +29,37 @@ export default function TabLayout() {
           backgroundColor: colors.card,
           borderTopColor: colors.border,
           borderTopWidth: 1,
-          height: 72,
-          paddingBottom: 12,
-          paddingTop: 10,
+          height: 80,
+          paddingBottom: 14,
+          paddingTop: 8,
           elevation: 16,
           shadowColor: '#000',
           shadowOpacity: 0.08,
           shadowRadius: 12,
           shadowOffset: { width: 0, height: -4 },
         },
+        tabBarItemStyle: {
+          paddingTop: 4,
+        },
         tabBarLabelStyle: {
           fontSize: 11,
           fontWeight: '700',
+          marginTop: 4,
+          fontFamily: APP_FONT_FAMILY,
         },
         headerStyle: { backgroundColor: colors.card },
         headerTintColor: colors.text,
+        headerTitleStyle: {
+          fontFamily: APP_FONT_FAMILY,
+          fontWeight: '700',
+        },
         headerShadowVisible: false,
         headerShown: useClientOnlyValue(false, false),
       }}>
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Home',
+          title: t('tabs.home'),
           headerShown: false,
           tabBarIcon: ({ color }) => <TabIcon name="home" color={color} />,
         }}
@@ -55,7 +67,7 @@ export default function TabLayout() {
       <Tabs.Screen
         name="accounts"
         options={{
-          title: 'Wallet',
+          title: t('tabs.wallet'),
           headerShown: false,
           tabBarIcon: ({ color }) => <TabIcon name="credit-card" color={color} />,
         }}
@@ -63,7 +75,7 @@ export default function TabLayout() {
       <Tabs.Screen
         name="loans"
         options={{
-          title: 'Loans',
+          title: t('tabs.loans'),
           headerShown: false,
           tabBarIcon: ({ color }) => <TabIcon name="handshake-o" color={color} />,
         }}
@@ -71,7 +83,7 @@ export default function TabLayout() {
       <Tabs.Screen
         name="summary"
         options={{
-          title: 'Stats',
+          title: t('tabs.stats'),
           headerShown: false,
           tabBarIcon: ({ color }) => <TabIcon name="bar-chart" color={color} />,
         }}
@@ -79,9 +91,9 @@ export default function TabLayout() {
       <Tabs.Screen
         name="settings"
         options={{
-          title: 'More',
+          title: t('tabs.settings'),
           headerShown: false,
-          tabBarIcon: ({ color }) => <TabIcon name="ellipsis-h" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon name="cog" color={color} />,
         }}
       />
     </Tabs>

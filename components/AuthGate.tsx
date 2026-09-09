@@ -3,6 +3,8 @@ import { useRouter, useSegments, useGlobalSearchParams, type Href } from 'expo-r
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { useAuth } from '@/lib/auth';
+import { loadSavedLanguage } from '@/lib/i18n';
+import { startTransactionCaptureBridge } from '@/lib/transactionCapture';
 import {
   clearOnboardingComplete,
   isOnboardingCompleteLocally,
@@ -10,7 +12,7 @@ import {
   subscribeOnboardingChange,
 } from '@/lib/onboarding';
 import { ensureProfile } from '@/lib/profiles';
-import { isWelcomeSeen, markWelcomeSeen } from '@/lib/welcome';
+import { markWelcomeSeen } from '@/lib/welcome';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 /**
@@ -26,16 +28,20 @@ export function AuthGate({ children }: { children: ReactNode }) {
     isOnboardingPreview() ||
     (Array.isArray(search.preview) ? search.preview[0] : search.preview) === '1';
   const [onboardingDone, setOnboardingDone] = useState<boolean | null>(null);
-  const [welcomeSeen, setWelcomeSeen] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    void loadSavedLanguage();
+  }, []);
+
+  useEffect(() => {
+    return startTransactionCaptureBridge(() =>
+      isGuest || !user?.id ? null : user.id
+    );
+  }, [user?.id, isGuest]);
 
   useEffect(() => {
     if (!user) {
       setOnboardingDone(null);
-      return;
-    }
-    if (isGuest) {
-      setOnboardingDone(true);
-      setWelcomeSeen(true);
       return;
     }
 
@@ -45,30 +51,22 @@ export function AuthGate({ children }: { children: ReactNode }) {
       try {
         const localDone = await isOnboardingCompleteLocally(user!.id);
         if (localDone) {
-          if (active) {
-            setOnboardingDone(true);
-            setWelcomeSeen(true);
-            void markWelcomeSeen(user!.id);
-          }
+          if (active) setOnboardingDone(true);
+          return;
+        }
+        if (isGuest) {
+          if (active) setOnboardingDone(false);
           return;
         }
         const profile = await ensureProfile(user!.id);
         if (active) {
           const done = profile?.onboarding_done ?? false;
           setOnboardingDone(done);
-          if (done) {
-            setWelcomeSeen(true);
-            void markWelcomeSeen(user!.id);
-          } else {
-            setWelcomeSeen(await isWelcomeSeen(user!.id));
-          }
+          if (done) void markWelcomeSeen(user!.id);
         }
       } catch {
-        // If profile table is missing, don't trap the user on welcome forever.
-        if (active) {
-          setOnboardingDone(true);
-          setWelcomeSeen(true);
-        }
+        // If profile table is missing, don't trap the user on setup forever.
+        if (active) setOnboardingDone(true);
       }
     }
 
@@ -86,7 +84,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (loading) return;
     if ((session || isGuest) && onboardingDone === null) return;
-    if (session && !isGuest && welcomeSeen === null) return;
 
     const root = segments[0];
     const inAuthGroup = root === '(auth)';
@@ -107,11 +104,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (isGuest && onIndex) {
-      router.replace('/(tabs)');
-      return;
-    }
-
     if (session && !onChangePassword) {
       void AsyncStorage.getItem('expense_tracker_password_recovery').then((flag) => {
         if (flag === '1') {
@@ -125,30 +117,38 @@ export function AuthGate({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (session && welcomeSeen === false && !onWelcome && !onOnboarding && !isGuest) {
-      router.replace('/welcome' as Href);
-      return;
-    }
-
-    if (session && onboardingDone === false && !onOnboarding && !onWelcome) {
+    if ((session || isGuest) && onboardingDone === false && !onOnboarding) {
       router.replace('/onboarding');
       return;
     }
 
-    if (session && onboardingDone === true && onOnboarding && !previewOnboarding) {
+    if ((session || isGuest) && onboardingDone === true && onOnboarding && !previewOnboarding) {
       router.replace('/(tabs)');
       return;
     }
 
-    if (session && onboardingDone === true && welcomeSeen && (inAuthGroup || onIndex || onWelcome)) {
+    if (
+      (session || isGuest) &&
+      onboardingDone === true &&
+      (inAuthGroup || onIndex || onWelcome)
+    ) {
       router.replace('/(tabs)');
     }
-  }, [session, loading, segments, router, configured, onboardingDone, previewOnboarding, isGuest, welcomeSeen]);
+  }, [
+    session,
+    loading,
+    segments,
+    router,
+    configured,
+    onboardingDone,
+    previewOnboarding,
+    isGuest,
+  ]);
 
   return <>{children}</>;
 }
 
-/** Used by Settings → View welcome slides */
+/** Used by Settings → How it works */
 export { clearOnboardingComplete };
 
 export function formatMonthLabel(value: string | Date) {

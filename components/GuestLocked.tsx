@@ -12,7 +12,7 @@ export function GuestLocked({
 }) {
   const router = useRouter();
   return (
-    <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 16 }}>
+    <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 24, paddingVertical: 24 }}>
       <EmptyState
         title={title}
         body={`${body} Guest mode is a separate sandbox on this phone — it never shows your real account.`}

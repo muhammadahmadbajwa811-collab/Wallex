@@ -5,6 +5,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import Colors from '@/constants/Colors';
+import { resolveAppTextStyle } from '@/constants/Typography';
 import { useColorScheme } from '@/components/useColorScheme';
 import { safeGoBack } from '@/lib/uiFeedback';
 
@@ -73,26 +74,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     marginBottom: 14,
   },
-  backText: {
+  backText: resolveAppTextStyle({
     color: '#fff',
     fontWeight: '700',
     fontSize: 14,
-  },
+  }),
   topRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 12,
   },
-  title: {
+  title: resolveAppTextStyle({
     color: '#fff',
     fontSize: 28,
     fontWeight: '800',
     letterSpacing: -0.3,
-  },
-  subtitle: {
+  }),
+  subtitle: resolveAppTextStyle({
     color: 'rgba(255,255,255,0.85)',
-    marginTop: 4,
+    marginTop: 10,
     fontSize: 14,
+    lineHeight: 20,
     fontWeight: '500',
-  },
+  }),
 });

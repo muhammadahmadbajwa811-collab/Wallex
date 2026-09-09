@@ -27,7 +27,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'cash',
     bg: '#FF6B5B',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/cash-wallet.png'),
+    logo: require('../assets/images/banks/cash-wallet.webp'),
   },
   {
     keys: ['jazzcash', 'jazz cash'],
@@ -36,7 +36,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'wallet',
     bg: '#E31C23',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/jazzcash.png'),
+    logo: require('../assets/images/banks/jazzcash.webp'),
   },
   {
     keys: ['easypaisa', 'easy paisa'],
@@ -45,7 +45,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'wallet',
     bg: '#00A651',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/easypaisa.png'),
+    logo: require('../assets/images/banks/easypaisa.webp'),
   },
   {
     keys: ['sadapay', 'sada pay'],
@@ -54,7 +54,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'wallet',
     bg: '#2CC4B0',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/sadapay.png'),
+    logo: require('../assets/images/banks/sadapay.webp'),
   },
   {
     keys: ['nayapay', 'naya pay'],
@@ -63,7 +63,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'wallet',
     bg: '#F04010',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/nayapay.png'),
+    logo: require('../assets/images/banks/nayapay.webp'),
   },
   {
     keys: ['hbl', 'habib bank'],
@@ -72,7 +72,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#00A58E',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/hbl.png'),
+    logo: require('../assets/images/banks/hbl.webp'),
   },
   {
     keys: ['ubl', 'united bank'],
@@ -81,7 +81,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#0A4A6E',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/ubl.png'),
+    logo: require('../assets/images/banks/ubl.webp'),
   },
   {
     keys: ['mcb'],
@@ -90,7 +90,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#1E4B9B',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/mcb.png'),
+    logo: require('../assets/images/banks/mcb.webp'),
   },
   {
     keys: ['allied bank', 'allied', 'abl'],
@@ -99,7 +99,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#F36F21',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/allied.png'),
+    logo: require('../assets/images/banks/allied.webp'),
   },
   {
     keys: ['meezan bank', 'meezan'],
@@ -108,7 +108,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#6B2D5B',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/meezan.png'),
+    logo: require('../assets/images/banks/meezan.webp'),
   },
   {
     keys: ['bank alfalah', 'alfalah'],
@@ -117,7 +117,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#D02020',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/alfalah.png'),
+    logo: require('../assets/images/banks/alfalah.webp'),
   },
   {
     keys: ['habib metro', 'habibmetropolitan', 'habib metro bank'],
@@ -126,7 +126,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#1B7A3D',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/habibmetro.png'),
+    logo: require('../assets/images/banks/habibmetro.webp'),
   },
   {
     keys: ['bank of punjab', 'bop'],
@@ -135,7 +135,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#9B1B30',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/bop.png'),
+    logo: require('../assets/images/banks/bop.webp'),
   },
   {
     keys: ['national bank', 'nbp', 'national bank (nbp)'],
@@ -144,7 +144,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#006633',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/nbp.png'),
+    logo: require('../assets/images/banks/nbp.webp'),
   },
   {
     keys: ['faysal bank', 'faysal'],
@@ -153,7 +153,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#0D7377',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/faysal.png'),
+    logo: require('../assets/images/banks/faysal.webp'),
   },
   {
     keys: ['askari bank', 'askari'],
@@ -162,7 +162,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#2E5AA8',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/askari.png'),
+    logo: require('../assets/images/banks/askari.webp'),
   },
   {
     keys: ['standard chartered', 'stanchart', 'scb'],
@@ -171,7 +171,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#0072CE',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/scb.png'),
+    logo: require('../assets/images/banks/scb.webp'),
   },
   {
     keys: ['soneri bank', 'soneri'],
@@ -180,7 +180,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#6B2D8A',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/soneri.png'),
+    logo: require('../assets/images/banks/soneri.webp'),
   },
   {
     keys: ['js bank', 'jsbank'],
@@ -189,7 +189,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#1E5BB8',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/jsbank.png'),
+    logo: require('../assets/images/banks/jsbank.webp'),
   },
   {
     keys: ['dubai islamic bank', 'dubai islamic', 'dib'],
@@ -198,7 +198,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#0B7A4B',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/dib.png'),
+    logo: require('../assets/images/banks/dib.webp'),
   },
   {
     keys: ['bankislami', 'bank islami'],
@@ -207,7 +207,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#1E5AA8',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/bankislami.png'),
+    logo: require('../assets/images/banks/bankislami.webp'),
   },
   {
     keys: ['bml', 'bank makramah', 'makramah', 'summit bank', 'summit'],
@@ -216,7 +216,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#B8953A',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/bml.png'),
+    logo: require('../assets/images/banks/bml.webp'),
   },
   {
     keys: ['first women bank', 'fwbl', 'women bank'],
@@ -225,7 +225,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#C2185B',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/fwbl.png'),
+    logo: require('../assets/images/banks/fwbl.webp'),
   },
   {
     keys: ['al baraka', 'albaraka'],
@@ -234,7 +234,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     kind: 'bank',
     bg: '#E85D04',
     fg: '#FFFFFF',
-    logo: require('../assets/images/banks/albaraka.png'),
+    logo: require('../assets/images/banks/albaraka.webp'),
   },
 ];
 
@@ -265,13 +265,14 @@ export function resolveAccountBrand(
   kind?: AccountKind
 ): {
   short: string;
+  label: string;
   bg: string;
   fg: string;
   kind: AccountKind;
   matched: boolean;
   logo?: ImageSourcePropType;
 } {
-  const n = normalize(name);
+  const n = normalize(name ?? '');
 
   let best: AccountBrand | null = null;
   let bestLen = -1;
@@ -287,6 +288,7 @@ export function resolveAccountBrand(
   if (best) {
     return {
       short: best.short,
+      label: best.label,
       bg: best.bg,
       fg: best.fg,
       kind: best.kind,
@@ -295,9 +297,10 @@ export function resolveAccountBrand(
     };
   }
 
+  const safeName = (name ?? '').trim() || 'Account';
   const fallbackKind = kind ?? 'custom';
   const fb = KIND_FALLBACK[fallbackKind];
-  const initials = name
+  const initials = safeName
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
@@ -306,6 +309,7 @@ export function resolveAccountBrand(
 
   return {
     short: initials || fb.short,
+    label: safeName,
     bg: fb.bg,
     fg: fb.fg,
     kind: fallbackKind,

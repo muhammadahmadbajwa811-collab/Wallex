@@ -1,5 +1,5 @@
 import { LinearGradient } from 'expo-linear-gradient';
-import { Link, useRouter } from 'expo-router';
+import { Link, useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
   Keyboard,
@@ -20,13 +20,20 @@ import { GoogleAuthButton } from '@/components/GoogleAuthButton';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
+import { isOnboardingCompleteLocally } from '@/lib/onboarding';
 import { supabase } from '@/lib/supabase';
 import { showMessage } from '@/lib/uiFeedback';
+import { GUEST_USER_ID } from '@/lib/guest';
+import { useLanguage } from '@/lib/i18n';
 
 export default function LoginScreen() {
   const colors = Colors[useColorScheme()];
+  const { t } = useLanguage();
   const { signIn, configured, enterGuestMode } = useAuth();
   const router = useRouter();
+  const params = useLocalSearchParams<{ mode?: string | string[] }>();
+  const modeParam = Array.isArray(params.mode) ? params.mode[0] : params.mode;
+  const [pane, setPane] = useState<'entry' | 'login'>(modeParam === 'login' ? 'login' : 'entry');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +71,8 @@ export default function LoginScreen() {
     setGuestLoading(true);
     try {
       await enterGuestMode();
-      router.replace('/(tabs)');
+      const onboarded = await isOnboardingCompleteLocally(GUEST_USER_ID);
+      router.replace(onboarded ? '/(tabs)' : '/onboarding');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not start guest mode.');
     } finally {
@@ -98,90 +106,123 @@ export default function LoginScreen() {
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
             style={styles.hero}>
-            <Text style={styles.brand}>Expense Tracker</Text>
-            <Text style={styles.heroText}>
-              Track spending, income, accounts, and loans — all in one place.
-            </Text>
+            <Text style={styles.brand}>{t('auth.brand')}</Text>
+            <Text style={styles.heroText}>{t('auth.hero')}</Text>
           </LinearGradient>
         </FadeInView>
 
         <SlideUpView delay={80}>
-          <View style={styles.form}>
-            <Title>Welcome back</Title>
-            <Subtitle>Log in to sync your data securely in the cloud.</Subtitle>
+          {pane === 'entry' ? (
+            <View style={styles.form}>
+              <Title>{t('auth.entry.title')}</Title>
+              <Subtitle>{t('auth.entry.subtitle')}</Subtitle>
 
-            {!configured ? (
-              <View
-                style={[
-                  styles.banner,
-                  { backgroundColor: colors.primarySoft, borderColor: colors.primary },
-                ]}>
-                <Text style={{ color: colors.primaryDark, fontWeight: '600' }}>
-                  Add your Supabase URL and anon key to `.env` (see `.env.example`), then restart
-                  Expo.
+              {!configured ? (
+                <View
+                  style={[
+                    styles.banner,
+                    { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                  ]}>
+                  <Text style={{ color: colors.primaryDark, fontWeight: '600' }}>
+                    Add your Supabase URL and anon key to `.env` (see `.env.example`), then restart
+                    Expo.
+                  </Text>
+                </View>
+              ) : null}
+
+              <ErrorText message={error} />
+              <ButtonStack>
+                <PrimaryButton
+                  label={t('auth.continueGuest')}
+                  onPress={onGuest}
+                  loading={guestLoading}
+                  gradient
+                />
+                <PrimaryButton
+                  label={t('auth.haveAccount')}
+                  onPress={() => setPane('login')}
+                  variant="ghost"
+                />
+                <PrimaryButton
+                  label={t('auth.createAccount')}
+                  onPress={() => router.push('/(auth)/signup')}
+                  variant="ghost"
+                />
+              </ButtonStack>
+              <Text style={[styles.guestHint, { color: colors.textMuted }]}>
+                {t('auth.guestHint')}
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.form}>
+              <Pressable onPress={() => setPane('entry')} hitSlop={10} style={styles.back}>
+                <Text style={{ color: colors.primary, fontWeight: '700' }}>{t('auth.back')}</Text>
+              </Pressable>
+              <Title>{t('auth.login.title')}</Title>
+              <Subtitle>{t('auth.login.subtitle')}</Subtitle>
+
+              {!configured ? (
+                <View
+                  style={[
+                    styles.banner,
+                    { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                  ]}>
+                  <Text style={{ color: colors.primaryDark, fontWeight: '600' }}>
+                    Add your Supabase URL and anon key to `.env` (see `.env.example`), then restart
+                    Expo.
+                  </Text>
+                </View>
+              ) : null}
+
+              <Label>{t('auth.email')}</Label>
+              <Field
+                autoCapitalize="none"
+                autoComplete="email"
+                textContentType="emailAddress"
+                keyboardType="email-address"
+                value={email}
+                onChangeText={setEmail}
+                placeholder={t('auth.emailPlaceholder')}
+                returnKeyType="next"
+              />
+
+              <Label>{t('auth.password')}</Label>
+              <Field
+                secureTextEntry
+                autoComplete="password"
+                textContentType="password"
+                value={password}
+                onChangeText={setPassword}
+                placeholder={t('auth.passwordPlaceholder')}
+                returnKeyType="done"
+                onSubmitEditing={onSubmit}
+              />
+
+              <Pressable
+                onPress={() => {
+                  setResetEmail(email);
+                  setForgotOpen(true);
+                }}
+                style={styles.forgot}>
+                <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                  {t('auth.forgotPassword')}
                 </Text>
-              </View>
-            ) : null}
+              </Pressable>
 
-            <Label>Email</Label>
-            <Field
-              autoCapitalize="none"
-              autoComplete="email"
-              textContentType="emailAddress"
-              keyboardType="email-address"
-              value={email}
-              onChangeText={setEmail}
-              placeholder="you@email.com"
-              returnKeyType="next"
-            />
+              <ErrorText message={error} />
+              <ButtonStack>
+                <PrimaryButton label={t('auth.logIn')} onPress={onSubmit} loading={loading} gradient />
+              </ButtonStack>
+              <GoogleAuthButton onError={setError} />
 
-            <Label>Password</Label>
-            <Field
-              secureTextEntry
-              autoComplete="password"
-              textContentType="password"
-              value={password}
-              onChangeText={setPassword}
-              placeholder="Your password"
-              returnKeyType="done"
-              onSubmitEditing={onSubmit}
-            />
-
-            <Pressable
-              onPress={() => {
-                setResetEmail(email);
-                setForgotOpen(true);
-              }}
-              style={styles.forgot}>
-              <Text style={{ color: colors.primary, fontWeight: '700' }}>Forgot password?</Text>
-            </Pressable>
-
-            <ErrorText message={error} />
-            <ButtonStack>
-            <PrimaryButton label="Log in" onPress={onSubmit} loading={loading} gradient />
-            </ButtonStack>
-            <GoogleAuthButton onError={setError} />
-            <ButtonStack>
-            <PrimaryButton
-              label="Continue as guest"
-              onPress={onGuest}
-              loading={guestLoading}
-              variant="ghost"
-            />
-            </ButtonStack>
-            <Text style={[styles.guestHint, { color: colors.textMuted }]}>
-              Guest data stays on this phone (up to 60 transactions, one cash wallet, and one bank
-              or mobile account). Create an account later to keep it. Uninstalling the app deletes
-              guest data.
-            </Text>
-
-            <Text style={[styles.footer, { color: colors.textMuted }]}>
-              New here?{' '}
-              <Link href="/(auth)/signup" style={{ color: colors.primary, fontWeight: '700' }}>
-                Create an account
-              </Link>
-            </Text>
-          </View>
+              <Text style={[styles.footer, { color: colors.textMuted }]}>
+                {t('auth.newHere')}{' '}
+                <Link href="/(auth)/signup" style={{ color: colors.primary, fontWeight: '700' }}>
+                  {t('auth.createAccount')}
+                </Link>
+              </Text>
+            </View>
+          )}
         </SlideUpView>
       </KeyboardScreen>
 
@@ -245,7 +286,12 @@ const styles = StyleSheet.create({
   },
   form: {
     paddingHorizontal: 24,
-    paddingTop: 28,
+    paddingTop: 32,
+  },
+  back: {
+    alignSelf: 'flex-start',
+    marginBottom: 12,
+    paddingVertical: 4,
   },
   banner: {
     borderWidth: 1,
@@ -256,19 +302,21 @@ const styles = StyleSheet.create({
   },
   forgot: {
     alignSelf: 'flex-end',
-    marginTop: -8,
-    marginBottom: 8,
-    padding: 4,
+    marginTop: 4,
+    marginBottom: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
   },
   footer: {
-    marginTop: 18,
+    marginTop: 22,
     textAlign: 'center',
     fontSize: 15,
+    lineHeight: 22,
   },
   guestHint: {
-    marginTop: 10,
+    marginTop: 20,
     fontSize: 13,
-    lineHeight: 18,
+    lineHeight: 20,
     textAlign: 'center',
   },
   modalBackdrop: {
@@ -289,7 +337,7 @@ const styles = StyleSheet.create({
   },
   modalCancel: {
     alignItems: 'center',
-    marginTop: 12,
-    padding: 8,
+    marginTop: 8,
+    paddingVertical: 14,
   },
 });

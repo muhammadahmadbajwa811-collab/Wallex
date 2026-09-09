@@ -1,5 +1,5 @@
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
   Keyboard,
@@ -110,7 +110,7 @@ export default function VerifyEmailScreen() {
       inputRefs.current[0]?.focus();
       return;
     }
-    router.replace('/welcome' as Href);
+    router.replace('/onboarding');
   }
 
   async function onResend() {
@@ -234,7 +234,7 @@ const styles = StyleSheet.create({
   },
   heroTitle: { color: '#fff', fontSize: 28, fontWeight: '800' },
   heroSub: { color: 'rgba(255,255,255,0.9)', fontSize: 15, marginTop: 8 },
-  form: { paddingHorizontal: 24, paddingTop: 28 },
+  form: { paddingHorizontal: 24, paddingTop: 32 },
   label: { fontSize: 14, fontWeight: '600', marginBottom: 12, marginTop: 8 },
   otpRow: {
     flexDirection: 'row',
@@ -252,7 +252,7 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: '800',
   },
-  resendBlock: { alignItems: 'center', marginTop: 18 },
+  resendBlock: { alignItems: 'center', marginTop: 16 },
   timerChip: {
     alignItems: 'center',
     paddingVertical: 12,
@@ -267,13 +267,13 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     letterSpacing: 1,
   },
-  resend: { alignItems: 'center', padding: 10 },
+  resend: { alignItems: 'center', paddingVertical: 14, paddingHorizontal: 12 },
   hint: {
     textAlign: 'center',
     fontSize: 12,
     lineHeight: 18,
-    marginTop: 14,
+    marginTop: 20,
     paddingHorizontal: 8,
   },
-  back: { alignItems: 'center', marginTop: 10, padding: 8 },
+  back: { alignItems: 'center', marginTop: 16, paddingVertical: 12 },
 });

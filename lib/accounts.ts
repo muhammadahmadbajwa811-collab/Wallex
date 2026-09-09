@@ -1,5 +1,14 @@
 import type { Account, AccountKind } from '@/constants/Banks';
+import {
+  applyDeviceBalanceDelta,
+  deleteDeviceAccount,
+  getDeviceAccount,
+  listDeviceAccounts,
+  upsertDeviceAccount,
+  upsertDeviceExpense,
+} from '@/lib/deviceLedger';
 import { isGuest } from '@/lib/guest';
+import { newUuid } from '@/lib/ids';
 import { roundMoney } from '@/lib/ledgerMath';
 import {
   applyGuestBalanceDelta,
@@ -14,12 +23,17 @@ import {
 } from '@/lib/localLedger';
 import { isNetworkError } from '@/lib/network';
 import {
+  enqueueDelete,
+  enqueuePut,
+  ensureLocalHydrated,
   loadAccountSnapshot,
   mergeLiveAccounts,
   persistAccountSnapshot,
+  requestSync,
 } from '@/lib/offline';
-import { cacheGet, cacheInvalidate, cacheSet } from '@/lib/sessionCache';
+import { cacheGet, cacheInvalidate, cacheSet, getSessionCacheUser } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
+import type { Expense } from '@/types/expense';
 
 export { roundMoney };
 
@@ -71,6 +85,13 @@ export async function listAccounts(includeArchived = false): Promise<Account[]> 
     const rows = await listGuestAccounts(includeArchived);
     return cacheSet(`accounts:${includeArchived}`, rows);
   }
+  const userId = getSessionCacheUser();
+  if (userId) {
+    await ensureLocalHydrated(userId);
+    const rows = await listDeviceAccounts(userId, includeArchived);
+    void requestSync(userId);
+    return cacheSet(`accounts:${includeArchived}`, rows);
+  }
   try {
     let query = supabase.from('accounts').select('*').order('created_at', { ascending: true });
     if (!includeArchived) query = query.eq('is_archived', false);
@@ -87,7 +108,7 @@ export async function listAccounts(includeArchived = false): Promise<Account[]> 
       includeArchived ? snap : snap.filter((a) => !a.is_archived)
     );
     if (merged.length || snap.length) return cacheSet(`accounts:${includeArchived}`, merged);
-    throw err;
+    return cacheSet(`accounts:${includeArchived}`, merged);
   }
 }
 
@@ -113,43 +134,21 @@ export async function createAccount(input: {
     cacheInvalidate('expenses');
     return account;
   }
-  const holder = input.holderName?.trim() || null;
-  const payload: Record<string, unknown> = {
+  const now = new Date().toISOString();
+  const account: Account = {
+    id: newUuid(),
     user_id: input.userId,
     name: input.name.trim(),
     kind: input.kind,
     balance: roundMoney(input.balance ?? 0),
-    holder_name: holder,
+    is_archived: false,
+    holder_name: input.holderName?.trim() || null,
     is_savings: Boolean(input.isSavings),
     icon_path: input.iconPath?.trim() || null,
+    created_at: now,
   };
-
-  let { data, error } = await supabase.from('accounts').insert(payload).select('*').single();
-  if (error && isMissingIconColumn(error.message) && input.iconPath) {
-    throw new Error(
-      'Custom account icons need a database update. Run schema_v14_account_icon.sql in the Supabase SQL Editor, then try again.'
-    );
-  }
-  if (error && isMissingSavingsColumn(error.message) && input.isSavings) {
-    throw new Error(
-      'Savings accounts need a database update. Run schema_v12_savings.sql in the Supabase SQL Editor, then try again.'
-    );
-  }
-  if (error && (isMissingHolderColumn(error.message) || isMissingSavingsColumn(error.message) || isMissingIconColumn(error.message))) {
-    dropUnknownAccountColumns(payload, error.message);
-    const retry = await supabase.from('accounts').insert(payload).select('*').single();
-    data = retry.data;
-    error = retry.error;
-    if (error && (isMissingHolderColumn(error.message) || isMissingSavingsColumn(error.message) || isMissingIconColumn(error.message))) {
-      dropUnknownAccountColumns(payload, error.message);
-      const retry2 = await supabase.from('accounts').insert(payload).select('*').single();
-      data = retry2.data;
-      error = retry2.error;
-    }
-  }
-  if (error) throw new Error(error.message);
-  cacheInvalidate('accounts');
-  const account = mapAccount(data as Record<string, unknown>);
+  await upsertDeviceAccount(input.userId, account);
+  await enqueuePut('accounts', account, input.userId);
   await logAccountLifecycle({
     userId: input.userId,
     accountId: account.id,
@@ -157,11 +156,20 @@ export async function createAccount(input: {
     amount: account.balance,
     name: account.name,
   }).catch(() => undefined);
+  void requestSync(input.userId);
+  cacheInvalidate('accounts');
+  cacheInvalidate('expenses');
   return account;
 }
 
 export async function getAccount(id: string): Promise<Account | null> {
   if (isGuest()) return getGuestAccount(id);
+  const userId = getSessionCacheUser();
+  if (userId) {
+    await ensureLocalHydrated(userId);
+    const local = await getDeviceAccount(userId, id);
+    if (local) return local;
+  }
   try {
     const { data, error } = await supabase.from('accounts').select('*').eq('id', id).maybeSingle();
     if (error) throw new Error(error.message);
@@ -190,37 +198,19 @@ export async function updateAccount(input: {
   }
   const name = input.name.trim();
   if (!name) throw new Error('Enter an account name.');
-
-  const payload: Record<string, unknown> = {
+  const existing = await getAccount(input.id);
+  if (!existing) throw new Error('Account not found.');
+  const next: Account = {
+    ...existing,
     name,
     kind: input.kind,
     holder_name: input.holderName?.trim() || null,
     is_savings: Boolean(input.isSavings),
+    icon_path: input.iconPath !== undefined ? input.iconPath?.trim() || null : existing.icon_path,
   };
-  if (input.iconPath !== undefined) payload.icon_path = input.iconPath?.trim() || null;
-
-  let { error } = await supabase.from('accounts').update(payload).eq('id', input.id);
-  if (error && isMissingIconColumn(error.message) && input.iconPath) {
-    throw new Error(
-      'Custom account icons need a database update. Run schema_v14_account_icon.sql in the Supabase SQL Editor, then try again.'
-    );
-  }
-  if (error && isMissingSavingsColumn(error.message) && input.isSavings) {
-    throw new Error(
-      'Savings accounts need a database update. Run schema_v12_savings.sql in the Supabase SQL Editor, then try again.'
-    );
-  }
-  if (error && (isMissingHolderColumn(error.message) || isMissingSavingsColumn(error.message) || isMissingIconColumn(error.message))) {
-    dropUnknownAccountColumns(payload, error.message);
-    const retry = await supabase.from('accounts').update(payload).eq('id', input.id);
-    error = retry.error;
-    if (error && (isMissingHolderColumn(error.message) || isMissingSavingsColumn(error.message) || isMissingIconColumn(error.message))) {
-      dropUnknownAccountColumns(payload, error.message);
-      const retry2 = await supabase.from('accounts').update(payload).eq('id', input.id);
-      error = retry2.error;
-    }
-  }
-  if (error) throw new Error(error.message);
+  await upsertDeviceAccount(existing.user_id, next);
+  await enqueuePut('accounts', next, existing.user_id);
+  void requestSync(existing.user_id);
   cacheInvalidate('accounts');
 }
 
@@ -234,8 +224,12 @@ export async function updateAccountBalance(id: string, balance: number): Promise
     cacheInvalidate('accounts');
     return;
   }
-  const { error } = await supabase.from('accounts').update({ balance: roundMoney(balance) }).eq('id', id);
-  if (error) throw new Error(error.message);
+  const account = await getAccount(id);
+  if (!account) throw new Error('Account not found.');
+  const next = { ...account, balance: roundMoney(balance) };
+  await upsertDeviceAccount(account.user_id, next);
+  await enqueuePut('accounts', next, account.user_id);
+  void requestSync(account.user_id);
   cacheInvalidate('accounts');
 }
 
@@ -274,36 +268,12 @@ export async function adjustAccountBalance(
     cacheInvalidate('accounts');
     return;
   }
-  const { data, error } = await supabase
-    .from('accounts')
-    .select('balance, is_archived')
-    .eq('id', id)
-    .maybeSingle();
-  if (error) throw new Error(error.message);
-  if (!data) {
-    if (opts.allowMissing) return;
-    throw new Error('Account not found.');
-  }
-  if (data.is_archived && !opts.allowArchived) {
-    throw new Error('This account is archived. Restore it before using it.');
-  }
-  const current = roundMoney(Number(data.balance));
-  const next = roundMoney(current + delta);
-  if (next < -0.001) {
-    throw new Error(`Insufficient balance. Available ${current.toFixed(2)}.`);
-  }
-  const { data: updated, error: updateError } = await supabase
-    .from('accounts')
-    .update({ balance: next })
-    .eq('id', id)
-    .eq('balance', data.balance)
-    .select('id');
-  if (updateError) throw new Error(updateError.message);
-  if (!updated?.length) {
-    if ((opts.retries ?? 0) < 1) {
-      return adjustAccountBalance(id, delta, { ...opts, retries: (opts.retries ?? 0) + 1 });
-    }
-    throw new Error('Balance changed. Try again.');
+  const userId = getSessionCacheUser();
+  if (!userId) throw new Error('Account not found.');
+  const next = await applyDeviceBalanceDelta(userId, id, delta, opts);
+  if (next) {
+    await enqueuePut('accounts', next, userId);
+    void requestSync(userId);
   }
   cacheInvalidate('accounts');
 }
@@ -353,8 +323,10 @@ export async function archiveAccount(id: string): Promise<void> {
     cacheInvalidate('accounts');
     return;
   }
-  const { error } = await supabase.from('accounts').update({ is_archived: true }).eq('id', id);
-  if (error) throw new Error(error.message);
+  const next = { ...account, is_archived: true };
+  await upsertDeviceAccount(account.user_id, next);
+  await enqueuePut('accounts', next, account.user_id);
+  void requestSync(account.user_id);
   cacheInvalidate('accounts');
 }
 
@@ -364,8 +336,12 @@ export async function unarchiveAccount(id: string): Promise<void> {
     cacheInvalidate('accounts');
     return;
   }
-  const { error } = await supabase.from('accounts').update({ is_archived: false }).eq('id', id);
-  if (error) throw new Error(error.message);
+  const account = await getAccount(id);
+  if (!account) throw new Error('Account not found.');
+  const next = { ...account, is_archived: false };
+  await upsertDeviceAccount(account.user_id, next);
+  await enqueuePut('accounts', next, account.user_id);
+  void requestSync(account.user_id);
   cacheInvalidate('accounts');
 }
 
@@ -391,8 +367,8 @@ export async function deleteAccount(id: string, userId?: string): Promise<void> 
     }
     return;
   }
-  const { error } = await supabase.from('accounts').delete().eq('id', id);
-  if (error) throw new Error(error.message);
+  await deleteDeviceAccount(account.user_id, id);
+  await enqueueDelete('accounts', id, account.user_id);
   cacheInvalidate('accounts');
   if (userId) {
     await logAccountLifecycle({
@@ -403,6 +379,7 @@ export async function deleteAccount(id: string, userId?: string): Promise<void> 
       name: account.name,
     }).catch(() => undefined);
   }
+  void requestSync(account.user_id);
 }
 
 /** Ledger row that does not change balances (opening/closing an account). */
@@ -424,21 +401,28 @@ async function logAccountLifecycle(input: {
     return;
   }
   const opened = input.kind === 'opened';
-  const row: Record<string, unknown> = {
+  const now = new Date().toISOString();
+  const expense: Expense = {
+    id: newUuid(),
     user_id: input.userId,
     amount: roundMoney(Math.abs(input.amount)),
     category: opened ? 'Account opened' : 'Account closed',
     note: opened ? `Opened ${input.name}` : `Closed ${input.name}`,
     spent_at: todayKey(),
+    spent_time: null,
+    created_at: now,
     type: 'transfer',
     account_id: input.accountId,
     to_account_id: null,
+    receipt_path: null,
+    counterparty_name: null,
+    counterparty_bank: null,
+    loan_id: null,
+    fee_amount: 0,
+    count_in_budget: false,
   };
-  let { error } = await supabase.from('expenses').insert(row);
-  if (error && /amount/i.test(error.message) && Number(row.amount) === 0) {
-    return;
-  }
-  if (error) throw new Error(error.message);
+  await upsertDeviceExpense(input.userId, expense);
+  await enqueuePut('expenses', expense, input.userId);
   cacheInvalidate('expenses');
 }
 
@@ -475,26 +459,43 @@ export async function reconcileAccountBalance(input: {
     to_account_id: null,
   };
   if (isGuest()) {
-    await addGuestExpense(input.userId, payload);
-    cacheInvalidate('expenses');
+    try {
+      await addGuestExpense(input.userId, payload);
+      cacheInvalidate('expenses');
+    } catch (err) {
+      await undo();
+      throw err;
+    }
     return;
   }
-  const { error } = await supabase.from('expenses').insert({
+  const expense: Expense = {
+    id: newUuid(),
     user_id: input.userId,
-    ...payload,
-  });
-  if (error) {
+    amount: payload.amount,
+    category: payload.category,
+    note: payload.note,
+    spent_at: payload.spent_at,
+    spent_time: null,
+    created_at: new Date().toISOString(),
+    type: payload.type,
+    account_id: payload.account_id,
+    to_account_id: payload.to_account_id,
+    receipt_path: null,
+    counterparty_name: null,
+    counterparty_bank: null,
+    loan_id: null,
+    fee_amount: 0,
+    count_in_budget: false,
+  };
+  try {
+    await upsertDeviceExpense(input.userId, expense);
+    await enqueuePut('expenses', expense, input.userId);
+    void requestSync(input.userId);
+    cacheInvalidate('expenses');
+  } catch (err) {
     await undo();
-    if (isNetworkError(error)) {
-      const { enqueueCreateExpense } = await import('@/lib/offline');
-      await enqueueCreateExpense(input.userId, payload);
-      cacheInvalidate('expenses');
-      cacheInvalidate('accounts');
-      return;
-    }
-    throw new Error(error.message);
+    throw err;
   }
-  cacheInvalidate('expenses');
 }
 
 export async function transferBetweenAccounts(input: {
@@ -536,38 +537,44 @@ export async function transferBetweenAccounts(input: {
     to_account_id: input.toId,
   };
   if (isGuest()) {
-    await addGuestExpense(input.userId, insertPayload);
-    cacheInvalidate('expenses');
+    try {
+      await addGuestExpense(input.userId, insertPayload);
+      cacheInvalidate('expenses');
+    } catch (err) {
+      await undo();
+      throw err;
+    }
     return;
   }
 
-  const payload: Record<string, unknown> = {
+  const expense: Expense = {
+    id: newUuid(),
     user_id: input.userId,
-    ...insertPayload,
+    amount: insertPayload.amount,
+    category: insertPayload.category,
+    note: insertPayload.note,
+    spent_at: insertPayload.spent_at,
+    spent_time: null,
+    created_at: new Date().toISOString(),
+    type: insertPayload.type,
+    account_id: insertPayload.account_id,
+    to_account_id: insertPayload.to_account_id,
+    receipt_path: null,
+    counterparty_name: null,
+    counterparty_bank: null,
+    loan_id: null,
+    fee_amount: insertPayload.fee_amount,
+    count_in_budget: false,
   };
-  let { error } = await supabase.from('expenses').insert(payload);
-  if (error && /fee_amount/i.test(error.message)) {
-    if (fee > 0) {
-      await undo();
-      throw new Error(
-        'Bank fees need a database update. Run schema_v21_bank_fee.sql in the Supabase SQL Editor, then try again.'
-      );
-    }
-    delete payload.fee_amount;
-    ({ error } = await supabase.from('expenses').insert(payload));
-  }
-  if (error) {
+  try {
+    await upsertDeviceExpense(input.userId, expense);
+    await enqueuePut('expenses', expense, input.userId);
+    void requestSync(input.userId);
+    cacheInvalidate('expenses');
+  } catch (err) {
     await undo();
-    if (isNetworkError(error)) {
-      const { enqueueCreateExpense } = await import('@/lib/offline');
-      await enqueueCreateExpense(input.userId, insertPayload);
-      cacheInvalidate('expenses');
-      cacheInvalidate('accounts');
-      return;
-    }
-    throw new Error(error.message);
+    throw err;
   }
-  cacheInvalidate('expenses');
 }
 
 export function totalBalance(accounts: Account[]): number {
@@ -613,30 +620,42 @@ export function savingsFlagMap(accounts: Account[]): Record<string, boolean> {
 }
 
 export async function uploadAccountIcon(userId: string, localUri: string): Promise<string> {
-  const response = await fetch(localUri);
-  const blob = await response.blob();
-  const ext = localUri.toLowerCase().includes('.png') ? 'png' : 'jpg';
-  const path = `${userId}/account-icons/${Date.now()}.${ext}`;
-  const { error } = await supabase.storage.from('avatars').upload(path, blob, {
-    contentType: blob.type || `image/${ext}`,
-    upsert: true,
-  });
-  if (error) {
-    if (/bucket|not found|does not exist/i.test(error.message)) {
-      throw new Error('Run schema_v6_profile.sql in Supabase to enable account icons.');
+  try {
+    const response = await fetch(localUri);
+    const blob = await response.blob();
+    const ext = localUri.toLowerCase().includes('.png') ? 'png' : 'jpg';
+    const path = `${userId}/account-icons/${Date.now()}.${ext}`;
+    const { error } = await supabase.storage.from('avatars').upload(path, blob, {
+      contentType: blob.type || `image/${ext}`,
+      upsert: true,
+    });
+    if (error) {
+      if (/bucket|not found|does not exist/i.test(error.message)) {
+        throw new Error('Run schema_v6_profile.sql in Supabase to enable account icons.');
+      }
+      throw new Error(error.message);
     }
-    throw new Error(error.message);
+    cacheInvalidate('account-icon');
+    return path;
+  } catch (err) {
+    if (isNetworkError(err)) return localUri;
+    throw err;
   }
-  cacheInvalidate('account-icon');
-  return path;
 }
 
 export async function getAccountIconUrl(iconPath: string | null | undefined): Promise<string | null> {
   if (!iconPath) return null;
+  if (iconPath.startsWith('file:') || iconPath.startsWith('content:') || iconPath.startsWith('http')) {
+    return iconPath;
+  }
   const cacheKey = `account-icon:${iconPath}`;
   const cached = cacheGet<string>(cacheKey);
   if (cached) return cached;
-  const { data, error } = await supabase.storage.from('avatars').createSignedUrl(iconPath, 60 * 60);
-  if (error || !data?.signedUrl) return null;
-  return cacheSet(cacheKey, data.signedUrl);
+  try {
+    const { data, error } = await supabase.storage.from('avatars').createSignedUrl(iconPath, 60 * 60);
+    if (error || !data?.signedUrl) return null;
+    return cacheSet(cacheKey, data.signedUrl);
+  } catch {
+    return null;
+  }
 }

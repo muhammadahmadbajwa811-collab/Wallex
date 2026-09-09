@@ -1,14 +1,17 @@
-import { useEffect, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { AppState, StyleSheet, Text, View } from 'react-native';
 
+import { PinPad } from '@/components/PinPad';
 import { PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
+import { resolveAppTextStyle } from '@/constants/Typography';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
 import {
   isAppLockEnabled,
   isAppUnlockedThisSession,
   isBiometricUnlockEnabled,
+  startAppLockBackgroundWatcher,
   tryBiometricUnlock,
   verifyPin,
 } from '@/lib/appLock';
@@ -22,17 +25,24 @@ export function AppLockGate({
   deferPrompt?: boolean;
 }) {
   const colors = Colors[useColorScheme()];
-  const { session } = useAuth();
+  const { session, isGuest, user } = useAuth();
   const [checking, setChecking] = useState(true);
   const [locked, setLocked] = useState(false);
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [biometricOn, setBiometricOn] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const promptedRef = useRef(false);
+
+  const signedIn = Boolean(session || isGuest || user);
+
+  useEffect(() => startAppLockBackgroundWatcher(), []);
 
   useEffect(() => {
     let active = true;
+    promptedRef.current = false;
     (async () => {
-      if (!session) {
+      if (!signedIn) {
         if (active) {
           setLocked(false);
           setChecking(false);
@@ -54,30 +64,68 @@ export function AppLockGate({
         setLocked(!unlocked);
         setChecking(false);
       }
-      if (!unlocked && bio && !deferPrompt) {
+      if (!unlocked && bio && !deferPrompt && !promptedRef.current) {
+        promptedRef.current = true;
         const ok = await tryBiometricUnlock();
-        if (active && ok) setLocked(false);
+        if (active && ok) {
+          setLocked(false);
+          setPin('');
+        }
       }
     })();
     return () => {
       active = false;
     };
-  }, [session, deferPrompt]);
+  }, [signedIn, session?.user?.id, user?.id, isGuest, deferPrompt]);
 
-  async function onUnlock() {
+  // When returning from background, show lock again if enabled.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active' || !signedIn) return;
+      void (async () => {
+        const enabled = await isAppLockEnabled();
+        if (!enabled) return;
+        const unlocked = await isAppUnlockedThisSession();
+        if (unlocked) return;
+        setLocked(true);
+        setPin('');
+        setError(null);
+        const bio = await isBiometricUnlockEnabled();
+        setBiometricOn(bio);
+        if (bio && !deferPrompt) {
+          const ok = await tryBiometricUnlock();
+          if (ok) setLocked(false);
+        }
+      })();
+    });
+    return () => sub.remove();
+  }, [signedIn, deferPrompt]);
+
+  async function unlockWithPin(candidate: string) {
+    if (candidate.length < 4 || busy) return;
+    setBusy(true);
     setError(null);
-    const ok = await verifyPin(pin);
-    if (!ok) {
-      setError('Wrong PIN');
-      return;
+    try {
+      const ok = await verifyPin(candidate);
+      if (!ok) {
+        setError('Wrong PIN');
+        setPin('');
+        return;
+      }
+      setPin('');
+      setLocked(false);
+    } finally {
+      setBusy(false);
     }
-    setPin('');
-    setLocked(false);
   }
 
   async function onBiometric() {
+    setError(null);
     const ok = await tryBiometricUnlock();
-    if (ok) setLocked(false);
+    if (ok) {
+      setLocked(false);
+      setPin('');
+    }
   }
 
   if (checking) return null;
@@ -85,25 +133,43 @@ export function AppLockGate({
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
-      <Text style={[styles.title, { color: colors.text }]}>App locked</Text>
-      <Text style={[styles.sub, { color: colors.textMuted }]}>Enter your PIN to continue</Text>
-      <TextInput
+      <Text style={resolveAppTextStyle({ color: colors.text, fontSize: 28, fontWeight: '800', textAlign: 'center' })}>
+        App locked
+      </Text>
+      <Text
+        style={resolveAppTextStyle({
+          color: colors.textMuted,
+          textAlign: 'center',
+          marginTop: 8,
+          marginBottom: 28,
+          fontWeight: '500',
+          fontSize: 14,
+        })}>
+        Enter your Expense Tracker PIN
+      </Text>
+      <PinPad
         value={pin}
-        onChangeText={setPin}
-        keyboardType="number-pad"
-        secureTextEntry
+        onChange={(v) => {
+          setError(null);
+          setPin(v);
+        }}
         maxLength={6}
-        placeholder="••••"
-        placeholderTextColor={colors.textMuted}
-        style={[
-          styles.input,
-          { color: colors.text, borderColor: colors.border, backgroundColor: colors.card },
-        ]}
+        onFilled={(v) => void unlockWithPin(v)}
+        disabled={busy}
+        hint={null}
       />
-      {error ? <Text style={{ color: colors.danger, marginBottom: 10 }}>{error}</Text> : null}
-      <PrimaryButton label="Unlock" onPress={onUnlock} gradient />
+      {error ? (
+        <Text style={resolveAppTextStyle({ color: colors.danger, marginTop: 12, fontWeight: '600' })}>
+          {error}
+        </Text>
+      ) : null}
+      {pin.length >= 4 && pin.length < 6 ? (
+        <View style={{ marginTop: 16, width: '100%' }}>
+          <PrimaryButton label="Unlock" onPress={() => void unlockWithPin(pin)} loading={busy} gradient />
+        </View>
+      ) : null}
       {biometricOn ? (
-        <View style={{ marginTop: 10 }}>
+        <View style={{ marginTop: 10, width: '100%' }}>
           <PrimaryButton label="Use fingerprint / Face ID" onPress={onBiometric} variant="ghost" />
         </View>
       ) : null}
@@ -116,17 +182,6 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     padding: 28,
-  },
-  title: { fontSize: 28, fontWeight: '800', textAlign: 'center' },
-  sub: { textAlign: 'center', marginTop: 8, marginBottom: 24 },
-  input: {
-    borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontSize: 22,
-    letterSpacing: 8,
-    textAlign: 'center',
-    marginBottom: 12,
+    alignItems: 'center',
   },
 });

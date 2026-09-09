@@ -1,24 +1,24 @@
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Stack, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  FlatList,
+  ActivityIndicator,
   Pressable,
+  ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
 
+import { AppText } from '@/components/AppText';
 import { CalendarField } from '@/components/CalendarField';
-import { ExpenseListItem } from '@/components/ExpenseListItem';
-import { ErrorText, Field, Label, LoadingView } from '@/components/ui';
+import { ErrorText, Field, Label, PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts, savingsFlagMap } from '@/lib/accounts';
+import { listAccounts } from '@/lib/accounts';
 import { searchExpenses, toDateInputValue, transactionScreen } from '@/lib/expenses';
-import { isLoanOverdue, listLoans, loanInterestSummary, loanTotalDue } from '@/lib/loans';
+import { listLoans } from '@/lib/loans';
 import { friendlyDbError } from '@/lib/profiles';
 import { useCategoryOptions } from '@/lib/useCategories';
-import { useCurrency } from '@/lib/currency';
 import type { Expense, Loan, TxType } from '@/types/expense';
 
 const YEAR_START = toDateInputValue(new Date(new Date().getFullYear(), 0, 1));
@@ -31,77 +31,206 @@ const TYPE_OPTIONS: { key: TxType | 'all'; label: string }[] = [
   { key: 'loan', label: 'Loan' },
 ];
 
+type Suggestion =
+  | { kind: 'tx'; id: string; title: string; subtitle: string; expense: Expense }
+  | { kind: 'loan'; id: string; title: string; subtitle: string; loan: Loan };
+
 export default function SearchScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const categoryOptions = useCategoryOptions('all');
-  const { formatMoney } = useCurrency();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | undefined>();
   const [type, setType] = useState<TxType | 'all'>('all');
   const [startDate, setStartDate] = useState(YEAR_START);
   const [endDate, setEndDate] = useState(toDateInputValue(new Date()));
-  const [results, setResults] = useState<Expense[]>([]);
-  const [loanHits, setLoanHits] = useState<Loan[]>([]);
-  const [accountNames, setAccountNames] = useState<Record<string, string>>({});
-  const [savingsIds, setSavingsIds] = useState<Record<string, boolean>>({});
-  const [loading, setLoading] = useState(false);
+  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [suggesting, setSuggesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [searched, setSearched] = useState(false);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestId = useRef(0);
 
-  const runSearch = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setSearched(true);
-    try {
-      const [rows, accounts, loans] = await Promise.all([
-        searchExpenses({
-          query,
-          category,
-          type,
-          startDate: startDate || undefined,
-          endDate: endDate || undefined,
-        }),
-        listAccounts(true).catch(() => []),
-        listLoans().catch(() => [] as Loan[]),
-      ]);
-      setResults(rows);
-      setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
-      setSavingsIds(savingsFlagMap(accounts));
-      const needle = query.trim().toLowerCase();
-      const showLoans = type === 'all' || type === 'loan';
-      setLoanHits(
-        showLoans
-          ? loans.filter((l) => {
-              if (needle && !l.person_name.toLowerCase().includes(needle) && !(l.note ?? '').toLowerCase().includes(needle)) {
-                return false;
-              }
-              return true;
-            })
-          : []
-      );
-    } catch (err) {
-      setError(friendlyDbError(err));
-      setResults([]);
-      setLoanHits([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [query, category, type, startDate, endDate]);
+  const loadSuggestions = useCallback(
+    async (text: string) => {
+      const needle = text.trim();
+      if (needle.length < 1) {
+        setSuggestions([]);
+        setSuggesting(false);
+        return;
+      }
+      const id = ++requestId.current;
+      setSuggesting(true);
+      try {
+        const [rows, loans, accounts] = await Promise.all([
+          searchExpenses({
+            query: needle,
+            category,
+            type,
+            startDate: startDate || undefined,
+            endDate: endDate || undefined,
+          }),
+          listLoans().catch(() => [] as Loan[]),
+          listAccounts(true).catch(() => []),
+        ]);
+        if (id !== requestId.current) return;
+        const names = Object.fromEntries(accounts.map((a) => [a.id, a.name]));
+        const q = needle.toLowerCase();
+        const loanHits =
+          type === 'all' || type === 'loan'
+            ? loans
+                .filter(
+                  (l) =>
+                    l.person_name.toLowerCase().includes(q) ||
+                    (l.note ?? '').toLowerCase().includes(q)
+                )
+                .slice(0, 4)
+            : [];
+        const next: Suggestion[] = [
+          ...loanHits.map((loan) => ({
+            kind: 'loan' as const,
+            id: loan.id,
+            title: loan.person_name,
+            subtitle: loan.direction === 'lent' ? 'Loan · owed to me' : 'Loan · I owe',
+            loan,
+          })),
+          ...rows.slice(0, 8).map((expense) => ({
+            kind: 'tx' as const,
+            id: expense.id,
+            title: expense.note?.trim() || expense.category,
+            subtitle: [
+              expense.category,
+              expense.spent_at,
+              expense.account_id ? names[expense.account_id] : null,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+            expense,
+          })),
+        ].slice(0, 10);
+        setSuggestions(next);
+        setError(null);
+      } catch (err) {
+        if (id !== requestId.current) return;
+        setSuggestions([]);
+        setError(friendlyDbError(err));
+      } finally {
+        if (id === requestId.current) setSuggesting(false);
+      }
+    },
+    [category, type, startDate, endDate]
+  );
+
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      void loadSuggestions(query);
+    }, 280);
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [query, loadSuggestions]);
+
+  function openResults() {
+    router.push({
+      pathname: '/search-results' as never,
+      params: {
+        q: query.trim(),
+        category: category ?? '',
+        type,
+        startDate,
+        endDate,
+      },
+    });
+  }
 
   return (
     <>
       <Stack.Screen options={{ title: 'Search' }} />
-      <View style={[styles.container, { backgroundColor: colors.background }]}>
+      <ScrollView
+        style={[styles.container, { backgroundColor: colors.background }]}
+        keyboardShouldPersistTaps="always"
+        keyboardDismissMode="none"
+        nestedScrollEnabled
+        contentContainerStyle={{ paddingBottom: 40 }}>
         <View style={styles.filters}>
           <Label>Search</Label>
-          <Field
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Category, note, name, bank, or amount"
-            returnKeyType="search"
-            onSubmitEditing={runSearch}
-          />
+          <View style={{ position: 'relative', zIndex: 20 }}>
+            <Field
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Category, note, name, bank, or amount"
+              returnKeyType="search"
+              onSubmitEditing={openResults}
+              autoCorrect={false}
+            />
+            {(suggesting || suggestions.length > 0) && query.trim().length > 0 ? (
+              <View
+                style={[
+                  styles.dropdown,
+                  { backgroundColor: colors.card, borderColor: colors.border },
+                ]}>
+                {suggesting ? (
+                  <View style={styles.dropRow}>
+                    <ActivityIndicator color={colors.primary} size="small" />
+                    <AppText style={{ color: colors.textMuted, marginLeft: 10, fontWeight: '500' }}>
+                      Searching…
+                    </AppText>
+                  </View>
+                ) : (
+                  suggestions.map((item) => (
+                    <Pressable
+                      key={`${item.kind}-${item.id}`}
+                      onPress={() => {
+                        setSuggestions([]);
+                        if (item.kind === 'loan') {
+                          router.push({
+                            pathname: '/loan-form',
+                            params: { id: item.loan.id, mode: 'edit' },
+                          });
+                          return;
+                        }
+                        router.push(transactionScreen(item.expense));
+                      }}
+                      style={[styles.dropRow, { borderBottomColor: colors.border }]}>
+                      <FontAwesome
+                        name={item.kind === 'loan' ? 'handshake-o' : 'search'}
+                        size={13}
+                        color={colors.primary}
+                        style={{ marginRight: 10, marginTop: 2 }}
+                      />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <AppText
+                          style={{
+                            color: colors.text,
+                            fontWeight: '700',
+                            fontSize: 14,
+                            letterSpacing: -0.1,
+                          }}
+                          numberOfLines={1}>
+                          {item.title}
+                        </AppText>
+                        <AppText
+                          style={{
+                            color: colors.textMuted,
+                            fontSize: 12,
+                            marginTop: 2,
+                            fontWeight: '500',
+                          }}
+                          numberOfLines={1}>
+                          {item.subtitle}
+                        </AppText>
+                      </View>
+                    </Pressable>
+                  ))
+                )}
+                {!suggesting && suggestions.length === 0 ? (
+                  <AppText style={[styles.dropEmpty, { color: colors.textMuted }]}>
+                    No quick matches
+                  </AppText>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
 
           <Label>Type</Label>
           <View style={styles.chipRow}>
@@ -118,9 +247,14 @@ export default function SearchScreen() {
                       borderColor: active ? colors.primary : colors.border,
                     },
                   ]}>
-                  <Text style={{ color: active ? '#fff' : colors.text, fontSize: 13, fontWeight: '600' }}>
+                  <AppText
+                    style={{
+                      color: active ? '#fff' : colors.text,
+                      fontSize: 13,
+                      fontWeight: '700',
+                    }}>
                     {opt.label}
-                  </Text>
+                  </AppText>
                 </Pressable>
               );
             })}
@@ -137,7 +271,9 @@ export default function SearchScreen() {
                   borderColor: !category ? colors.primary : colors.border,
                 },
               ]}>
-              <Text style={{ color: !category ? '#fff' : colors.text, fontSize: 13 }}>Any</Text>
+              <AppText style={{ color: !category ? '#fff' : colors.text, fontSize: 13, fontWeight: '700' }}>
+                Any
+              </AppText>
             </Pressable>
             {categoryOptions.map((cat) => {
               const active = category === cat;
@@ -152,7 +288,9 @@ export default function SearchScreen() {
                       borderColor: active ? colors.primary : colors.border,
                     },
                   ]}>
-                  <Text style={{ color: active ? '#fff' : colors.text, fontSize: 13 }}>{cat}</Text>
+                  <AppText style={{ color: active ? '#fff' : colors.text, fontSize: 13, fontWeight: '600' }}>
+                    {cat}
+                  </AppText>
                 </Pressable>
               );
             })}
@@ -171,81 +309,13 @@ export default function SearchScreen() {
             maxDate={toDateInputValue(new Date())}
           />
 
-          <Pressable
-            onPress={runSearch}
-            style={[styles.searchBtn, { backgroundColor: colors.primary }]}>
-            <Text style={styles.searchBtnText}>{loading ? 'Searching…' : 'Search'}</Text>
-          </Pressable>
-
+          <PrimaryButton label="Search" onPress={openResults} gradient />
           <ErrorText message={error} />
+          <AppText style={{ color: colors.textMuted, marginTop: 8, fontSize: 12, lineHeight: 18, fontWeight: '500' }}>
+            Tip: start typing for quick matches. Tap a result for details, or Search for the full list.
+          </AppText>
         </View>
-
-        {loading ? (
-          <LoadingView />
-        ) : (
-          <FlatList
-            data={results}
-            keyExtractor={(item) => item.id}
-            contentContainerStyle={styles.list}
-            ListHeaderComponent={
-              loanHits.length ? (
-                <View style={{ marginBottom: 8 }}>
-                  {loanHits.map((loan) => (
-                    <Pressable
-                      key={loan.id}
-                      onPress={() =>
-                        router.push({
-                          pathname: '/loan-form',
-                          params: { id: loan.id, mode: 'edit' },
-                        })
-                      }
-                      style={[
-                        styles.loanHit,
-                        { backgroundColor: colors.card, borderColor: colors.border },
-                      ]}>
-                      <Text style={{ color: colors.text, fontWeight: '800' }}>{loan.person_name}</Text>
-                      <Text
-                        style={{
-                          color: isLoanOverdue(loan) ? colors.danger : colors.textMuted,
-                          fontSize: 12,
-                          marginTop: 2,
-                          fontWeight: isLoanOverdue(loan) ? '800' : '400',
-                        }}>
-                        {loan.direction === 'lent' ? 'Owed to me' : 'I owe'} · {formatMoney(loanTotalDue(loan))} due
-                        {loan.status === 'paid'
-                          ? ' · Settled'
-                          : loan.due_date
-                            ? isLoanOverdue(loan)
-                              ? ` · Overdue ${loan.due_date}`
-                              : ` · due ${loan.due_date}`
-                            : ''}
-                        {loan.status !== 'paid' && loanInterestSummary(loan).frozen ? ' · Frozen' : ''}
-                        {loan.status !== 'paid' && loanInterestSummary(loan).atCap ? ' · Cap reached' : ''}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null
-            }
-            ListEmptyComponent={
-              searched && loanHits.length === 0 ? (
-                <Text style={[styles.empty, { color: colors.textMuted }]}>No results found.</Text>
-              ) : null
-            }
-            renderItem={({ item }) => {
-              const target = transactionScreen(item);
-              return (
-                <ExpenseListItem
-                  expense={item}
-                  accountNames={accountNames}
-                  savingsIds={savingsIds}
-                  onPress={() => router.push(target)}
-                />
-              );
-            }}
-          />
-        )}
-      </View>
+      </ScrollView>
     </>
   );
 }
@@ -260,19 +330,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
-  searchBtn: {
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  searchBtnText: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  list: { padding: 20, paddingTop: 0, paddingBottom: 40 },
-  empty: { textAlign: 'center', paddingVertical: 24 },
-  loanHit: {
-    borderWidth: 1,
+  dropdown: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: '100%',
+    marginTop: 6,
     borderRadius: 14,
-    padding: 12,
-    marginBottom: 10,
+    borderWidth: 1,
+    overflow: 'hidden',
+    elevation: 8,
+    shadowColor: '#000',
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  dropRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  dropEmpty: {
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    fontSize: 13,
   },
 });

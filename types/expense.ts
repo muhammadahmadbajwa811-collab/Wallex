@@ -33,7 +33,13 @@ export type ExpenseCategory =
   | 'Shopping'
   | 'Health'
   | 'Entertainment'
+  | 'Education'
+  | 'Charity'
+  | 'Taxes & govt'
+  | 'Finance'
+  | 'Pets'
   | 'Salary'
+  | 'Freelance'
   | 'Friends & family'
   | 'Other';
 

@@ -15,18 +15,14 @@ import { Platform } from 'react-native';
 
 import { ensureProfile, updateProfile } from '@/lib/profiles';
 import {
-  loadGuestFlag,
+  loadGuestDisplayName,
+  isGuest as readGuestFlag,
   makeGuestUser,
   setGuestMode,
-  GUEST_USER_ID,
 } from '@/lib/guest';
-import { migrateGuestLedger } from '@/lib/guestMigrate';
-import { initGuestLedger, clearGuestLedger } from '@/lib/localLedger';
-import { markOnboardingComplete } from '@/lib/onboarding';
-import { setOfflineSyncUser, startBackgroundSync } from '@/lib/offline';
-import { setAppLockUser } from '@/lib/appLock';
-import { setInboxOwner } from '@/lib/notificationInbox';
-import { clearSessionCache, setSessionCacheUser } from '@/lib/sessionCache';
+import { applyClientIdentity, resetClientIdentityMarker } from '@/lib/clientMode';
+import { initGuestLedger } from '@/lib/localLedger';
+import { ensureLocalHydrated, requestSync, startBackgroundSync } from '@/lib/offline';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -123,12 +119,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let mounted = true;
 
-    void loadGuestFlag().then((flag) => {
-      if (mounted) setIsGuest(flag);
-    });
-
     if (!isSupabaseConfigured) {
-      setLoading(false);
+      void (async () => {
+        const { loadGuestFlag } = await import('@/lib/guest');
+        const flag = await loadGuestFlag();
+        if (!mounted) return;
+        setIsGuest(flag);
+        applyClientIdentity(flag ? 'guest' : 'none');
+        setLoading(false);
+      })();
       return () => {
         mounted = false;
       };
@@ -139,25 +138,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (mounted) setLoading(false);
     }, 12000);
 
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
+    void (async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
         if (!mounted) return;
         clearTimeout(timeout);
-        setSession(data.session);
-        setLoading(false);
-      })
-      .catch(() => {
+        if (data.session?.user) {
+          // Account session always wins — never keep guest flag alongside it.
+          await setGuestMode(false);
+          if (!mounted) return;
+          setIsGuest(false);
+          setSession(data.session);
+          applyClientIdentity('account', data.session.user.id);
+        } else {
+          const { loadGuestFlag } = await import('@/lib/guest');
+          const flag = await loadGuestFlag();
+          if (!mounted) return;
+          setIsGuest(flag);
+          setSession(null);
+          applyClientIdentity(flag ? 'guest' : 'none');
+        }
+      } catch {
         if (!mounted) return;
         clearTimeout(timeout);
-        setLoading(false);
-      });
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    })();
 
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!mounted) return;
       clearTimeout(timeout);
-      setSession(nextSession);
-      setLoading(false);
+      void (async () => {
+        if (nextSession?.user) {
+          // Drop guest mode, then point caches at the account *before* flipping React state
+          // so isGuest()/sessionCache never disagree mid-switch.
+          await setGuestMode(false);
+          if (!mounted) return;
+          resetClientIdentityMarker();
+          applyClientIdentity('account', nextSession.user.id);
+          setIsGuest(false);
+          setSession(nextSession);
+        } else {
+          setSession(null);
+          // Don't wipe guest identity if we just entered guest mode.
+          if (!readGuestFlag()) {
+            applyClientIdentity('none');
+          }
+        }
+        setLoading(false);
+      })();
     });
 
     return () => {
@@ -168,31 +198,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const id = session?.user.id ?? (isGuest ? GUEST_USER_ID : null);
-    setSessionCacheUser(id);
-    setInboxOwner(id);
-    setAppLockUser(session?.user.id ?? null);
-    setOfflineSyncUser(session?.user.id ?? null);
-    if (session?.user.id) startBackgroundSync();
+    if (session?.user.id && !isGuest) {
+      applyClientIdentity('account', session.user.id);
+      startBackgroundSync();
+      void ensureLocalHydrated(session.user.id).then(() => requestSync(session.user.id));
+      return;
+    }
+    if (!session && isGuest) {
+      applyClientIdentity('guest');
+      return;
+    }
+    if (!session && !isGuest) {
+      applyClientIdentity('none');
+    }
   }, [session?.user.id, isGuest]);
 
-  useEffect(() => {
-    if (!session?.user?.id || !isGuest) return;
-    const userId = session.user.id;
-    let cancelled = false;
-    void (async () => {
-      await setGuestMode(false);
-      if (!cancelled) setIsGuest(false);
-      try {
-        await migrateGuestLedger(userId);
-      } catch {
-        // Guest rows stay on the phone; they can retry after the next launch.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [session?.user.id, isGuest]);
+  // Guest ↔ account ledgers stay separate. We no longer auto-merge guest data
+  // into an account on sign-in (that caused guest rows to show in the account).
 
   // Complete OAuth / magic-link / email-confirm when the app is opened via deep link.
   useEffect(() => {
@@ -255,7 +277,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const enterGuestMode = useCallback(async () => {
-    const hadSession = Boolean(session);
     if (session) {
       try {
         const { cancelAllLocalNotifications } = await import('@/lib/notifications');
@@ -266,24 +287,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await supabase.auth.signOut();
       setSession(null);
     }
-    clearSessionCache();
-    setOfflineSyncUser(null);
-    setAppLockUser(null);
-    if (hadSession) {
-      await clearGuestLedger();
-    }
-    await initGuestLedger();
-    await markOnboardingComplete(GUEST_USER_ID);
+    // Flip guest flag + caches before React paints so list APIs never use the account ledger.
     await setGuestMode(true);
+    resetClientIdentityMarker();
+    applyClientIdentity('guest');
     setIsGuest(true);
-    setSessionCacheUser(GUEST_USER_ID);
-    setInboxOwner(GUEST_USER_ID);
+    // Keep the guest sandbox as-is — do not wipe it when leaving an account.
+    await initGuestLedger();
+    await loadGuestDisplayName();
   }, [session]);
 
   const leaveGuestMode = useCallback(async () => {
     await setGuestMode(false);
     setIsGuest(false);
-    clearSessionCache();
+    resetClientIdentityMarker();
+    applyClientIdentity('none');
   }, []);
 
   const signIn = useCallback(async (email: string, password: string) => {
@@ -348,10 +366,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         type: 'email',
       });
       if (retry.error) return { error: friendlyAuthError(error.message) };
-      if (retry.data.session) await ensureProfileForSession(retry.data.session);
+      if (!retry.data.session) {
+        return { error: 'Code accepted, but no session was created. Try signing in.' };
+      }
+      await ensureProfileForSession(retry.data.session);
       return { error: null };
     }
-    if (data.session) await ensureProfileForSession(data.session);
+    if (!data.session) {
+      return { error: 'Code accepted, but no session was created. Try signing in.' };
+    }
+    await ensureProfileForSession(data.session);
     return { error: null };
   }, []);
 
@@ -414,7 +438,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: 'Google sign-in was not completed.' };
       }
 
-      const next = await createSessionFromUrl(result.url);
+      // Prefer hash tokens; fall back to PKCE ?code= exchange (common on native).
+      let next = await createSessionFromUrl(result.url);
+      if (!next) {
+        const { params, errorCode } = QueryParams.getQueryParams(result.url);
+        if (errorCode) return { error: friendlyAuthError(errorCode) };
+        const code = params.code;
+        if (code) {
+          const exchanged = await supabase.auth.exchangeCodeForSession(code);
+          if (exchanged.error) return { error: friendlyAuthError(exchanged.error.message) };
+          next = exchanged.data.session;
+        }
+      }
+      if (!next) {
+        return { error: 'Google sign-in finished, but no session was created. Try again.' };
+      }
       await ensureProfileForSession(next);
       return { error: null };
     } catch (err) {
@@ -434,8 +472,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await leaveGuestMode();
       return;
     }
-    clearSessionCache();
-    setOfflineSyncUser(null);
+    await setGuestMode(false);
+    setIsGuest(false);
+    setSession(null);
+    resetClientIdentityMarker();
+    applyClientIdentity('none');
     await supabase.auth.signOut();
     const { cancelAllLocalNotifications } = await import('@/lib/notifications');
     await cancelAllLocalNotifications().catch(() => undefined);

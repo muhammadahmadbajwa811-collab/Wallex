@@ -1,15 +1,17 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AccountIcon } from '@/components/AccountIcon';
+import { MoneyFigure } from '@/components/MoneyFigure';
 import { resolveAccountBrand } from '@/constants/AccountBrands';
 import type { Account } from '@/constants/Banks';
+import { APP_FONT_FAMILY } from '@/constants/Typography';
 
 function kindLabel(kind: Account['kind']) {
   if (kind === 'cash') return 'Cash';
-  if (kind === 'wallet') return 'Mobile wallet';
-  if (kind === 'bank') return 'Debit card';
+  if (kind === 'wallet') return 'Mobile Wallet';
+  if (kind === 'bank') return 'Debit Card';
   return 'Account';
 }
 
@@ -28,28 +30,28 @@ function darken(hex: string, amount = 0.22): string {
 type Props = {
   account: Account;
   width: number;
-  formatMoney: (n: number) => string;
-  /** Name printed on the card. Falls back to the profile name. */
+  symbol: string;
   holderName: string;
   onPress?: () => void;
   onPressMenu: () => void;
   onLongPress?: () => void;
 };
 
-/** ATM / debit-style face for a wallet account. */
+/** ATM / debit-style face — layout matches Wallet mock exactly. */
 export function AccountAtmCard({
   account,
   width,
-  formatMoney,
+  symbol,
   holderName,
   onPress,
   onPressMenu,
   onLongPress,
 }: Props) {
   const brand = resolveAccountBrand(account.name, account.kind);
-  const height = Math.round(width * 0.62);
+  const height = Math.round(width * 0.58);
   const from = brand.bg;
-  const to = darken(brand.bg, 0.28);
+  const to = darken(brand.bg, 0.32);
+  const title = (brand.label || account.name || 'Account').toUpperCase();
 
   return (
     <Pressable
@@ -60,8 +62,7 @@ export function AccountAtmCard({
         {
           width,
           height,
-          opacity: pressed ? 0.96 : account.is_archived ? 0.88 : 1,
-          transform: [{ scale: pressed ? 0.985 : 1 }],
+          opacity: pressed ? 0.97 : account.is_archived ? 0.88 : 1,
         },
       ]}>
       <LinearGradient
@@ -74,29 +75,26 @@ export function AccountAtmCard({
 
         <View style={styles.topRow}>
           <View style={styles.brandBlock}>
-            <View
-              style={[
-                styles.badge,
-                {
-                  backgroundColor: '#FFFFFF',
-                  paddingHorizontal: 0,
-                  paddingVertical: 0,
-                  overflow: 'hidden',
-                },
-              ]}>
-              <AccountIcon
-                name={account.name}
-                kind={account.kind}
-                size={36}
-                iconPath={account.icon_path}
-              />
+            <View style={styles.brandRow}>
+              {brand.logo ? (
+                <Image source={brand.logo} style={styles.logoImg} resizeMode="contain" />
+              ) : (
+                <View style={styles.logoFallback}>
+                  <AccountIcon
+                    name={account.name}
+                    kind={account.kind}
+                    size={22}
+                    iconPath={account.icon_path}
+                  />
+                </View>
+              )}
+              <Text style={styles.accountName} numberOfLines={1}>
+                {title}
+              </Text>
             </View>
             <Text style={styles.kind}>
               {account.is_archived ? 'Archived' : kindLabel(account.kind)}
               {account.is_savings ? ' · Savings' : ''}
-            </Text>
-            <Text style={styles.accountName} numberOfLines={1}>
-              {account.name}
             </Text>
           </View>
 
@@ -109,48 +107,43 @@ export function AccountAtmCard({
                 <View style={styles.chipLine} />
               </View>
             </View>
+            <FontAwesome name="wifi" size={13} color="rgba(255,255,255,0.8)" style={styles.nfc} />
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Actions for ${account.name}`}
-              hitSlop={10}
+              hitSlop={12}
               onPress={onPressMenu}
-              style={styles.menuBtn}>
-              <FontAwesome name="ellipsis-h" size={14} color="#fff" />
+              style={styles.menuHit}>
+              <View style={styles.menuDot} />
+              <View style={styles.menuDot} />
+              <View style={styles.menuDot} />
             </Pressable>
           </View>
         </View>
 
         <View style={styles.mid}>
-          <Text style={styles.balanceLabel}>
-            {account.is_archived
-              ? 'Archived balance'
-              : account.is_savings
-                ? 'Savings balance'
-                : 'Available balance'}
-          </Text>
-          <Text style={styles.balance} numberOfLines={1} adjustsFontSizeToFit>
-            {formatMoney(account.balance)}
-          </Text>
+          <MoneyFigure amount={account.balance} symbol={symbol} color="#fff" size={30} />
         </View>
 
         <View style={styles.bottomRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.holderLabel}>Card holder</Text>
+          <View style={styles.holderBlock}>
+            <Text style={styles.holderLabel}>CARD HOLDER</Text>
             <Text style={styles.holderName} numberOfLines={1}>
               {holderName}
             </Text>
           </View>
-          <FontAwesome
-            name={
-              account.kind === 'cash'
-                ? 'money'
-                : account.kind === 'wallet'
-                  ? 'mobile'
-                  : 'credit-card'
-            }
-            size={22}
-            color="rgba(255,255,255,0.55)"
-          />
+          <View style={styles.badgeSmall}>
+            {brand.logo ? (
+              <Image source={brand.logo} style={styles.badgeLogo} resizeMode="contain" />
+            ) : (
+              <AccountIcon
+                name={account.name}
+                kind={account.kind}
+                size={22}
+                iconPath={account.icon_path}
+              />
+            )}
+          </View>
         </View>
       </LinearGradient>
     </Pressable>
@@ -160,35 +153,37 @@ export function AccountAtmCard({
 const styles = StyleSheet.create({
   shadow: {
     borderRadius: 22,
-    elevation: 8,
-    shadowColor: '#0F1117',
-    shadowOpacity: 0.28,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 8 },
+    elevation: 14,
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 12 },
   },
   card: {
     borderRadius: 22,
-    padding: 20,
     overflow: 'hidden',
     justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 14,
   },
   orbOne: {
     position: 'absolute',
-    width: 160,
-    height: 160,
-    borderRadius: 80,
+    width: 170,
+    height: 170,
+    borderRadius: 85,
     backgroundColor: 'rgba(255,255,255,0.1)',
-    top: -50,
-    right: -40,
+    top: -56,
+    right: -48,
   },
   orbTwo: {
     position: 'absolute',
-    width: 110,
-    height: 110,
-    borderRadius: 55,
-    backgroundColor: 'rgba(0,0,0,0.12)',
-    bottom: -30,
-    left: -20,
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    backgroundColor: 'rgba(0,0,0,0.14)',
+    bottom: -36,
+    left: -28,
   },
   topRow: {
     flexDirection: 'row',
@@ -196,37 +191,62 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     zIndex: 2,
   },
-  brandBlock: { flex: 1, marginRight: 12, gap: 4 },
-  badge: {
-    alignSelf: 'flex-start',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    marginBottom: 2,
+  brandBlock: { flex: 1, marginRight: 10, gap: 3 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  logoImg: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: '#fff',
   },
+  logoFallback: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeSmall: {
+    width: 36,
+    height: 36,
+    borderRadius: 16,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(255,255,255,0.95)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeLogo: { width: 28, height: 28, borderRadius: 12 },
   kind: {
-    color: 'rgba(255,255,255,0.7)',
-    fontSize: 10,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
+    color: 'rgba(255,255,255,0.78)',
+    fontFamily: APP_FONT_FAMILY,
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 36,
   },
   accountName: {
-    color: 'rgba(255,255,255,0.92)',
-    fontSize: 13,
-    fontWeight: '700',
+    color: '#fff',
+    fontFamily: APP_FONT_FAMILY,
+    fontSize: 15,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    flexShrink: 1,
   },
-  topRight: { alignItems: 'flex-end', gap: 10 },
+  topRight: {
+    alignItems: 'flex-end',
+    gap: 6,
+  },
   chip: {
-    width: 42,
-    height: 32,
+    width: 38,
+    height: 28,
     borderRadius: 6,
-    backgroundColor: 'rgba(255,215,120,0.85)',
+    backgroundColor: 'rgba(255,215,120,0.95)',
     overflow: 'hidden',
     flexDirection: 'row',
   },
   chipGold: {
-    width: 14,
+    width: 11,
     backgroundColor: 'rgba(180,120,20,0.35)',
   },
   chipLines: {
@@ -240,45 +260,41 @@ const styles = StyleSheet.create({
     borderRadius: 1,
     backgroundColor: 'rgba(120,80,10,0.35)',
   },
-  menuBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 10,
-    backgroundColor: 'rgba(0,0,0,0.2)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  nfc: { transform: [{ rotate: '90deg' }], marginRight: 2 },
+  menuHit: {
+    flexDirection: 'row',
+    gap: 3,
+    paddingVertical: 4,
+    paddingHorizontal: 2,
   },
-  mid: { zIndex: 2, marginTop: 4 },
-  balanceLabel: {
-    color: 'rgba(255,255,255,0.75)',
-    fontSize: 12,
-    fontWeight: '600',
+  menuDot: {
+    width: 3,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.55)',
   },
-  balance: {
-    color: '#fff',
-    fontSize: 28,
-    fontWeight: '800',
-    marginTop: 4,
-    letterSpacing: -0.6,
-  },
+  mid: { zIndex: 2, marginTop: 10, marginBottom: 6 },
   bottomRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
+    justifyContent: 'space-between',
     gap: 12,
     zIndex: 2,
   },
+  holderBlock: { flex: 1, minWidth: 0 },
   holderLabel: {
-    color: 'rgba(255,255,255,0.65)',
-    fontSize: 10,
+    color: 'rgba(255,255,255,0.55)',
+    fontFamily: APP_FONT_FAMILY,
+    fontSize: 9,
     fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    letterSpacing: 1.1,
+    marginBottom: 2,
   },
   holderName: {
     color: '#fff',
-    fontSize: 15,
-    fontWeight: '800',
-    marginTop: 2,
-    letterSpacing: 0.3,
+    fontFamily: APP_FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: '700',
+    letterSpacing: 0.2,
   },
 });

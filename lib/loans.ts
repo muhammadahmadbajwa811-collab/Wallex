@@ -11,10 +11,21 @@ import {
   isLoanMoneyInCategory,
 } from '@/constants/Categories';
 import { applyBalanceMoves, assertAccountUsable, assertSufficientFunds, roundMoney } from '@/lib/accounts';
+import {
+  getDeviceLoan,
+  listDeviceExpenses,
+  listDeviceLoans,
+  listDevicePayments,
+  upsertDeviceExpense,
+  upsertDeviceLoan,
+  upsertDevicePayment,
+} from '@/lib/deviceLedger';
 import { createExpense, toDateInputValue } from '@/lib/expenses';
-import { isGuest } from '@/lib/guest';
+import { isGuest, isGuestUserId } from '@/lib/guest';
+import { newUuid } from '@/lib/ids';
 import { ledgerDeltas, movesFromDeltas } from '@/lib/ledgerMath';
-import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
+import { enqueuePut, ensureLocalHydrated, requestSync } from '@/lib/offline';
+import { cacheInvalidate, cacheSet, getSessionCacheUser } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 import type { Expense, Loan, LoanInterestPeriod, LoanPayment } from '@/types/expense';
 
@@ -170,13 +181,13 @@ export async function syncLoanInterest(loan: Loan, asOf = toDateInputValue(new D
   const clamped = capAccruedInterest(loan, currentAccrued);
   if (clamped !== currentAccrued) {
     const status = loanStatus(loan.amount, loan.remaining, clamped);
-    const payload: Record<string, unknown> = { accrued_interest: clamped, status };
-    let result = await supabase.from('loans').update(payload).eq('id', loan.id).select('*').single();
-    if (result.error && !supportsInterestColumns(result.error.message)) {
-      return loan;
+    const next = { ...loan, accrued_interest: clamped, status };
+    const userId = loan.user_id || getSessionCacheUser();
+    if (userId) {
+      await upsertDeviceLoan(userId, next);
+      await enqueuePut('loans', next, userId);
     }
-    if (result.error) throw new Error(result.error.message);
-    loan = mapLoan(result.data as Record<string, unknown>);
+    loan = next;
   }
 
   if (!accruesInterest(loan) || loan.status === 'paid' || loan.remaining <= 0) {
@@ -202,17 +213,18 @@ export async function syncLoanInterest(loan: Loan, asOf = toDateInputValue(new D
   if (added <= 0 && loan.last_interest_calc === asOf) return loan;
   if (accrued === (loan.accrued_interest ?? 0) && loan.last_interest_calc === asOf) return loan;
 
-  const payload: Record<string, unknown> = {
+  const nextLoan: Loan = {
+    ...loan,
     accrued_interest: accrued,
     last_interest_calc: asOf,
     status: loanStatus(loan.amount, loan.remaining, accrued),
   };
-  let result = await supabase.from('loans').update(payload).eq('id', loan.id).select('*').single();
-  if (result.error && !supportsInterestColumns(result.error.message)) {
-    return loan;
+  const userId = loan.user_id || getSessionCacheUser();
+  if (userId) {
+    await upsertDeviceLoan(userId, nextLoan);
+    await enqueuePut('loans', nextLoan, userId);
   }
-  if (result.error) throw new Error(result.error.message);
-  return mapLoan(result.data as Record<string, unknown>);
+  return nextLoan;
 }
 
 function allocatePayment(loan: Loan, amount: number) {
@@ -271,7 +283,8 @@ async function restoreLoanSnapshot(loan: Loan): Promise<void> {
 
 async function revertPostedLoanLedgers(rows: Expense[]): Promise<void> {
   for (const row of [...rows].reverse()) {
-    await supabase.from('expenses').delete().eq('id', row.id);
+    const { error } = await supabase.from('expenses').delete().eq('id', row.id);
+    if (error) throw new Error(error.message);
     if (!row.account_id) continue;
     const delta = isLoanMoneyInCategory(row.category) ? -row.amount : row.amount;
     await applyBalanceMoves([{ id: row.account_id, delta }], {
@@ -284,22 +297,21 @@ async function revertPostedLoanLedgers(rows: Expense[]): Promise<void> {
 /** Overlay lifetime interest paid from payment rows (heals pre-v18 loans). */
 async function overlayInterestPaidTotals(loans: Loan[]): Promise<Loan[]> {
   if (!loans.length) return loans;
-  const { data, error } = await supabase
-    .from('loan_payments')
-    .select('loan_id, interest_amount')
-    .in('loan_id', loans.map((l) => l.id));
-  if (error || !data) return loans;
+  const userId = loans[0]?.user_id || getSessionCacheUser();
+  if (!userId) return loans;
+  const data = await listDevicePayments(userId);
   const sums = new Map<string, number>();
   for (const row of data) {
-    const id = String(row.loan_id);
-    sums.set(id, roundMoney((sums.get(id) ?? 0) + Number(row.interest_amount ?? 0)));
+    sums.set(row.loan_id, roundMoney((sums.get(row.loan_id) ?? 0) + Number(row.interest_amount ?? 0)));
   }
   return loans.map((loan) => {
     const computed = sums.get(loan.id) ?? 0;
     const stored = roundMoney(loan.interest_paid_total ?? 0);
     if (Math.abs(computed - stored) < 0.001) return loan;
-    void supabase.from('loans').update({ interest_paid_total: computed }).eq('id', loan.id);
-    return { ...loan, interest_paid_total: computed };
+    const next = { ...loan, interest_paid_total: computed };
+    void upsertDeviceLoan(userId, next);
+    void enqueuePut('loans', next, userId);
+    return next;
   });
 }
 
@@ -313,12 +325,12 @@ async function hydrateLoan(row: Record<string, unknown>, syncInterest = true): P
 
 export async function listLoans(): Promise<Loan[]> {
   if (isGuest()) return cacheSet('loans', [] as Loan[]);
-  const { data, error } = await supabase
-    .from('loans')
-    .select('*')
-    .order('created_at', { ascending: false });
-  if (error) throw new Error(error.message);
-  const loans = await Promise.all((data ?? []).map((row) => hydrateLoan(row as Record<string, unknown>)));
+  const userId = getSessionCacheUser();
+  if (!userId) return cacheSet('loans', [] as Loan[]);
+  await ensureLocalHydrated(userId);
+  const rows = await listDeviceLoans(userId);
+  const loans = await Promise.all(rows.map((row) => hydrateLoan(row as unknown as Record<string, unknown>)));
+  void requestSync(userId);
   return cacheSet('loans', await overlayInterestPaidTotals(loans));
 }
 
@@ -327,15 +339,14 @@ export type LoanPerson = { name: string; openCount: number };
 /** Unique people from existing loans, so new loans can reuse the same name. */
 export async function listLoanPeople(): Promise<LoanPerson[]> {
   if (isGuest()) return [];
-  const { data, error } = await supabase.from('loans').select('person_name, status');
-  if (error) throw new Error(error.message);
+  const loans = await listLoans();
   const map = new Map<string, LoanPerson>();
-  for (const row of data ?? []) {
+  for (const row of loans) {
     const raw = String(row.person_name ?? '').trim();
     if (!raw) continue;
     const key = raw.toLowerCase();
     const prev = map.get(key);
-    const open = String(row.status) === 'paid' ? 0 : 1;
+    const open = row.status === 'paid' ? 0 : 1;
     if (prev) prev.openCount += open;
     else map.set(key, { name: raw, openCount: open });
   }
@@ -351,27 +362,45 @@ export function canonicalPersonName(input: string, people: LoanPerson[]): string
 }
 
 export async function getLoan(id: string): Promise<Loan | null> {
-  const { data, error } = await supabase.from('loans').select('*').eq('id', id).maybeSingle();
-  if (error) throw new Error(error.message);
-  if (!data) return null;
-  const loan = await hydrateLoan(data as Record<string, unknown>);
-  const [healed] = await overlayInterestPaidTotals([loan]);
-  return healed;
+  if (isGuest()) return null;
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return null;
+  await ensureLocalHydrated(userId);
+  const local = await getDeviceLoan(userId, id);
+  if (local) {
+    const loan = await hydrateLoan(local as unknown as Record<string, unknown>);
+    const [healed] = await overlayInterestPaidTotals([loan]);
+    return healed;
+  }
+  try {
+    const { data, error } = await supabase.from('loans').select('*').eq('id', id).maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!data) return null;
+    const loan = await hydrateLoan(data as Record<string, unknown>);
+    const [healed] = await overlayInterestPaidTotals([loan]);
+    return healed;
+  } catch {
+    return null;
+  }
 }
 
 export async function listLoanPayments(loanId: string): Promise<LoanPayment[]> {
-  const { data, error } = await supabase
-    .from('loan_payments')
-    .select('*')
-    .eq('loan_id', loanId)
-    .order('paid_at', { ascending: false })
-    .order('created_at', { ascending: false });
-  if (error) throw new Error(error.message);
-  return (data ?? []).map(mapPayment);
+  if (isGuest()) return [];
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return [];
+  await ensureLocalHydrated(userId);
+  return listDevicePayments(userId, loanId);
 }
 
 export async function listLoanPaymentsForLoans(loanIds: string[]): Promise<LoanPayment[]> {
   if (loanIds.length === 0) return [];
+  const userId = getSessionCacheUser();
+  if (userId) {
+    const all = await listDevicePayments(userId);
+    return all
+      .filter((p) => loanIds.includes(p.loan_id))
+      .sort((a, b) => a.paid_at.localeCompare(b.paid_at) || a.created_at.localeCompare(b.created_at));
+  }
   const { data, error } = await supabase
     .from('loan_payments')
     .select('*')
@@ -508,44 +537,26 @@ export async function updateLoan(input: {
         previous.accrued_interest ?? 0
       );
 
-  const updatePayload: Record<string, unknown> = {
+  const nextLoan: Loan = {
+    ...previous,
     person_name: person,
     note: input.note?.trim() || null,
     due_date: input.due_date || null,
     account_id: input.account_id || null,
-    ...interest,
+    interest_rate: interest.interest_rate ?? null,
+    interest_period: interest.interest_period ?? null,
+    interest_grace_days: Number(interest.interest_grace_days ?? 0),
+    interest_cap_pct: interest.interest_cap_pct ?? null,
     interest_frozen: frozen,
     accrued_interest: nextAccrued,
     status: loanStatus(previous.amount, previous.remaining, nextAccrued),
+    last_interest_calc: interestOff ? null : previous.last_interest_calc,
   };
-  if (interestOff) {
-    updatePayload.last_interest_calc = null;
-  }
-
-  let { error } = await supabase.from('loans').update(updatePayload).eq('id', input.id);
-  if (error && !supportsInterestColumns(error.message)) {
-    delete updatePayload.interest_rate;
-    delete updatePayload.interest_period;
-    delete updatePayload.interest_grace_days;
-    delete updatePayload.interest_cap_pct;
-    delete updatePayload.interest_frozen;
-    delete updatePayload.accrued_interest;
-    delete updatePayload.last_interest_calc;
-    ({ error } = await supabase.from('loans').update(updatePayload).eq('id', input.id));
-  }
-  if (error) throw new Error(error.message);
-
-  if (!interestOff && !frozen) {
-    await getLoan(input.id).catch(() => undefined);
-  }
+  await upsertDeviceLoan(previous.user_id, nextLoan);
+  await enqueuePut('loans', nextLoan, previous.user_id);
 
   if (previous.person_name !== person) {
-    await supabase.from('expenses').update({ counterparty_name: person }).eq('loan_id', input.id);
-    const { data: rows, error: rowsErr } = await supabase
-      .from('expenses')
-      .select('id, note, category')
-      .eq('loan_id', input.id);
-    if (rowsErr) throw new Error(rowsErr.message);
+    const rows = (await listDeviceExpenses(previous.user_id)).filter((e) => e.loan_id === input.id);
     const autoNotes = new Set([
       `${LOAN_LENT} · ${previous.person_name}`,
       `${LOAN_BORROWED} · ${previous.person_name}`,
@@ -554,17 +565,16 @@ export async function updateLoan(input: {
       `${LOAN_INTEREST_RECEIVED} · ${previous.person_name}`,
       `${LOAN_INTEREST_PAID} · ${previous.person_name}`,
     ]);
-    await Promise.all(
-      (rows ?? [])
-        .filter((r) => autoNotes.has(String(r.note ?? '')))
-        .map((r) =>
-          supabase
-            .from('expenses')
-            .update({ note: `${String(r.category)} · ${person}` })
-            .eq('id', String(r.id))
-        )
-    );
+    for (const row of rows) {
+      const nextNote = autoNotes.has(String(row.note ?? ''))
+        ? `${row.category} · ${person}`
+        : row.note;
+      const updated = { ...row, counterparty_name: person, note: nextNote };
+      await upsertDeviceExpense(previous.user_id, updated);
+      await enqueuePut('expenses', updated, previous.user_id);
+    }
   }
+  void requestSync(previous.user_id);
   cacheInvalidate('loans');
   cacheInvalidate('expenses');
 }
@@ -590,6 +600,9 @@ export async function createLoan(input: {
   /** When true, the origin ledger counts toward monthly spend (lent) or income (borrowed). */
   count_in_budget?: boolean;
 }): Promise<Loan> {
+  if (isGuest() || isGuestUserId(input.userId)) {
+    throw new Error('Create an account to track loans.');
+  }
   const person = input.person_name.trim();
   if (!person) throw new Error('Enter a person name.');
   const amount = roundMoney(input.amount);
@@ -619,48 +632,34 @@ export async function createLoan(input: {
   }
 
   const status = loanStatus(amount, remaining, 0);
-  const payload: Record<string, unknown> = {
+  const now = new Date().toISOString();
+  let loan: Loan = {
+    id: newUuid(),
     user_id: input.userId,
     person_name: person,
     direction: input.direction,
     amount,
     remaining,
     note: input.note?.trim() || null,
+    originated_at: originDate,
     due_date: input.due_date || null,
     account_id: input.account_id,
     status,
-    originated_at: originDate,
     written_off: false,
+    written_off_principal: 0,
+    written_off_interest: 0,
+    interest_rate: interest.interest_rate ?? null,
+    interest_period: interest.interest_period ?? null,
+    interest_grace_days: Number(interest.interest_grace_days ?? 0),
     accrued_interest: 0,
+    last_interest_calc: null,
+    interest_cap_pct: interest.interest_cap_pct ?? null,
     interest_frozen: false,
     interest_paid_total: 0,
-    ...interest,
+    created_at: now,
   };
-  let result = await supabase.from('loans').insert(payload).select('*').single();
-  if (result.error && !supportsWrittenOffAndOrigin(result.error.message)) {
-    delete payload.originated_at;
-    delete payload.written_off;
-    delete payload.accrued_interest;
-    delete payload.interest_rate;
-    delete payload.interest_period;
-    delete payload.interest_grace_days;
-    delete payload.interest_cap_pct;
-    delete payload.interest_frozen;
-    delete payload.interest_paid_total;
-    result = await supabase.from('loans').insert(payload).select('*').single();
-  } else if (result.error && !supportsInterestColumns(result.error.message)) {
-    delete payload.interest_rate;
-    delete payload.interest_period;
-    delete payload.interest_grace_days;
-    delete payload.accrued_interest;
-    delete payload.interest_cap_pct;
-    delete payload.interest_frozen;
-    delete payload.interest_paid_total;
-    result = await supabase.from('loans').insert(payload).select('*').single();
-  }
-  const { data, error } = result;
-  if (error) throw new Error(error.message);
-  let loan = mapLoan(data as Record<string, unknown>);
+  await upsertDeviceLoan(input.userId, loan);
+  await enqueuePut('loans', loan, input.userId);
 
   if (moveWallet) {
     const posted: Expense[] = [];
@@ -693,12 +692,12 @@ export async function createLoan(input: {
       }
     } catch (err) {
       await revertPostedLoanLedgers(posted);
-      await supabase.from('loans').delete().eq('id', loan.id);
       throw err;
     }
   } else if (remaining < amount) {
     const settledPart = roundMoney(amount - remaining);
-    const payPayload: Record<string, unknown> = {
+    const payment: LoanPayment = {
+      id: newUuid(),
       loan_id: loan.id,
       user_id: input.userId,
       amount: settledPart,
@@ -707,17 +706,11 @@ export async function createLoan(input: {
       account_id: input.account_id,
       paid_at: originDate,
       note: 'Recorded as already settled before tracking.',
+      created_at: now,
+      fee_amount: 0,
     };
-    let payResult = await supabase.from('loan_payments').insert(payPayload);
-    if (payResult.error && !supportsInterestColumns(payResult.error.message)) {
-      delete payPayload.principal_amount;
-      delete payPayload.interest_amount;
-      payResult = await supabase.from('loan_payments').insert(payPayload);
-    }
-    if (payResult.error) {
-      await supabase.from('loans').delete().eq('id', loan.id);
-      throw new Error(payResult.error.message);
-    }
+    await upsertDevicePayment(input.userId, payment);
+    await enqueuePut('loan_payments', payment, input.userId);
   }
 
   if (accruesInterest(loan)) {
@@ -774,38 +767,20 @@ export async function addLoanPayment(input: {
   }
 
   const status = loanStatus(fresh.amount, split.nextRemaining, split.nextAccrued);
-
-  const lockPayload: Record<string, unknown> = {
+  const now = new Date().toISOString();
+  const nextLoan: Loan = {
+    ...fresh,
     remaining: split.nextRemaining,
     accrued_interest: split.nextAccrued,
     status,
     written_off: false,
     interest_paid_total: roundMoney((fresh.interest_paid_total ?? 0) + split.toInterest),
   };
+  await upsertDeviceLoan(input.userId, nextLoan);
+  await enqueuePut('loans', nextLoan, input.userId);
 
-  let lockResult = await supabase
-    .from('loans')
-    .update(lockPayload)
-    .eq('id', fresh.id)
-    .eq('remaining', fresh.remaining)
-    .eq('accrued_interest', fresh.accrued_interest ?? 0)
-    .select('id');
-
-  if (lockResult.error && !supportsInterestColumns(lockResult.error.message)) {
-    lockResult = await supabase
-      .from('loans')
-      .update({ remaining: split.nextRemaining, status })
-      .eq('id', fresh.id)
-      .eq('remaining', fresh.remaining)
-      .select('id');
-  }
-
-  if (lockResult.error) throw new Error(lockResult.error.message);
-  if (!lockResult.data?.length) {
-    throw new Error('This loan was just updated. Try again.');
-  }
-
-  const payPayload: Record<string, unknown> = {
+  const payment: LoanPayment = {
+    id: newUuid(),
     loan_id: fresh.id,
     user_id: input.userId,
     amount,
@@ -814,26 +789,11 @@ export async function addLoanPayment(input: {
     account_id: input.account_id,
     note: input.note?.trim() || null,
     paid_at: input.paid_at,
+    created_at: now,
     fee_amount: fee,
   };
-
-  let payResult = await supabase.from('loan_payments').insert(payPayload).select('*').single();
-  if (payResult.error && /fee_amount/i.test(payResult.error.message)) {
-    delete payPayload.fee_amount;
-    payResult = await supabase.from('loan_payments').insert(payPayload).select('*').single();
-  }
-  if (payResult.error && !supportsInterestColumns(payResult.error.message)) {
-    delete payPayload.interest_amount;
-    delete payPayload.principal_amount;
-    payResult = await supabase.from('loan_payments').insert(payPayload).select('*').single();
-  }
-
-  const payment = payResult.data;
-  const payError = payResult.error;
-  if (payError || !payment) {
-    await restoreLoanSnapshot(fresh);
-    throw new Error(payError?.message ?? 'Could not save the payment.');
-  }
+  await upsertDevicePayment(input.userId, payment);
+  await enqueuePut('loan_payments', payment, input.userId);
 
   const posted: Expense[] = [];
   try {
@@ -880,12 +840,13 @@ export async function addLoanPayment(input: {
       posted.push(feeRow);
     }
   } catch (err) {
-    await supabase.from('loan_payments').delete().eq('id', payment.id);
     await revertPostedLoanLedgers(posted);
-    await restoreLoanSnapshot(fresh);
+    await upsertDeviceLoan(input.userId, fresh);
+    await enqueuePut('loans', fresh, input.userId);
     throw err;
   }
 
+  void requestSync(input.userId);
   cacheInvalidate('loans');
   cacheInvalidate('expenses');
 }
@@ -899,7 +860,8 @@ export async function writeOffLoan(id: string): Promise<void> {
   }
   const principal = roundMoney(loan.remaining);
   const interest = roundMoney(loan.accrued_interest ?? 0);
-  const payload: Record<string, unknown> = {
+  const next: Loan = {
+    ...loan,
     remaining: 0,
     accrued_interest: 0,
     status: 'paid',
@@ -908,32 +870,9 @@ export async function writeOffLoan(id: string): Promise<void> {
     written_off_interest: interest,
     last_interest_calc: toDateInputValue(new Date()),
   };
-  let result = await supabase.from('loans').update(payload).eq('id', id).eq('remaining', loan.remaining).select('id');
-  if (result.error && !supportsWriteOffSnapshot(result.error.message)) {
-    delete payload.written_off_principal;
-    delete payload.written_off_interest;
-    result = await supabase.from('loans').update(payload).eq('id', id).eq('remaining', loan.remaining).select('id');
-  }
-  if (result.error && !supportsInterestColumns(result.error.message)) {
-    result = await supabase
-      .from('loans')
-      .update({ remaining: 0, status: 'paid', written_off: true })
-      .eq('id', id)
-      .eq('remaining', loan.remaining)
-      .select('id');
-  } else if (result.error && !supportsWrittenOffAndOrigin(result.error.message)) {
-    result = await supabase
-      .from('loans')
-      .update({ remaining: 0, status: 'paid' })
-      .eq('id', id)
-      .eq('remaining', loan.remaining)
-      .select('id');
-  }
-  const { data, error } = result;
-  if (error) throw new Error(error.message);
-  if (!data?.length) {
-    throw new Error('This loan was just updated. Try again.');
-  }
+  await upsertDeviceLoan(loan.user_id, next);
+  await enqueuePut('loans', next, loan.user_id);
+  void requestSync(loan.user_id);
   cacheInvalidate('loans');
 }
 
@@ -1163,7 +1102,8 @@ export async function voidLoan(input: { userId: string; loanId: string }): Promi
     },
   ]);
   try {
-    await supabase.from('expenses').delete().eq('loan_id', loan.id);
+    const { error: expDelErr } = await supabase.from('expenses').delete().eq('loan_id', loan.id);
+    if (expDelErr) throw new Error(expDelErr.message);
     const { error: delLoanErr } = await supabase.from('loans').delete().eq('id', loan.id);
     if (delLoanErr) throw new Error(delLoanErr.message);
   } catch (err) {

@@ -54,29 +54,37 @@ export function ThemeModeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!user || !hydrated || isGuestUserId(user.id)) return;
-    supabase
-      .from('profiles')
-      .select('theme')
-      .eq('user_id', user.id)
-      .maybeSingle()
-      .then(({ data }) => {
+    void (async () => {
+      try {
+        const { data } = await supabase
+          .from('profiles')
+          .select('theme')
+          .eq('user_id', user.id)
+          .maybeSingle();
         if (data?.theme === 'light' || data?.theme === 'dark' || data?.theme === 'system') {
           setModeState(data.theme);
-          void AsyncStorage.setItem(`${THEME_KEY}:${user.id}`, data.theme);
+          await AsyncStorage.setItem(`${THEME_KEY}:${user.id}`, data.theme);
         }
-      });
+      } catch {
+        // Keep the theme saved on this phone.
+      }
+    })();
   }, [user, hydrated]);
 
   const setMode = useCallback(
     async (next: ThemeMode) => {
       setModeState(next);
       await AsyncStorage.setItem(user?.id ? `${THEME_KEY}:${user.id}` : THEME_KEY, next);
-      if (user) {
-        await supabase.from('profiles').upsert({
-          user_id: user.id,
-          theme: next,
-          updated_at: new Date().toISOString(),
-        });
+      if (user && !isGuestUserId(user.id)) {
+        try {
+          await supabase.from('profiles').upsert({
+            user_id: user.id,
+            theme: next,
+            updated_at: new Date().toISOString(),
+          });
+        } catch {
+          // Theme is already saved on this phone.
+        }
       }
     },
     [user]

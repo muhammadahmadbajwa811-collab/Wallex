@@ -1,12 +1,11 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
-import { endOfMonth, format, startOfDay, startOfMonth, startOfWeek, subDays, subMonths } from 'date-fns';
+import { endOfMonth, format, getDate, startOfMonth, subMonths } from 'date-fns';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import {
   Image,
-  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -15,58 +14,44 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Circle, Path } from 'react-native-svg';
 
-import { BouncePressable, FadeInView, PopInView, SlideUpView } from '@/components/Motion';
 import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
-import { formatTimeDisplay } from '@/components/TimeField';
-import { getCategoryColor, getCategoryIcon, isBalanceAdjustmentCategory, isIncomeOnlyCategory, isLoanLedgerCategory, isLoanMoneyInCategory, BANK_FEE } from '@/constants/Categories';
+import { MoneyFigure } from '@/components/MoneyFigure';
+import { getCategoryColor, getCategoryIcon, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts, savingsFlagMap, splitWallet } from '@/lib/accounts';
+import { listAccounts, splitWallet } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
-import { dailyCapFromStanding, getMonthlyBudget, getStandingBudget, listCategoryBudgets, processRecurringForCurrentMonth } from '@/lib/budgets';
-import { budgetSuggestions, effectiveDailyCap, monthPaceHint, suggestionCopy } from '@/lib/budgetInsights';
+import { processRecurringForCurrentMonth } from '@/lib/budgets';
 import { useCurrency } from '@/lib/currency';
-import { getPeriodTotals, listExpenses, listExpensesInRange, formatTransactionDescription, displayedTxAmount, feeAmountOf, spendTotalOf, transactionScreen } from '@/lib/expenses';
-import { notifyBudgetWarning, refreshMoneyReminders } from '@/lib/notifications';
-import { clearOfflineDrafts, listOfflineDrafts, subscribeOfflineSync, syncOfflineDrafts } from '@/lib/offline';
-import { ensureProfile, friendlyDbError, getAvatarSignedUrl } from '@/lib/profiles';
+import { getPeriodTotals, incomeTotalOf, listExpenses, listExpensesInRange, displayedTxAmount, spendTotalOf, transactionScreen } from '@/lib/expenses';
+import { getUnreadInboxCount, subscribeInbox } from '@/lib/notificationInbox';
+import { hydrateNotificationSchedules } from '@/lib/notifications';
+import { listPendingSync, subscribeOfflineSync, syncOfflineDrafts } from '@/lib/offline';
+import {
+  authPictureUrl,
+  ensureProfile,
+  friendlyDbError,
+  peekCachedAvatarUrl,
+  resolveAvatarDisplayUrl,
+} from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
-import type { Budget, Expense } from '@/types/expense';
+import type { Expense } from '@/types/expense';
 import { showMessage } from '@/lib/uiFeedback';
+import { useLanguage } from '@/lib/i18n';
 import { useWeekStart } from '@/lib/weekStart';
 
-function relativeDate(spentAt: string) {
-  const today = format(new Date(), 'yyyy-MM-dd');
-  const yesterday = format(subDays(new Date(), 1), 'yyyy-MM-dd');
-  if (spentAt === today) return 'Today';
-  if (spentAt === yesterday) return 'Yesterday';
-  return format(new Date(spentAt + 'T12:00:00'), 'MMM d');
-}
-
-function formatTimeShort(spentTime: string) {
-  try {
-    return formatTimeDisplay(spentTime.slice(0, 5));
-  } catch {
-    return spentTime.slice(0, 5);
-  }
-}
-
-function groupByDay(rows: Expense[]) {
-  const map = new Map<string, Expense[]>();
-  for (const row of rows) {
-    const key = row.spent_at;
-    const list = map.get(key) ?? [];
-    list.push(row);
-    map.set(key, list);
-  }
-  return Array.from(map.entries()).map(([date, items]) => ({
-    date,
-    label: relativeDate(date),
-    items,
-  }));
-}
+const HIDE_BALANCE_KEY = 'expense_tracker_hide_home_balance';
+const INK = '#1B2740';
+const MUTED = '#8B93A7';
+const BRAND_ORANGE = '#FF5B3D';
+const INCOME_GREEN = '#22A35A';
+const EXPENSE_RED = '#E4564A';
+const TRANSFER_PINK = '#EC4899';
+const LOAN_BLUE = '#4C7DFF';
+const WALLET_LOGO = require('../../assets/images/wallet-mark.webp');
 
 function sortExpensesNewest(rows: Expense[]) {
   return [...rows].sort((a, b) => {
@@ -75,61 +60,141 @@ function sortExpensesNewest(rows: Expense[]) {
   });
 }
 
+function timeGreeting(
+  now: Date,
+  morning: string,
+  afternoon: string,
+  evening: string,
+  night: string
+) {
+  const hour = now.getHours();
+  if (hour < 12) return morning;
+  if (hour < 17) return afternoon;
+  if (hour < 21) return evening;
+  return night;
+}
+
+function DayPartMark({ night }: { night: boolean }) {
+  if (!night) {
+    return (
+      <Svg width={18} height={18} viewBox="0 0 24 24">
+        <Circle cx="12" cy="12" r="5" fill="#F5C400" />
+        {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => {
+          const rad = (deg * Math.PI) / 180;
+          const x1 = 12 + Math.cos(rad) * 7.2;
+          const y1 = 12 + Math.sin(rad) * 7.2;
+          const x2 = 12 + Math.cos(rad) * 10.2;
+          const y2 = 12 + Math.sin(rad) * 10.2;
+          return (
+            <Path
+              key={deg}
+              d={`M${x1.toFixed(2)} ${y1.toFixed(2)} L${x2.toFixed(2)} ${y2.toFixed(2)}`}
+              stroke="#F5C400"
+              strokeWidth={1.7}
+              strokeLinecap="round"
+            />
+          );
+        })}
+      </Svg>
+    );
+  }
+  return (
+    <Svg width={18} height={18} viewBox="0 0 24 24">
+      <Path
+        d="M14.5 3.5a8.5 8.5 0 1 0 6 14.2A7.2 7.2 0 0 1 14.5 3.5z"
+        fill="#7B8CDE"
+      />
+      <Circle cx="16.2" cy="7.2" r="0.9" fill="#C9D2F5" />
+      <Circle cx="18.4" cy="10.1" r="0.55" fill="#C9D2F5" />
+    </Svg>
+  );
+}
+
+/** Soft Catmull-Rom → cubic path so sparklines look wavy, not pointy. */
+function smoothLinePath(coords: { x: number; y: number }[]) {
+  if (coords.length < 2) return '';
+  let d = `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
+  for (let i = 0; i < coords.length - 1; i += 1) {
+    const p0 = coords[i === 0 ? 0 : i - 1];
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const p3 = coords[i + 2] ?? p2;
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
+  }
+  return d;
+}
+
+function SparkArea({
+  points,
+  color,
+  width = 72,
+  height = 28,
+}: {
+  points: number[];
+  color: string;
+  width?: number;
+  height?: number;
+}) {
+  const hasSignal = points.some((v) => v > 0);
+  const values = hasSignal ? points : [0.25, 0.55, 0.38, 0.72, 0.48, 0.82, 0.6];
+  const max = Math.max(...values);
+  const min = Math.min(...values);
+  const range = max - min || 1;
+  const step = width / (values.length - 1);
+  const coords = values.map((v, i) => ({
+    x: i * step,
+    y: 3 + (1 - (v - min) / range) * (height - 8),
+  }));
+  const line = smoothLinePath(coords);
+  const area = `${line} L ${width.toFixed(2)} ${height.toFixed(2)} L 0 ${height.toFixed(2)} Z`;
+  return (
+    <Svg width={width} height={height}>
+      <Path d={area} fill={color} opacity={0.14} />
+      <Path
+        d={line}
+        fill="none"
+        stroke={color}
+        strokeWidth={2.2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
 export default function HomeScreen() {
-  const colors = Colors[useColorScheme()];
+  const scheme = useColorScheme();
+  const colors = Colors[scheme];
+  const isLight = scheme === 'light';
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, isGuest } = useAuth();
-  const { formatMoney } = useCurrency();
+  const { t } = useLanguage();
+  const { formatMoney, symbol } = useCurrency();
   const { weekStartsOn } = useWeekStart();
   const now = new Date();
   const rangeStart = format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd');
   const rangeEnd = format(endOfMonth(now), 'yyyy-MM-dd');
-  const monthKeyNow = format(now, 'yyyy-MM');
   const cachedExpenses = isGuest
     ? undefined
     : cacheGet<Expense[]>(`expenses:${rangeStart}:${rangeEnd}`);
   const cachedAccounts = isGuest
     ? undefined
     : cacheGet<Account[]>('accounts:true') ?? cacheGet<Account[]>('accounts:false');
-  const cachedBudget = user
-    ? cacheGet<Budget | null>(`budget:month:${user.id}:${monthKeyNow}`)
-    : undefined;
-  const cachedCatBudgets = user
-    ? cacheGet<Budget[]>(`budget:cats:${user.id}:${monthKeyNow}`)
-    : undefined;
   const hasSnapshot = cachedExpenses !== undefined || cachedAccounts !== undefined;
 
   const [expenses, setExpenses] = useState<Expense[]>(() =>
     cachedExpenses ? sortExpensesNewest(cachedExpenses) : []
-  );
-  const [accountNames, setAccountNames] = useState<Record<string, string>>(() =>
-    cachedAccounts ? Object.fromEntries(cachedAccounts.map((a) => [a.id, a.name])) : {}
-  );
-  const [savingsIds, setSavingsIds] = useState<Record<string, boolean>>(() =>
-    cachedAccounts ? savingsFlagMap(cachedAccounts) : {}
   );
   const [wallet, setWallet] = useState(() =>
     cachedAccounts
       ? splitWallet(cachedAccounts)
       : { total: 0, available: 0, savings: 0, hasSavings: false }
   );
-  const [budgetAmount, setBudgetAmount] = useState<number | null>(
-    cachedBudget === undefined ? null : cachedBudget?.amount ?? null
-  );
-  const cachedDailyBudget = user ? cacheGet<Budget | null>(`budget:standing:daily:${user.id}`) : undefined;
-  const cachedWeeklyBudget = user
-    ? cacheGet<Budget | null>(`budget:standing:weekly:${user.id}`)
-    : undefined;
-  const [dailyFallbackAmount, setDailyFallbackAmount] = useState<number | null>(
-    cachedDailyBudget === undefined ? null : cachedDailyBudget?.amount ?? null
-  );
-  const [weekdayBudgetAmount, setWeekdayBudgetAmount] = useState<number | null>(null);
-  const [weekendBudgetAmount, setWeekendBudgetAmount] = useState<number | null>(null);
-  const [weeklyBudgetAmount, setWeeklyBudgetAmount] = useState<number | null>(
-    cachedWeeklyBudget === undefined ? null : cachedWeeklyBudget?.amount ?? null
-  );
-  const [categoryBudgets, setCategoryBudgets] = useState<Budget[]>(cachedCatBudgets ?? []);
   const [pendingDrafts, setPendingDrafts] = useState(0);
   const [syncingDrafts, setSyncingDrafts] = useState(false);
   const [displayName, setDisplayName] = useState('');
@@ -137,12 +202,25 @@ export default function HomeScreen() {
   const [loading, setLoading] = useState(!hasSnapshot);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [fabOpen, setFabOpen] = useState(false);
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [budgetTab, setBudgetTab] = useState<'daily' | 'weekly' | 'monthly'>('monthly');
   const [latest, setLatest] = useState<Expense[]>([]);
   const [recurringWarning, setRecurringWarning] = useState<string | null>(null);
+  const [hideBalance, setHideBalance] = useState(false);
+  const [hasUnread, setHasUnread] = useState(false);
   const hasLoadedOnce = useRef(hasSnapshot);
+
+  useEffect(() => {
+    void AsyncStorage.getItem(HIDE_BALANCE_KEY).then((raw) => {
+      if (raw === '1') setHideBalance(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    const refresh = () => {
+      void getUnreadInboxCount().then((n) => setHasUnread(n > 0));
+    };
+    refresh();
+    return subscribeInbox(refresh);
+  }, []);
 
   const load = useCallback(
     async (opts?: { soft?: boolean }) => {
@@ -156,17 +234,11 @@ export default function HomeScreen() {
         const rangeStart = format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd');
         const rangeEnd = format(endOfMonth(now), 'yyyy-MM-dd');
 
-        const [rangeRows, budget, dailyBudget, weekdayBudget, weekendBudget, weeklyBudget, catBudgets, profile, accounts, drafts, latestRows] = await Promise.all([
+        const [rangeRows, profile, accounts, drafts, latestRows] = await Promise.all([
           listExpensesInRange(rangeStart, rangeEnd),
-          getMonthlyBudget(user.id).catch(() => null),
-          getStandingBudget(user.id, 'daily').catch(() => null),
-          getStandingBudget(user.id, 'daily-weekday').catch(() => null),
-          getStandingBudget(user.id, 'daily-weekend').catch(() => null),
-          getStandingBudget(user.id, 'weekly').catch(() => null),
-          listCategoryBudgets(user.id).catch(() => []),
           ensureProfile(user.id).catch(() => null),
           listAccounts(true),
-          listOfflineDrafts().catch(() => []),
+          listPendingSync().catch(() => []),
           listExpenses(24).catch(() => [] as Expense[]),
         ]);
 
@@ -174,94 +246,29 @@ export default function HomeScreen() {
 
         setExpenses(sorted);
         setLatest(sortExpensesNewest(latestRows));
-        setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
-        setSavingsIds(savingsFlagMap(accounts));
         setWallet(splitWallet(accounts));
-        setBudgetAmount(budget?.amount ?? null);
-        setDailyFallbackAmount(dailyBudget?.amount ?? null);
-        setWeekdayBudgetAmount(weekdayBudget?.amount ?? null);
-        setWeekendBudgetAmount(weekendBudget?.amount ?? null);
-        setWeeklyBudgetAmount(weeklyBudget?.amount ?? null);
-        setCategoryBudgets(catBudgets);
         setPendingDrafts(drafts.length);
         setDisplayName(profile?.display_name?.trim() || '');
         hasLoadedOnce.current = true;
         setLoading(false);
         setRefreshing(false);
-        void getAvatarSignedUrl(profile?.avatar_path)
-          .then((signed) => setAvatarUrl(signed))
-          .catch(() => setAvatarUrl(null));
-
-        const periodTotals = getPeriodTotals(sorted, now, weekStartsOn);
-        const yesterday = subDays(startOfDay(now), 1);
-        const baseToday = dailyCapFromStanding(
-          now,
-          weekdayBudget?.amount ?? null,
-          weekendBudget?.amount ?? null,
-          dailyBudget?.amount ?? null
-        );
-        const baseYesterday = dailyCapFromStanding(
-          yesterday,
-          weekdayBudget?.amount ?? null,
-          weekendBudget?.amount ?? null,
-          dailyBudget?.amount ?? null
-        );
-        const todayCap =
-          baseToday != null
-            ? effectiveDailyCap({
-                baseToday,
-                yesterdayBase: baseYesterday ?? baseToday,
-                yesterdaySpend: periodTotals.yesterday,
-                weekSpendBeforeToday: periodTotals.weekBeforeToday,
-                weeklyCap: weeklyBudget?.amount ?? null,
-              }).cap
-            : null;
-        const overs: string[] = [];
-        if (todayCap && periodTotals.today > todayCap) {
-          overs.push(`Today ${formatMoney(periodTotals.today)} of ${formatMoney(todayCap)}`);
-        }
-        if (weeklyBudget?.amount && periodTotals.week > weeklyBudget.amount) {
-          overs.push(
-            `This week ${formatMoney(periodTotals.week)} of ${formatMoney(weeklyBudget.amount)}`
-          );
-        }
-        if (budget?.amount && periodTotals.month > budget.amount) {
-          overs.push(
-            `This month ${formatMoney(periodTotals.month)} of ${formatMoney(budget.amount)}`
-          );
-        }
-        if (overs.length) {
-          const popupKey = `budget:popup:${user.id}:${format(now, 'yyyy-MM-dd')}`;
-          const already = await AsyncStorage.getItem(popupKey).catch(() => null);
-          if (!already) {
-            showMessage('Over budget', overs.join('\n'));
-            await AsyncStorage.setItem(popupKey, '1').catch(() => undefined);
-          }
-        }
-        if (profile?.notify_budget !== false) {
-          const weekKey = format(startOfWeek(now, { weekStartsOn }), 'yyyy-MM-dd');
-          if (todayCap) {
-            void notifyBudgetWarning(periodTotals.today, todayCap, {
-              userId: user.id,
-              period: 'daily',
-              periodKey: format(now, 'yyyy-MM-dd'),
-            }).catch(() => undefined);
-          }
-          if (weeklyBudget?.amount) {
-            void notifyBudgetWarning(periodTotals.week, weeklyBudget.amount, {
-              userId: user.id,
-              period: 'weekly',
-              periodKey: weekKey,
-            }).catch(() => undefined);
-          }
-          if (budget?.amount) {
-            void notifyBudgetWarning(periodTotals.month, budget.amount, {
-              userId: user.id,
-              period: 'monthly',
-              periodKey: monthKeyNow,
-            }).catch(() => undefined);
-          }
-        }
+        const avatarPath = profile?.avatar_path ?? null;
+        const oauthPic = authPictureUrl(user.user_metadata as Record<string, unknown>);
+        const instant =
+          (avatarPath ? peekCachedAvatarUrl(avatarPath) : null) || oauthPic;
+        if (instant) setAvatarUrl(instant);
+        void resolveAvatarDisplayUrl({
+          avatarPath,
+          authMeta: user.user_metadata as Record<string, unknown>,
+          userId: user.id,
+        })
+          .then((signed) => {
+            if (signed) setAvatarUrl(signed);
+            else if (!avatarPath && !oauthPic) setAvatarUrl(null);
+          })
+          .catch(() => {
+            if (!instant && oauthPic) setAvatarUrl(oauthPic);
+          });
 
         if (!isGuest) {
           void processRecurringForCurrentMonth(user.id)
@@ -270,18 +277,24 @@ export default function HomeScreen() {
               if (posted < 1) return;
               const fresh = await listAccounts(true);
               setWallet(splitWallet(fresh));
-              setAccountNames(Object.fromEntries(fresh.map((a) => [a.id, a.name])));
-              setSavingsIds(savingsFlagMap(fresh));
               const rangeRows2 = await listExpensesInRange(rangeStart, rangeEnd);
               setExpenses(sortExpensesNewest(rangeRows2));
               const latest2 = await listExpenses(24).catch(() => [] as Expense[]);
               setLatest(sortExpensesNewest(latest2));
             })
             .catch(() => undefined);
-          void refreshMoneyReminders(user.id).catch(() => undefined);
+          void ensureProfile(user.id)
+            .then((profile) =>
+              hydrateNotificationSchedules(user.id, {
+                dailyEnabled: Boolean(profile?.notify_daily),
+              })
+            )
+            .catch(() =>
+              hydrateNotificationSchedules(user.id, { dailyEnabled: false })
+            );
           void syncOfflineDrafts(user.id)
             .then(async (synced) => {
-              const left = await listOfflineDrafts(user.id).catch(() => []);
+              const left = await listPendingSync(user.id).catch(() => []);
               setPendingDrafts(left.length);
               if (synced < 1) return;
               const [freshRows, freshAccounts] = await Promise.all([
@@ -289,11 +302,7 @@ export default function HomeScreen() {
                 listAccounts(true).catch(() => null),
               ]);
               setExpenses(sortExpensesNewest(freshRows));
-              if (freshAccounts) {
-                setWallet(splitWallet(freshAccounts));
-                setAccountNames(Object.fromEntries(freshAccounts.map((a) => [a.id, a.name])));
-                setSavingsIds(savingsFlagMap(freshAccounts));
-              }
+              if (freshAccounts) setWallet(splitWallet(freshAccounts));
             })
             .catch(() => undefined);
         }
@@ -303,8 +312,20 @@ export default function HomeScreen() {
         setRefreshing(false);
       }
     },
-    [user, isGuest, weekStartsOn, formatMoney, monthKeyNow]
+    [user, isGuest, weekStartsOn]
   );
+
+  useEffect(() => {
+    // Clear painted numbers immediately on guest ↔ account switch so the prior
+    // mode's balances never flash in the new mode.
+    setExpenses([]);
+    setWallet({ total: 0, available: 0, savings: 0, hasSavings: false });
+    setLatest([]);
+    setPendingDrafts(0);
+    setError(null);
+    hasLoadedOnce.current = false;
+    if (user) void load({ soft: false });
+  }, [user?.id, isGuest, user, load]);
 
   useFocusEffect(
     useCallback(() => {
@@ -322,185 +343,136 @@ export default function HomeScreen() {
   const totals = getPeriodTotals(expenses, new Date(), weekStartsOn);
   const monthNet = totals.monthBalance;
   const monthKeyStr = format(new Date(), 'yyyy-MM');
-  const categorySpend = expenses
-    .filter((e) => e.spent_at.startsWith(monthKeyStr))
-    .reduce<Record<string, number>>((acc, e) => {
-      const add = spendTotalOf(e);
-      if (add <= 0) return acc;
-      if ((e.type ?? 'expense') === 'expense' && !isLoanLedgerCategory(e.category) && !isBalanceAdjustmentCategory(e.category)) {
-        acc[e.category] = (acc[e.category] ?? 0) + Number(e.amount);
+  const prevMonthKey = format(subMonths(new Date(), 1), 'yyyy-MM');
+
+  const { incomePct, spendPct, incomeSeries, spendSeries } = useMemo(() => {
+    let lastIncome = 0;
+    let lastSpend = 0;
+    const buckets = 5;
+    const income = new Array<number>(buckets).fill(0);
+    const spend = new Array<number>(buckets).fill(0);
+    const daysInMonth = getDate(endOfMonth(new Date()));
+    for (const row of expenses) {
+      if (row.spent_at.startsWith(prevMonthKey)) {
+        lastIncome += incomeTotalOf(row);
+        lastSpend += spendTotalOf(row);
+        continue;
       }
-      const fee = feeAmountOf(e);
-      if (fee > 0 && e.category !== BANK_FEE && (e.type === 'expense' || e.type === 'transfer')) {
-        acc[BANK_FEE] = (acc[BANK_FEE] ?? 0) + fee;
-      } else if (e.category === BANK_FEE && add > 0) {
-        acc[BANK_FEE] = (acc[BANK_FEE] ?? 0) + add;
-      }
-      return acc;
-    }, {});
+      if (!row.spent_at.startsWith(monthKeyStr)) continue;
+      const day = Number(row.spent_at.slice(8, 10)) || 1;
+      const bucket = Math.min(buckets - 1, Math.floor(((day - 1) / daysInMonth) * buckets));
+      income[bucket] += incomeTotalOf(row);
+      spend[bucket] += spendTotalOf(row);
+    }
+    const pctOf = (current: number, last: number) =>
+      last > 0 ? Math.round(((current - last) / last) * 100) : null;
+    return {
+      incomePct: pctOf(totals.monthIncome, lastIncome),
+      spendPct: pctOf(totals.month, lastSpend),
+      incomeSeries: income,
+      spendSeries: spend,
+    };
+  }, [expenses, monthKeyStr, prevMonthKey, totals.monthIncome, totals.month]);
 
-  const activeCategories = useMemo(() => {
-    return Object.keys(categorySpend)
-      .filter((c) => !isIncomeOnlyCategory(c))
-      .sort((a, b) => (categorySpend[b] ?? 0) - (categorySpend[a] ?? 0));
-  }, [categorySpend]);
-
-  const recent = (latest.length ? latest : expenses)
-    .filter((e) => {
-      if (!selectedCategory) return true;
-      if (selectedCategory === BANK_FEE) {
-        return (
-          e.category === BANK_FEE ||
-          ((e.type === 'expense' || e.type === 'transfer') && feeAmountOf(e) > 0 && e.category !== BANK_FEE)
-        );
-      }
-      return e.category === selectedCategory;
-    })
-    .slice(0, 16);
-
-  const dayGroups = useMemo(() => groupByDay(recent), [recent]);
-
-  const budgetPct =
-    budgetAmount && budgetAmount > 0 ? Math.min(totals.month / budgetAmount, 1) : 0;
-  const budgetOver = Boolean(budgetAmount && totals.month > budgetAmount);
-  const nowForCaps = new Date();
-  const baseToday = dailyCapFromStanding(
-    nowForCaps,
-    weekdayBudgetAmount,
-    weekendBudgetAmount,
-    dailyFallbackAmount
-  );
-  const baseYesterday = dailyCapFromStanding(
-    subDays(startOfDay(nowForCaps), 1),
-    weekdayBudgetAmount,
-    weekendBudgetAmount,
-    dailyFallbackAmount
-  );
-  const dailyPlan =
-    baseToday != null
-      ? effectiveDailyCap({
-          baseToday,
-          yesterdayBase: baseYesterday ?? baseToday,
-          yesterdaySpend: totals.yesterday,
-          weekSpendBeforeToday: totals.weekBeforeToday,
-          weeklyCap: weeklyBudgetAmount,
-        })
-      : null;
-  const dailyBudgetAmount = dailyPlan?.cap ?? null;
-  const dailyPct =
-    dailyBudgetAmount && dailyBudgetAmount > 0
-      ? Math.min(totals.today / dailyBudgetAmount, 1)
-      : 0;
-  const dailyOver = Boolean(dailyBudgetAmount && totals.today > dailyBudgetAmount);
-  const weeklyPct =
-    weeklyBudgetAmount && weeklyBudgetAmount > 0
-      ? Math.min(totals.week / weeklyBudgetAmount, 1)
-      : 0;
-  const weeklyOver = Boolean(weeklyBudgetAmount && totals.week > weeklyBudgetAmount);
-  const monthPace =
-    budgetAmount && budgetAmount > 0
-      ? monthPaceHint(totals.month, budgetAmount, nowForCaps, formatMoney)
-      : null;
-  const isWeekendToday = nowForCaps.getDay() === 0 || nowForCaps.getDay() === 6;
-  const budgetRows = [
-    dailyBudgetAmount
-      ? {
-          key: 'daily',
-          label: dailyOver
-            ? 'Over today · '
-            : isWeekendToday
-              ? 'Today (weekend) '
-              : 'Today (weekday) ',
-          spent: totals.today,
-          limit: dailyBudgetAmount,
-          pct: dailyPct,
-          over: dailyOver,
-          hint: dailyPlan?.cappedByWeek
-            ? 'Limited by this week’s remaining budget'
-            : dailyPlan && dailyPlan.leftover > 0
-              ? `Includes ${formatMoney(dailyPlan.leftover)} leftover from yesterday`
-              : null,
-        }
-      : null,
-    weeklyBudgetAmount
-      ? {
-          key: 'weekly',
-          label: weeklyOver ? 'Over this week · ' : 'This week ',
-          spent: totals.week,
-          limit: weeklyBudgetAmount,
-          pct: weeklyPct,
-          over: weeklyOver,
-          hint: null as string | null,
-        }
-      : null,
-    budgetAmount
-      ? {
-          key: 'monthly',
-          label: budgetOver ? 'Over this month · ' : 'This month ',
-          spent: totals.month,
-          limit: budgetAmount,
-          pct: budgetPct,
-          over: budgetOver,
-          hint: monthPace,
-        }
-      : null,
-  ].filter((row): row is NonNullable<typeof row> => row != null);
-  const activeBudget =
-    budgetRows.find((row) => row.key === budgetTab) ?? budgetRows[budgetRows.length - 1] ?? null;
-
-  const topInsight = useMemo(
-    () =>
-      budgetSuggestions({
-        monthSpend: totals.month,
-        monthBudget: budgetAmount,
-        categorySpend,
-        categoryBudgets,
-      })[0] ?? null,
-    [totals.month, budgetAmount, categorySpend, categoryBudgets]
-  );
+  const recent = (latest.length ? latest : expenses).slice(0, 30);
 
   async function onRetryDrafts() {
     if (!user) return;
     setSyncingDrafts(true);
     try {
       const synced = await syncOfflineDrafts(user.id);
-      const left = await listOfflineDrafts(user.id);
+      const left = await listPendingSync(user.id);
       setPendingDrafts(left.length);
       if (synced > 0) {
-        showMessage('Synced', `${synced} waiting expense${synced === 1 ? '' : 's'} uploaded.`);
+        showMessage('Backed up', `${synced} change${synced === 1 ? '' : 's'} uploaded.`);
         void load({ soft: true });
-      } else if (left.length) {
-        showMessage('Still waiting', 'Could not upload yet. Check your internet and try again.');
       }
-    } catch (err) {
-      showMessage('Error', friendlyDbError(err));
+    } catch {
+      // Stay on the phone copy; the banner will retry later.
     } finally {
       setSyncingDrafts(false);
     }
   }
 
-  async function onClearDrafts() {
-    await clearOfflineDrafts(user?.id);
-    setPendingDrafts(0);
-    showMessage('Removed', 'Unsynced changes were dropped from this phone. They were never uploaded.');
-    void load({ soft: true });
+  async function toggleHideBalance() {
+    const next = !hideBalance;
+    setHideBalance(next);
+    await AsyncStorage.setItem(HIDE_BALANCE_KEY, next ? '1' : '0').catch(() => undefined);
   }
 
-  const greetingName = displayName || user?.email?.split('@')[0] || 'there';
+  const ink = isLight ? INK : colors.text;
+  const sub = isLight ? MUTED : colors.textMuted;
+
+  const greetingName =
+    displayName || user?.email?.split('@')[0] || t('home.greeting.fallbackName');
   const greeting = greetingName
     .trim()
     .split(/\s+/)
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
     .join(' ');
 
+  const quickActions: {
+    key: string;
+    label: string;
+    icon: ComponentProps<typeof FontAwesome>['name'];
+    color: string;
+    onPress: () => void;
+  }[] = [
+    {
+      key: 'expense',
+      label: t('home.addExpense'),
+      icon: 'plus',
+      color: BRAND_ORANGE,
+      onPress: () => router.push({ pathname: '/expense-form', params: { type: 'expense' } }),
+    },
+    {
+      key: 'income',
+      label: t('home.addIncome'),
+      icon: 'arrow-up',
+      color: INCOME_GREEN,
+      onPress: () => router.push({ pathname: '/expense-form', params: { type: 'income' } }),
+    },
+    {
+      key: 'transfer',
+      label: t('home.transfer'),
+      icon: 'exchange',
+      color: TRANSFER_PINK,
+      onPress: () => router.push('/transfer-form'),
+    },
+    {
+      key: 'loan',
+      label: t('home.addLoan'),
+      icon: 'handshake-o',
+      color: LOAN_BLUE,
+      onPress: () => router.push('/loan-form'),
+    },
+  ];
+
   if (loading && !hasLoadedOnce.current) {
     return <LoadingView />;
   }
 
+  const screenBg = isLight ? '#FBF4EC' : colors.background;
+  const incomeCardBg = isLight ? '#E7F6EC' : '#16291E';
+  const expenseCardBg = isLight ? '#FCECEA' : '#331E1C';
+  const openWallet = () => router.push('/(tabs)/accounts');
+
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
+    <View style={[styles.container, { backgroundColor: screenBg }]}>
+      {isLight ? (
+        <View pointerEvents="none" style={styles.wash}>
+          <LinearGradient
+            colors={['#FDE3D2', '#FBF4EC', '#FBF4EC']}
+            locations={[0, 0.42, 1]}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={styles.washBlobA} />
+          <View style={styles.washBlobB} />
+        </View>
+      ) : null}
+
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -508,809 +480,474 @@ export default function HomeScreen() {
               setRefreshing(true);
               load({ soft: true });
             }}
-            tintColor={colors.primary}
+            tintColor={BRAND_ORANGE}
           />
         }>
-        <FadeInView>
-          <LinearGradient
-            colors={[colors.gradientFrom, colors.gradientTo]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={[styles.hero, { paddingTop: Math.max(insets.top, 12) + 12 }]}>
-            <View style={styles.heroGlow} />
-            <View style={styles.heroTop}>
-              <Pressable
-                onPress={() => router.push('/profile')}
-                hitSlop={8}
-                style={styles.heroAvatar}
-                accessibilityRole="button"
-                accessibilityLabel="Open profile">
-                {avatarUrl ? (
-                  <Image
-                    source={{ uri: avatarUrl }}
-                    style={styles.heroAvatarImg}
-                    resizeMode="cover"
-                  />
-                ) : (
-                  <Text style={styles.heroInitials}>{greeting.charAt(0).toUpperCase()}</Text>
-                )}
-              </Pressable>
-              <View style={styles.heroGreeting}>
-                <Text style={styles.hey} numberOfLines={1}>
-                  Hey, {greeting}
-                </Text>
-                <Text style={styles.heroSub} numberOfLines={1}>
-                  Here’s your month at a glance
-                </Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <Pressable
-                onPress={() => router.push('/notifications')}
-                hitSlop={12}
-                style={[styles.heroIconBtn, { marginRight: 8 }]}
-                accessibilityRole="button"
-                accessibilityLabel="Notifications">
-                <FontAwesome name="bell" size={17} color="#fff" />
-              </Pressable>
-              <Pressable
-                onPress={() => router.push('/search')}
-                hitSlop={12}
-                style={styles.heroIconBtn}
-                accessibilityRole="button"
-                accessibilityLabel="Search transactions">
-                <FontAwesome name="search" size={18} color="#fff" />
-              </Pressable>
-              </View>
-            </View>
-
-            <Text style={styles.primaryLabel}>This month</Text>
-            <Text style={styles.primaryValue} numberOfLines={1} adjustsFontSizeToFit>
-              {monthNet >= 0 ? '+' : ''}
-              {formatMoney(monthNet)}
+        <View style={styles.header}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={[styles.greetSmall, { color: ink }]}>
+              {timeGreeting(
+                now,
+                t('home.greeting.morning'),
+                t('home.greeting.afternoon'),
+                t('home.greeting.evening'),
+                t('home.greeting.night')
+              )}
             </Text>
-
-            {budgetRows.length > 0 && activeBudget ? (
-              <View style={styles.budgetStack}>
-                {budgetRows.length > 1 ? (
-                  <View style={styles.budgetTabs}>
-                    {budgetRows.map((row) => {
-                      const on = row.key === activeBudget.key;
-                      return (
-                        <Pressable
-                          key={row.key}
-                          onPress={() => setBudgetTab(row.key as 'daily' | 'weekly' | 'monthly')}
-                          style={[styles.budgetTab, on && styles.budgetTabOn]}>
-                          <Text style={[styles.budgetTabText, on && styles.budgetTabTextOn]}>
-                            {row.key === 'daily' ? 'Day' : row.key === 'weekly' ? 'Week' : 'Month'}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                ) : null}
-                <Pressable onPress={() => router.push('/budget-form')} accessibilityRole="button">
-                  <View style={[styles.budgetBlock, activeBudget.over && styles.budgetBlockOver]}>
-                    <View style={styles.budgetTop}>
-                      <Text style={[styles.budgetLabel, activeBudget.over && styles.budgetOverText]}>
-                        {activeBudget.label}
-                        Spent {formatMoney(activeBudget.spent)} of {formatMoney(activeBudget.limit)}
-                      </Text>
-                      <Text style={[styles.budgetPct, activeBudget.over && styles.budgetOverText]}>
-                        {Math.round(Math.min((activeBudget.spent / activeBudget.limit) * 100, 999))}%
-                      </Text>
-                    </View>
-                    <View style={styles.budgetTrack}>
-                      <View
-                        style={[
-                          styles.budgetFill,
-                          {
-                            width: `${Math.round(activeBudget.pct * 100)}%`,
-                            backgroundColor: activeBudget.over ? '#FEE2E2' : '#fff',
-                          },
-                        ]}
-                      />
-                    </View>
-                    {activeBudget.hint ? (
-                      <Text style={[styles.budgetHint, activeBudget.over && styles.budgetOverText]}>
-                        {activeBudget.hint}
-                      </Text>
-                    ) : null}
-                  </View>
-                </Pressable>
-              </View>
-            ) : null}
-
+            <View style={styles.nameRow}>
+              <Text style={[styles.greetName, { color: ink }]} numberOfLines={1}>
+                {greeting}
+              </Text>
+              <DayPartMark night={now.getHours() >= 17} />
+            </View>
+            <Text style={[styles.greetSub, { color: sub }]} numberOfLines={1}>
+              {t('home.tagline')}
+            </Text>
+          </View>
+          <View style={styles.headerActions}>
             <Pressable
-              onPress={() => router.push('/(tabs)/accounts')}
-              style={styles.netWorthChip}
+              onPress={() => router.push('/notifications')}
+              hitSlop={10}
               accessibilityRole="button"
-              accessibilityLabel="Open wallet">
-              <View style={{ flex: 1 }}>
-                <View style={styles.netWorthTop}>
-                  <Text style={styles.netWorthLabel}>Net worth</Text>
-                  <Text style={styles.netWorthValue} numberOfLines={1}>
-                    {formatMoney(wallet.total)}
-                  </Text>
-                </View>
-                {wallet.hasSavings ? (
-                  <View style={styles.netWorthSplit}>
-                    <Text style={styles.netWorthSplitText}>
-                      Available {formatMoney(wallet.available)}
-                    </Text>
-                    <Text style={styles.netWorthSplitText}>
-                      Savings {formatMoney(wallet.savings)}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-              <FontAwesome name="chevron-right" size={10} color="rgba(255,255,255,0.85)" />
+              accessibilityLabel="Notifications"
+              style={[styles.bellBtn, { backgroundColor: isLight ? '#fff' : colors.card }]}>
+              <FontAwesome name="bell-o" size={16} color={ink} />
+              {hasUnread ? <View style={styles.bellDot} /> : null}
             </Pressable>
-          </LinearGradient>
-        </FadeInView>
+            <Pressable
+              onPress={() => router.push('/profile')}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Open profile"
+              style={[styles.avatarBtn, { backgroundColor: colors.primarySoft, borderColor: isLight ? '#fff' : colors.border }]}>
+              {avatarUrl ? (
+                <Image
+                  source={{ uri: avatarUrl }}
+                  style={styles.avatarImg}
+                  onError={() => {
+                    const fallback = authPictureUrl(user?.user_metadata as Record<string, unknown>);
+                    if (fallback && fallback !== avatarUrl) setAvatarUrl(fallback);
+                    else setAvatarUrl(null);
+                  }}
+                />
+              ) : (
+                <Text style={[styles.avatarInitial, { color: colors.primary }]}>
+                  {greeting.charAt(0).toUpperCase() || 'U'}
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+
+        <LinearGradient
+          colors={[colors.gradientFrom, BRAND_ORANGE, colors.gradientTo]}
+          locations={[0, 0.55, 1]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.balanceCard}>
+          <View style={styles.balanceSheen} />
+          <View style={styles.balanceInner}>
+            <View style={styles.walletIconBox}>
+              <Image
+                source={WALLET_LOGO}
+                style={styles.walletLogo}
+                resizeMode="contain"
+                tintColor={BRAND_ORANGE}
+              />
+            </View>
+            <Pressable onPress={openWallet} style={styles.balanceCopy} accessibilityRole="button">
+              <Text style={styles.balanceLabel}>{t('home.totalBalance')}</Text>
+              <MoneyFigure
+                amount={wallet.total}
+                symbol={symbol}
+                color="#fff"
+                size={28}
+                hidden={hideBalance}
+              />
+              <Text style={styles.balanceMonthLabel}>{t('home.monthBalance')}</Text>
+              <MoneyFigure
+                amount={monthNet}
+                symbol={symbol}
+                color="#fff"
+                size={16}
+                hidden={hideBalance}
+              />
+            </Pressable>
+            <View style={styles.balanceActions}>
+              <Pressable
+                onPress={toggleHideBalance}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={hideBalance ? t('home.a11y.showBalances') : t('home.a11y.hideBalances')}
+                style={styles.balanceActionBtn}>
+                <FontAwesome name={hideBalance ? 'eye-slash' : 'eye'} size={15} color="#fff" />
+              </Pressable>
+              <Pressable
+                onPress={openWallet}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t('home.a11y.openWallet')}
+                style={styles.balanceActionBtn}>
+                <FontAwesome name="chevron-right" size={13} color="#fff" />
+              </Pressable>
+            </View>
+          </View>
+        </LinearGradient>
+
+        <View style={styles.statsRow}>
+          <View style={[styles.statCard, { backgroundColor: incomeCardBg }]}>
+            <View style={styles.sparkWrap} pointerEvents="none">
+              <SparkArea points={incomeSeries} color={INCOME_GREEN} />
+            </View>
+            <View style={styles.statHead}>
+              <View style={[styles.statBadge, { backgroundColor: INCOME_GREEN }]}>
+                <FontAwesome name="arrow-up" size={11} color="#fff" />
+              </View>
+              <Text style={[styles.statLabel, { color: INCOME_GREEN }]}>{t('home.income')}</Text>
+            </View>
+            <MoneyFigure amount={totals.monthIncome} symbol={symbol} color={ink} size={18} />
+            <Text style={[styles.statPct, { color: INCOME_GREEN }]}>
+              {incomePct == null ? ' ' : `${incomePct >= 0 ? '+' : ''}${incomePct}%`}
+            </Text>
+          </View>
+
+          <View style={[styles.statCard, { backgroundColor: expenseCardBg }]}>
+            <View style={styles.sparkWrap} pointerEvents="none">
+              <SparkArea points={spendSeries} color={EXPENSE_RED} />
+            </View>
+            <View style={styles.statHead}>
+              <View style={[styles.statBadge, { backgroundColor: EXPENSE_RED }]}>
+                <FontAwesome name="arrow-down" size={11} color="#fff" />
+              </View>
+              <Text style={[styles.statLabel, { color: EXPENSE_RED }]}>{t('home.expenses')}</Text>
+            </View>
+            <MoneyFigure amount={totals.month} symbol={symbol} color={ink} size={18} />
+            <Text style={[styles.statPct, { color: EXPENSE_RED }]}>
+              {spendPct == null ? ' ' : `${spendPct >= 0 ? '+' : ''}${spendPct}%`}
+            </Text>
+          </View>
+        </View>
 
         {isGuest ? (
           <Pressable
             onPress={() => router.push('/(auth)/signup')}
-            style={[
-              styles.draftBanner,
-              { backgroundColor: colors.primarySoft, borderColor: colors.primary },
-            ]}>
+            style={[styles.draftBanner, { backgroundColor: colors.primarySoft, borderColor: BRAND_ORANGE }]}>
             <Text style={{ color: colors.primaryDark, fontWeight: '700', flex: 1 }}>
-              Guest · data stays on this phone. Create an account to keep it.
+              {t('home.guestBanner')}
             </Text>
           </Pressable>
         ) : null}
 
         {pendingDrafts > 0 && !isGuest ? (
-          <View
-            style={[
-              styles.draftBanner,
-              { backgroundColor: colors.primarySoft, borderColor: colors.primary },
-            ]}>
+          <View style={[styles.draftBanner, { backgroundColor: colors.primarySoft, borderColor: BRAND_ORANGE }]}>
             <Text style={{ color: colors.primaryDark, fontWeight: '700', flex: 1 }}>
-              {pendingDrafts} change{pendingDrafts === 1 ? '' : 's'} saved on this phone · syncing
-              when you’re online
+              {t('home.pendingDrafts', undefined, { n: pendingDrafts })}
             </Text>
             <Pressable onPress={onRetryDrafts} disabled={syncingDrafts} hitSlop={8}>
-              <Text style={{ color: colors.primary, fontWeight: '800' }}>
-                {syncingDrafts ? '…' : 'Sync'}
+              <Text style={{ color: BRAND_ORANGE, fontWeight: '800' }}>
+                {syncingDrafts ? '…' : t('home.sync')}
               </Text>
-            </Pressable>
-            <Pressable onPress={onClearDrafts} hitSlop={8} style={{ marginLeft: 14 }}>
-              <Text style={{ color: colors.textMuted, fontWeight: '700' }}>Undo</Text>
             </Pressable>
           </View>
         ) : null}
 
         {recurringWarning ? (
-          <View
-            style={[
-              styles.draftBanner,
-              { backgroundColor: colors.primarySoft, borderColor: colors.danger },
-            ]}>
-            <Text style={{ color: colors.danger, fontWeight: '700', flex: 1 }}>
+          <View style={[styles.draftBanner, { backgroundColor: colors.primarySoft, borderColor: EXPENSE_RED }]}>
+            <Text style={{ color: EXPENSE_RED, fontWeight: '700', flex: 1 }}>
               Recurring skipped: {recurringWarning}
             </Text>
           </View>
         ) : null}
 
-        <SlideUpView delay={30}>
-          <View
-            style={[
-              styles.overviewCard,
-              {
-                backgroundColor: colors.card,
-                shadowColor: '#1A1D26',
-              },
-            ]}>
-            <View style={styles.overviewCol}>
-              <View style={styles.overviewHead}>
-                <View style={[styles.overviewBadge, { backgroundColor: '#EAF9F0' }]}>
-                  <FontAwesome name="arrow-up" size={11} color={colors.success} />
-                </View>
-                <Text style={[styles.overviewLabel, { color: colors.success }]}>Income</Text>
-              </View>
-              <Text style={[styles.overviewValue, { color: colors.text }]}>
-                {formatMoney(totals.monthIncome)}
-              </Text>
-            </View>
-            <View style={[styles.overviewDivider, { backgroundColor: colors.border }]} />
-            <View style={styles.overviewCol}>
-              <View style={styles.overviewHead}>
-                <View style={[styles.overviewBadge, { backgroundColor: colors.primarySoft }]}>
-                  <FontAwesome name="arrow-down" size={11} color={colors.primary} />
-                </View>
-                <Text style={[styles.overviewLabel, { color: colors.primary }]}>Expenses</Text>
-              </View>
-              <Text style={[styles.overviewValue, { color: colors.text }]}>
-                {formatMoney(totals.month)}
-              </Text>
-            </View>
-          </View>
-        </SlideUpView>
-
-        {categoryBudgets.length > 0 ? (
-          <View
-            style={[
-              styles.catBudgetCard,
-              { backgroundColor: colors.card, borderColor: colors.border },
-            ]}>
-            <Text style={[styles.sectionTitle, { color: colors.text, marginBottom: 12 }]}>
-              Category budgets
-            </Text>
-            {categoryBudgets.map((b) => {
-              const spent = categorySpend[b.category ?? ''] ?? 0;
-              const limit = b.amount || 1;
-              const pct = Math.min(spent / limit, 1);
-              const over = spent > b.amount;
-              return (
-                <View key={b.id} style={styles.catBudgetRow}>
-                  <View style={styles.catBudgetTop}>
-                    <Text
-                      style={{ color: colors.text, fontWeight: '700', flex: 1 }}
-                      numberOfLines={1}>
-                      {b.category}
-                    </Text>
-                    <Text
-                      style={{
-                        color: over ? colors.danger : colors.textMuted,
-                        fontSize: 12,
-                        fontWeight: '700',
-                      }}>
-                      {formatMoney(spent)} / {formatMoney(b.amount)}
-                    </Text>
-                  </View>
-                  <View style={[styles.catBudgetTrack, { backgroundColor: colors.border }]}>
-                    <View
-                      style={[
-                        styles.catBudgetFill,
-                        {
-                          width: `${Math.round(pct * 100)}%`,
-                          backgroundColor: over ? colors.danger : colors.primary,
-                        },
-                      ]}
-                    />
-                  </View>
-                </View>
-              );
-            })}
-          </View>
-        ) : null}
-
-        {topInsight ? (
-          <View
-            style={[
-              styles.catBudgetCard,
-              { backgroundColor: colors.card, borderColor: colors.border },
-            ]}>
-            <Text style={[styles.sectionTitle, { color: colors.text, marginBottom: 12 }]}>
-              Stay on budget
-            </Text>
-            {(() => {
-              const copy = suggestionCopy(topInsight, formatMoney);
-              const tint =
-                topInsight.severity === 'over'
-                  ? colors.danger
-                  : topInsight.severity === 'ahead'
-                    ? colors.warning
-                    : colors.primary;
-              return (
-                <Pressable
-                  onPress={() => setSelectedCategory(topInsight.category)}
-                  style={styles.insightRow}>
-                  <View style={[styles.insightIcon, { backgroundColor: tint + '22' }]}>
-                    <FontAwesome name={getCategoryIcon(topInsight.category)} size={14} color={tint} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.text, fontWeight: '800' }}>{copy.title}</Text>
-                    <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 3, lineHeight: 17 }}>
-                      {copy.body}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })()}
-          </View>
-        ) : null}
-
-        {activeCategories.length > 0 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.pills}>
+        <Text style={[styles.sectionTitle, { color: ink }]}>{t('home.quickActions')}</Text>
+        <View style={styles.quickRow}>
+          {quickActions.map((action) => (
             <Pressable
-              onPress={() => setSelectedCategory(null)}
-              style={[
-                styles.pill,
-                {
-                  borderColor: !selectedCategory ? colors.primary : colors.border,
-                  backgroundColor: !selectedCategory ? colors.primarySoft : colors.card,
-                },
-              ]}>
-              <Text
-                style={{
-                  color: !selectedCategory ? colors.primary : colors.textMuted,
-                  fontWeight: '700',
-                  fontSize: 13,
-                }}>
-                All
-              </Text>
+              key={action.key}
+              onPress={action.onPress}
+              accessibilityRole="button"
+              accessibilityLabel={action.label}
+              style={({ pressed }) => [styles.quickItem, { opacity: pressed ? 0.82 : 1 }]}>
+              <View style={[styles.quickCircle, { backgroundColor: action.color }]}>
+                <FontAwesome name={action.icon} size={18} color="#fff" />
+              </View>
+              <Text style={[styles.quickLabel, { color: ink }]}>{action.label}</Text>
             </Pressable>
-            {activeCategories.map((cat) => {
-              const active = selectedCategory === cat;
-              return (
-                <Pressable
-                  key={cat}
-                  onPress={() => setSelectedCategory(active ? null : cat)}
-                  style={[
-                    styles.pill,
-                    {
-                      borderColor: active ? colors.primary : colors.border,
-                      backgroundColor: active ? colors.primarySoft : colors.card,
-                    },
-                  ]}>
-                  <FontAwesome
-                    name={getCategoryIcon(cat)}
-                    size={12}
-                    color={active ? colors.primary : colors.textMuted}
-                  />
-                  <Text
-                    style={{
-                      color: active ? colors.primary : colors.text,
-                      fontWeight: '600',
-                      fontSize: 13,
-                    }}>
-                    {cat}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        ) : null}
+          ))}
+        </View>
 
         <View style={styles.sectionHead}>
-          <Text style={[styles.sectionTitle, { color: colors.text }]}>Latest</Text>
-          {recent.length > 0 ? (
-            <Pressable onPress={() => router.push('/search')} hitSlop={8}>
-              <Text style={{ color: colors.primary, fontWeight: '700' }}>See all</Text>
-            </Pressable>
-          ) : null}
+          <Text style={[styles.sectionTitle, { color: ink, marginTop: 0, paddingHorizontal: 0 }]}>
+            {t('home.recent')}
+          </Text>
+          <Pressable onPress={() => router.push('/transactions' as never)} hitSlop={8}>
+            <Text style={styles.seeAll}>{t('home.seeAll')}</Text>
+          </Pressable>
         </View>
 
         <ErrorText message={error} />
 
-        <View style={[styles.txCard, { backgroundColor: colors.card }]}>
+        <View style={[styles.txCard, { backgroundColor: isLight ? '#fff' : colors.card }]}>
           {recent.length === 0 ? (
             <EmptyState
               icon="credit-card"
-              title="No transactions yet"
-              body="Add income or a transaction to start tracking this month."
+              title={t('home.emptyTitle')}
+              body={t('home.emptyBody')}
             />
           ) : (
-            dayGroups.map((group, groupIndex) => (
-              <View key={group.date}>
-                <Text
-                  style={[
-                    styles.dayLabel,
-                    { color: colors.textMuted },
-                    groupIndex > 0 && styles.dayLabelSpaced,
+            recent.map((expense, index) => {
+              const isIncome = expense.type === 'income';
+              const isTransfer = expense.type === 'transfer';
+              const isLoan = expense.type === 'loan' || isLoanLedgerCategory(expense.category);
+              const loanIn = isLoanMoneyInCategory(expense.category);
+              const moneyIn = isIncome || loanIn;
+              const catColor = getCategoryColor(expense.category);
+              const amountColor = moneyIn ? INCOME_GREEN : isTransfer ? sub : EXPENSE_RED;
+              const amountPrefix = moneyIn ? '+ ' : isTransfer ? '↔ ' : isLoan ? '− ' : '- ';
+              const open = transactionScreen(expense);
+              const title = expense.note?.trim() || expense.category;
+              return (
+                <Pressable
+                  key={expense.id}
+                  onPress={() => router.push(open)}
+                  style={({ pressed }) => [
+                    styles.txRow,
+                    { opacity: pressed ? 0.85 : 1 },
+                    index < recent.length - 1 && styles.txDivider,
                   ]}>
-                  {group.label}
-                </Text>
-                {group.items.map((expense, index) => {
-                  const isIncome = expense.type === 'income';
-                  const isTransfer = expense.type === 'transfer';
-                  const isLoan =
-                    expense.type === 'loan' || isLoanLedgerCategory(expense.category);
-                  const loanIn = isLoanMoneyInCategory(expense.category);
-                  const moneyIn = isIncome || loanIn;
-                  const catColor = getCategoryColor(expense.category);
-                  const isLast =
-                    groupIndex === dayGroups.length - 1 && index === group.items.length - 1;
-                  const amountColor = moneyIn
-                    ? colors.success
-                    : isTransfer
-                      ? colors.textMuted
-                      : colors.danger;
-                  const amountPrefix = moneyIn ? '+' : isTransfer ? '↔ ' : isLoan ? '−' : '-';
-                  const open = transactionScreen(expense);
-                  return (
-                    <Pressable
-                      key={expense.id}
-                      onPress={() => router.push(open)}
-                      style={({ pressed }) => [
-                        styles.txRow,
-                        { opacity: pressed ? 0.85 : 1 },
-                        !isLast &&
-                          index < group.items.length - 1 && {
-                            borderBottomWidth: StyleSheet.hairlineWidth,
-                            borderBottomColor: colors.border,
-                          },
-                      ]}>
-                      <View style={[styles.txIcon, { backgroundColor: catColor + '22' }]}>
-                        <FontAwesome
-                          name={getCategoryIcon(expense.category)}
-                          size={16}
-                          color={catColor}
-                        />
-                      </View>
-                      <View style={styles.txMeta}>
-                        <Text style={[styles.txTitle, { color: colors.text }]} numberOfLines={2}>
-                          {formatTransactionDescription(expense, accountNames, savingsIds)}
-                        </Text>
-                        <Text style={{ color: colors.textMuted, fontSize: 12 }}>
-                          {expense.category}
-                          {expense.spent_time ? ` · ${formatTimeShort(expense.spent_time)}` : ''}
-                        </Text>
-                      </View>
-                      <Text
-                        style={{
-                          color: amountColor,
-                          fontWeight: '800',
-                          fontSize: 15,
-                        }}>
-                        {amountPrefix}
-                        {formatMoney(displayedTxAmount(expense))}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ))
+                  <View style={[styles.txIcon, { backgroundColor: catColor }]}>
+                    <FontAwesome name={getCategoryIcon(expense.category)} size={15} color="#fff" />
+                  </View>
+                  <View style={styles.txMeta}>
+                    <Text style={[styles.txTitle, { color: ink }]} numberOfLines={1}>
+                      {title}
+                    </Text>
+                    <Text style={{ color: sub, fontSize: 12, marginTop: 2 }}>
+                      {format(new Date(expense.spent_at + 'T12:00:00'), 'MMM d, yyyy')}
+                    </Text>
+                  </View>
+                  <Text style={{ color: amountColor, fontWeight: '700', fontSize: 14, letterSpacing: 0.2 }}>
+                    {amountPrefix}
+                    {formatMoney(displayedTxAmount(expense))}
+                  </Text>
+                </Pressable>
+              );
+            })
           )}
         </View>
       </ScrollView>
-
-      <Modal visible={fabOpen} transparent animationType="fade" onRequestClose={() => setFabOpen(false)}>
-        <Pressable style={styles.fabBackdrop} onPress={() => setFabOpen(false)}>
-          <PopInView>
-            <View style={[styles.fabMenu, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <BouncePressable
-                onPress={() => {
-                  setFabOpen(false);
-                  router.push({ pathname: '/expense-form', params: { type: 'expense' } });
-                }}
-                style={styles.fabMenuItem}>
-                <FontAwesome name="minus-circle" size={18} color={colors.primary} />
-                <Text style={{ color: colors.text, fontWeight: '600' }}>Add expense</Text>
-              </BouncePressable>
-              <BouncePressable
-                onPress={() => {
-                  setFabOpen(false);
-                  router.push({ pathname: '/expense-form', params: { type: 'income' } });
-                }}
-                style={styles.fabMenuItem}>
-                <FontAwesome name="plus-circle" size={18} color={colors.success} />
-                <Text style={{ color: colors.text, fontWeight: '600' }}>Add income</Text>
-              </BouncePressable>
-              <BouncePressable
-                onPress={() => {
-                  setFabOpen(false);
-                  router.push('/transfer-form');
-                }}
-                style={styles.fabMenuItem}>
-                <FontAwesome name="exchange" size={18} color={colors.textMuted} />
-                <Text style={{ color: colors.text, fontWeight: '600' }}>Transfer</Text>
-              </BouncePressable>
-              <BouncePressable
-                onPress={() => {
-                  setFabOpen(false);
-                  router.push('/loan-form');
-                }}
-                style={styles.fabMenuItem}>
-                <FontAwesome name="users" size={18} color={colors.info} />
-                <Text style={{ color: colors.text, fontWeight: '600' }}>Add loan</Text>
-              </BouncePressable>
-            </View>
-          </PopInView>
-        </Pressable>
-      </Modal>
-
-      <BouncePressable onPress={() => setFabOpen(true)} style={styles.fabWrap}>
-        <LinearGradient colors={[colors.gradientFrom, colors.gradientTo]} style={styles.fab}>
-          <FontAwesome name="plus" size={26} color="#fff" />
-        </LinearGradient>
-      </BouncePressable>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { paddingBottom: 120 },
-  hero: {
-    paddingHorizontal: 22,
-    paddingBottom: 52,
-    overflow: 'hidden',
-  },
-  heroGlow: {
+  wash: { ...StyleSheet.absoluteFill, height: 280 },
+  washBlobA: {
     position: 'absolute',
     width: 220,
     height: 220,
     borderRadius: 110,
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    top: -40,
-    right: -50,
+    backgroundColor: 'rgba(255, 186, 140, 0.28)',
+    top: -70,
+    right: -40,
   },
-  heroTop: {
+  washBlobB: {
+    position: 'absolute',
+    width: 160,
+    height: 160,
+    borderRadius: 80,
+    backgroundColor: 'rgba(255, 214, 170, 0.4)',
+    top: 40,
+    left: -70,
+  },
+  content: { paddingBottom: 28, paddingHorizontal: 20 },
+  header: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-    zIndex: 2,
+    alignItems: 'flex-start',
+    marginBottom: 18,
+    gap: 12,
   },
-  heroAvatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.22)',
+  greetSmall: { fontSize: 16, fontWeight: '500', letterSpacing: -0.2 },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
+  greetName: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4, flexShrink: 1 },
+  greetSub: { fontSize: 12.5, fontWeight: '500', marginTop: 6 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  bellBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#1A1D26',
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 3,
+  },
+  avatarBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
+    shadowColor: '#1A1D26',
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 3,
   },
-  heroAvatarImg: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  avatarImg: { width: 42, height: 42, borderRadius: 21 },
+  avatarInitial: { fontSize: 16, fontWeight: '700' },
+  bellDot: {
+    position: 'absolute',
+    top: 10,
+    right: 11,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: BRAND_ORANGE,
   },
-  heroInitials: { color: '#fff', fontSize: 14, fontWeight: '800' },
-  heroGreeting: {
-    flex: 1,
-    marginLeft: 12,
-    marginRight: 10,
-    minWidth: 0,
+  balanceCard: {
+    borderRadius: 30,
+    paddingVertical: 20,
+    paddingHorizontal: 18,
+    overflow: 'hidden',
+    shadowColor: BRAND_ORANGE,
+    shadowOpacity: 0.38,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 8,
   },
-  hey: { color: '#fff', fontSize: 20, fontWeight: '800', zIndex: 2 },
-  heroSub: {
-    color: 'rgba(255,255,255,0.85)',
-    marginTop: 2,
-    fontSize: 12,
-    fontWeight: '600',
-    zIndex: 2,
-  },
-  heroIconBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.45)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  balanceSheen: {
+    position: 'absolute',
+    top: -30,
+    left: -20,
+    width: 180,
+    height: 120,
+    borderRadius: 90,
     backgroundColor: 'rgba(255,255,255,0.18)',
   },
-  primaryLabel: {
-    color: 'rgba(255,255,255,0.88)',
+  balanceInner: { flexDirection: 'row', alignItems: 'center' },
+  walletIconBox: {
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#C2410C',
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  walletLogo: { width: 38, height: 38 },
+  balanceCopy: { flex: 1, marginLeft: 14, minWidth: 0, gap: 2 },
+  balanceLabel: {
+    color: 'rgba(255,255,255,0.95)',
     fontSize: 13,
     fontWeight: '600',
-    zIndex: 2,
+    letterSpacing: 0.15,
+    marginBottom: 2,
   },
-  primaryValue: {
-    color: '#fff',
-    fontSize: 40,
-    fontWeight: '800',
-    marginTop: 4,
-    letterSpacing: -0.8,
-    zIndex: 2,
+  balanceMonthLabel: {
+    color: 'rgba(255,255,255,0.88)',
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.1,
+    marginTop: 10,
+    marginBottom: 2,
   },
-  budgetStack: { marginTop: 12, zIndex: 2, gap: 8 },
-  budgetTabs: {
-    flexDirection: 'row',
-    gap: 6,
-    backgroundColor: 'rgba(0,0,0,0.16)',
-    borderRadius: 12,
-    padding: 4,
-  },
-  budgetTab: {
+  balanceActions: { alignItems: 'center', justifyContent: 'space-between', gap: 18, paddingLeft: 6, alignSelf: 'stretch', paddingVertical: 4 },
+  balanceActionBtn: { padding: 4 },
+  statsRow: { flexDirection: 'row', gap: 12, marginTop: 14 },
+  statCard: {
     flex: 1,
-    paddingVertical: 8,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  budgetTabOn: { backgroundColor: 'rgba(255,255,255,0.95)' },
-  budgetTabText: { color: 'rgba(255,255,255,0.85)', fontWeight: '800', fontSize: 12 },
-  budgetTabTextOn: { color: '#C2410C' },
-  budgetBlock: { zIndex: 2 },
-  budgetBlockOver: {
-    backgroundColor: 'rgba(127, 29, 29, 0.45)',
-    borderRadius: 14,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: 'rgba(254, 226, 226, 0.7)',
-  },
-  budgetOverText: { color: '#FEE2E2' },
-  budgetTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  budgetLabel: { color: 'rgba(255,255,255,0.88)', fontSize: 12, fontWeight: '600' },
-  budgetPct: { color: '#fff', fontSize: 12, fontWeight: '800' },
-  budgetTrack: {
-    height: 6,
-    borderRadius: 999,
-    backgroundColor: 'rgba(0,0,0,0.18)',
+    borderRadius: 22,
+    paddingTop: 14,
+    paddingHorizontal: 14,
+    paddingBottom: 12,
+    minHeight: 118,
     overflow: 'hidden',
   },
-  budgetFill: { height: '100%', borderRadius: 999 },
-  budgetHint: {
-    color: 'rgba(255,255,255,0.82)',
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: 6,
-  },
-  netWorthChip: {
-    alignSelf: 'stretch',
-    marginTop: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(0,0,0,0.16)',
-    borderRadius: 14,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    zIndex: 2,
-  },
-  netWorthTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  netWorthLabel: { color: 'rgba(255,255,255,0.8)', fontSize: 12, fontWeight: '700' },
-  netWorthValue: { color: '#fff', fontSize: 14, fontWeight: '800' },
-  netWorthSplit: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginTop: 6,
-  },
-  netWorthSplitText: { color: 'rgba(255,255,255,0.82)', fontSize: 11, fontWeight: '700' },
-  draftBanner: {
-    marginHorizontal: 16,
-    marginTop: 14,
-    marginBottom: 4,
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  overviewCard: {
-    marginTop: -28,
-    marginHorizontal: 16,
-    borderRadius: 20,
-    paddingVertical: 18,
-    paddingHorizontal: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    elevation: 8,
-    shadowOpacity: 0.1,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 8 },
-  },
-  overviewCol: { flex: 1, paddingHorizontal: 14 },
-  overviewDivider: { width: 1, height: 44 },
-  overviewHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-  overviewBadge: {
+  sparkWrap: { position: 'absolute', right: 8, bottom: 8 },
+  statHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8, zIndex: 1 },
+  statBadge: {
     width: 24,
     height: 24,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  overviewLabel: { fontSize: 13, fontWeight: '700' },
-  overviewValue: { fontSize: 20, fontWeight: '800' },
-  catBudgetCard: {
-    marginHorizontal: 16,
+  statLabel: { fontSize: 13, fontWeight: '700', letterSpacing: 0.1 },
+  statPct: { fontSize: 12, fontWeight: '700', marginTop: 6, zIndex: 1, letterSpacing: 0.2 },
+  draftBanner: {
     marginTop: 14,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 16,
-  },
-  catBudgetRow: { marginBottom: 12 },
-  catBudgetTop: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
-  catBudgetTrack: { height: 8, borderRadius: 999, overflow: 'hidden' },
-  catBudgetFill: { height: '100%', borderRadius: 999 },
-  insightRow: {
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
     flexDirection: 'row',
-    gap: 12,
-    marginBottom: 12,
-    alignItems: 'flex-start',
+    alignItems: 'center',
   },
-  insightIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
+  sectionTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+    marginTop: 22,
+  },
+  quickRow: {
+    flexDirection: 'row',
+    marginTop: 14,
+    justifyContent: 'space-between',
+  },
+  quickItem: { width: '23%', alignItems: 'center', gap: 8 },
+  quickCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 2,
+    shadowColor: '#1A1D26',
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 3,
   },
-  pills: { gap: 8, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 4 },
-  pill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-  },
+  quickLabel: { fontSize: 11, fontWeight: '700', textAlign: 'center', lineHeight: 14 },
   sectionHead: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    marginTop: 18,
-    marginBottom: 10,
+    marginTop: 24,
+    marginBottom: 12,
   },
-  sectionTitle: { fontSize: 17, fontWeight: '800', letterSpacing: -0.2 },
+  seeAll: { color: BRAND_ORANGE, fontWeight: '700', fontSize: 13 },
   txCard: {
-    marginHorizontal: 16,
     borderRadius: 20,
     paddingHorizontal: 14,
-    paddingVertical: 8,
-    marginBottom: 8,
+    paddingVertical: 4,
   },
-  dayLabel: {
-    fontSize: 12,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-    marginTop: 6,
-    marginBottom: 2,
-  },
-  dayLabelSpaced: { marginTop: 14 },
   txRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 12,
+    paddingVertical: 14,
     gap: 12,
+  },
+  txDivider: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#E8E6E1',
   },
   txIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  txMeta: { flex: 1 },
-  txTitle: { fontSize: 15, fontWeight: '700', marginBottom: 2 },
-  fabWrap: {
-    position: 'absolute',
-    alignSelf: 'center',
-    bottom: 16,
-    zIndex: 20,
-  },
-  fab: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    alignItems: 'center',
-    justifyContent: 'center',
-    elevation: 8,
-    shadowColor: '#FF6B5B',
-    shadowOpacity: 0.4,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
-  },
-  fabBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.35)',
-    justifyContent: 'flex-end',
-    padding: 20,
-    paddingBottom: 100,
-  },
-  fabMenu: {
-    borderWidth: 1,
-    borderRadius: 18,
-    padding: 8,
-    gap: 2,
-  },
-  fabMenuItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 14,
-  },
+  txMeta: { flex: 1, minWidth: 0 },
+  txTitle: { fontSize: 14.5, fontWeight: '700' },
 });

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Expense Tracker",
     "slug": "expense-tracker",
-    "version": "1.0.3",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "expensetracker",
@@ -15,13 +15,22 @@
     },
     "android": {
       "package": "com.expensetracker.app",
-      "versionCode": 5,
-      "softwareKeyboardLayoutMode": "pan",
+      "versionCode": 7,
+      "softwareKeyboardLayoutMode": "resize",
       "userInterfaceStyle": "automatic",
       "adaptiveIcon": {
-        "backgroundColor": "#FF6B5B",
+        "backgroundColor": "#FF5B3D",
         "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.WAKE_LOCK",
+        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {
@@ -32,9 +41,21 @@
     "plugins": [
       "expo-router",
       [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Expense Tracker to use Face ID to unlock the app."
+        }
+      ],
+      [
         "expo-splash-screen",
         {
-          "backgroundColor": "#FF6B5B"
+          "backgroundColor": "#FF5B3D",
+          "image": "./assets/images/android-icon-background.png",
+          "imageWidth": 100,
+          "dark": {
+            "backgroundColor": "#FF5B3D",
+            "image": "./assets/images/android-icon-background.png"
+          }
         }
       ],
       "expo-secure-store",
@@ -44,8 +65,10 @@
         "expo-notifications",
         {
           "icon": "./assets/images/notification-icon.png",
-          "color": "#FF6B5B",
-          "defaultChannel": "expense-tracker-reminders"
+          "color": "#FF5B3D",
+          "defaultChannel": "expense-tracker-reminders",
+          "sounds": [],
+          "enableBackgroundRemoteNotifications": false
         }
       ],
       [
@@ -55,8 +78,10 @@
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
             "enablePngCrunchInReleaseBuilds": true,
-            "buildArchs": ["arm64-v8a"],
-            "extraProguardRules": "-keep class com.facebook.react.** { *; }\n-keep class com.swmansion.reanimated.** { *; }\n-keep class com.swmansion.gesturehandler.** { *; }\n-dontwarn com.facebook.react.**"
+            "buildArchs": [
+              "arm64-v8a"
+            ],
+            "extraProguardRules": "-keep class com.facebook.react.** { *; }\n-keep class com.swmansion.reanimated.** { *; }\n-keep class com.swmansion.gesturehandler.** { *; }\n-keep class expo.modules.bankcapture.** { *; }\n-dontwarn com.facebook.react.**"
           },
           "ios": {
             "deploymentTarget": "16.4"

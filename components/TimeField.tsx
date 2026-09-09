@@ -154,7 +154,8 @@ export function TimeField({
   const snappedAngle = mode === 'hour' ? (hour12 % 12) * 30 : (minutes / 60) * 360;
   const handAngle = dragAngle ?? snappedAngle;
   const radius = size / 2 - 18;
-  const handLen = mode === 'hour' ? radius * 0.55 : radius * 0.72;
+  // Same hand length for hour + minute so the tip never collides with dial numbers.
+  const handLen = radius * 0.55;
   const rad = ((handAngle - 90) * Math.PI) / 180;
   const handX = size / 2 + handLen * Math.cos(rad);
   const handY = size / 2 + handLen * Math.sin(rad);

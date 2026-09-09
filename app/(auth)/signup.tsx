@@ -1,5 +1,5 @@
 import { LinearGradient } from 'expo-linear-gradient';
-import { Link, useRouter, type Href } from 'expo-router';
+import { Link, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Keyboard, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,10 +10,12 @@ import { GoogleAuthButton } from '@/components/GoogleAuthButton';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
-import { PASSWORD_HINT, validatePassword } from '@/lib/password';
+import { validatePassword } from '@/lib/password';
+import { useLanguage } from '@/lib/i18n';
 
 export default function SignupScreen() {
   const colors = Colors[useColorScheme()];
+  const { t } = useLanguage();
   const { signUp } = useAuth();
   const router = useRouter();
   const [email, setEmail] = useState('');
@@ -56,7 +58,7 @@ export default function SignupScreen() {
       return;
     }
 
-    router.replace('/welcome' as Href);
+    router.replace('/onboarding');
   }
 
   return (
@@ -67,15 +69,15 @@ export default function SignupScreen() {
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
           style={styles.hero}>
-          <Text style={styles.heroTitle}>Join free</Text>
-          <Text style={styles.heroSub}>Cloud sync · budgets · accounts · loans</Text>
+          <Text style={styles.heroTitle}>{t('auth.signup.heroTitle')}</Text>
+          <Text style={styles.heroSub}>{t('auth.signup.heroSub')}</Text>
         </LinearGradient>
 
         <View style={styles.form}>
-          <Title>Create account</Title>
-          <Subtitle>Track spending, income, and budgets in one place.</Subtitle>
+          <Title>{t('auth.signup.title')}</Title>
+          <Subtitle>{t('auth.signup.subtitle')}</Subtitle>
 
-          <Label>Email</Label>
+          <Label>{t('auth.email')}</Label>
           <Field
             autoCapitalize="none"
             keyboardType="email-address"
@@ -83,41 +85,41 @@ export default function SignupScreen() {
             textContentType="emailAddress"
             value={email}
             onChangeText={setEmail}
-            placeholder="you@email.com"
+            placeholder={t('auth.emailPlaceholder')}
             returnKeyType="next"
           />
 
-          <Label>Password</Label>
+          <Label>{t('auth.password')}</Label>
           <Field
             secureTextEntry
             autoComplete="new-password"
             textContentType="newPassword"
             value={password}
             onChangeText={setPassword}
-            placeholder={PASSWORD_HINT}
+            placeholder={t('auth.passwordHint')}
             returnKeyType="next"
           />
 
-          <Label>Confirm password</Label>
+          <Label>{t('auth.confirmPassword')}</Label>
           <Field
             secureTextEntry
             autoComplete="new-password"
             textContentType="newPassword"
             value={confirm}
             onChangeText={setConfirm}
-            placeholder="Repeat password"
+            placeholder={t('auth.repeatPassword')}
             returnKeyType="done"
             onSubmitEditing={onSubmit}
           />
 
           <ErrorText message={error} />
-          <PrimaryButton label="Sign up" onPress={onSubmit} loading={loading} gradient />
-          <GoogleAuthButton label="Sign up with Google" onError={setError} />
+          <PrimaryButton label={t('auth.signUp')} onPress={onSubmit} loading={loading} gradient />
+          <GoogleAuthButton label={t('auth.signUpGoogle')} onError={setError} />
 
           <Text style={[styles.footer, { color: colors.textMuted }]}>
-            Already have an account?{' '}
-            <Link href="/(auth)/login" style={{ color: colors.primary, fontWeight: '700' }}>
-              Log in
+            {t('auth.alreadyHave')}{' '}
+            <Link href="/(auth)/login?mode=login" style={{ color: colors.primary, fontWeight: '700' }}>
+              {t('auth.logIn')}
             </Link>
           </Text>
         </View>
@@ -147,11 +149,12 @@ const styles = StyleSheet.create({
   },
   form: {
     paddingHorizontal: 24,
-    paddingTop: 28,
+    paddingTop: 32,
   },
   footer: {
-    marginTop: 18,
+    marginTop: 24,
     textAlign: 'center',
     fontSize: 15,
+    lineHeight: 22,
   },
 });

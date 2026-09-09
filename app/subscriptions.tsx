@@ -1,4 +1,5 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
+import { addDays, endOfMonth, format, startOfMonth } from 'date-fns';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import {
@@ -25,7 +26,7 @@ import {
   PrimaryButton,
 } from '@/components/ui';
 import type { Account } from '@/constants/Banks';
-import Colors from '@/constants/Colors';
+import Colors, { type AppColors } from '@/constants/Colors';
 import {
   presetAlreadyAdded,
   SUBSCRIPTION_PRESETS,
@@ -38,25 +39,53 @@ import { useAuth } from '@/lib/auth';
 import { createRecurring, deleteRecurring, listRecurring, setRecurringActive, updateRecurring } from '@/lib/budgets';
 import { clampDayInput } from '@/lib/calendar';
 import { useCurrency } from '@/lib/currency';
+import { listExpensesInRange } from '@/lib/expenses';
 import { friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
+import {
+  statusLabel,
+  subscriptionCycleStatus,
+  SUBSCRIPTION_MATCH_WINDOW_DAYS,
+  type SubscriptionCycleStatus,
+} from '@/lib/subscriptionSync';
 import { confirmAction } from '@/lib/uiFeedback';
-import type { RecurringRule } from '@/types/expense';
+import type { Expense, RecurringRule } from '@/types/expense';
+import { MoneyFigure } from '@/components/MoneyFigure';
+import { AppText } from '@/components/AppText';
 
 function isSubscription(rule: RecurringRule) {
   return Boolean(rule.is_subscription);
 }
 
+function statusColors(
+  status: SubscriptionCycleStatus,
+  colors: AppColors
+): { bg: string; fg: string } {
+  switch (status) {
+    case 'paid':
+      return { bg: 'rgba(34, 197, 94, 0.15)', fg: '#16A34A' };
+    case 'waiting':
+      return { bg: colors.primarySoft, fg: colors.primary };
+    case 'upcoming':
+      return { bg: colors.backgroundAlt, fg: colors.textMuted };
+    case 'missed':
+      return { bg: 'rgba(239, 68, 68, 0.12)', fg: colors.danger };
+    case 'paused':
+      return { bg: colors.backgroundAlt, fg: colors.textMuted };
+  }
+}
+
 export default function SubscriptionsScreen() {
   const colors = Colors[useColorScheme()];
   const { user, isGuest } = useAuth();
-  const { formatMoney } = useCurrency();
+  const { formatMoney, symbol } = useCurrency();
   const cachedRules = cacheGet<RecurringRule[]>('recurring');
   const cachedAccounts = cacheGet<Account[]>('accounts:false');
   const [rules, setRules] = useState<RecurringRule[]>(() =>
     (cachedRules ?? []).filter(isSubscription)
   );
   const [accounts, setAccounts] = useState<Account[]>(cachedAccounts ?? []);
+  const [monthExpenses, setMonthExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(cachedRules === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -74,12 +103,23 @@ export default function SubscriptionsScreen() {
   const load = useCallback(async () => {
     try {
       setError(null);
-      const [data, accts] = await Promise.all([
+      const now = new Date();
+      const rangeStart = format(
+        addDays(startOfMonth(now), -(SUBSCRIPTION_MATCH_WINDOW_DAYS + 2)),
+        'yyyy-MM-dd'
+      );
+      const rangeEnd = format(
+        addDays(endOfMonth(now), SUBSCRIPTION_MATCH_WINDOW_DAYS + 2),
+        'yyyy-MM-dd'
+      );
+      const [data, accts, expenses] = await Promise.all([
         listRecurring(),
         listAccounts().catch(() => [] as Account[]),
+        listExpensesInRange(rangeStart, rangeEnd).catch(() => [] as Expense[]),
       ]);
       setRules(data.filter(isSubscription));
       setAccounts(accts);
+      setMonthExpenses(expenses);
       if (accts.length > 0) {
         setAccountId((prev) => prev ?? preferredSpendAccountId(accts));
       }
@@ -102,6 +142,11 @@ export default function SubscriptionsScreen() {
     [rules]
   );
   const activeCount = useMemo(() => rules.filter((r) => r.active).length, [rules]);
+  const paidCount = useMemo(
+    () =>
+      rules.filter((r) => subscriptionCycleStatus(r, monthExpenses).status === 'paid').length,
+    [rules, monthExpenses]
+  );
 
   const filteredPresets = useMemo(() => {
     const q = presetQuery.trim().toLowerCase();
@@ -250,7 +295,8 @@ export default function SubscriptionsScreen() {
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <ScrollView
         contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
+        keyboardShouldPersistTaps="always"
+        keyboardDismissMode="none"
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -261,17 +307,39 @@ export default function SubscriptionsScreen() {
             tintColor={colors.primary}
           />
         }>
-        <ScreenHero title="Subscriptions" subtitle="Recurring expenses and services" compact showBack>
-          <Text style={styles.heroLabel}>Monthly total (active)</Text>
-          <Text style={styles.heroValue}>{formatMoney(monthlyTotal)}</Text>
+        <ScreenHero
+          title="Subscriptions"
+          subtitle="Track expected bills · bank alerts mark them paid"
+          compact
+          showBack>
+          <AppText style={styles.heroLabel}>Monthly total (active)</AppText>
+          <View style={{ marginTop: 4 }}>
+            <MoneyFigure amount={monthlyTotal} symbol={symbol} color="#fff" size={36} />
+          </View>
           {rules.length > 0 ? (
-            <Text style={styles.heroMeta}>
-              {activeCount} active · {rules.length - activeCount} paused
-            </Text>
+            <AppText style={styles.heroMeta}>
+              {paidCount} paid · {activeCount} active · {rules.length - activeCount} paused
+            </AppText>
           ) : null}
         </ScreenHero>
 
         <View style={styles.body}>
+          <View
+            style={[
+              styles.syncCard,
+              {
+                backgroundColor: colors.primarySoft,
+                borderColor: colors.primary,
+              },
+            ]}>
+            <FontAwesome name="exchange" size={14} color={colors.primary} style={{ marginTop: 2 }} />
+            <Text style={[styles.syncText, { color: colors.text }]}>
+              Bank notifications mark a bill paid within ±{SUBSCRIPTION_MATCH_WINDOW_DAYS} days of
+              the billing day, so an early or late Netflix charge won’t post twice. If nothing
+              arrives after the window, we’ll add it once as a fallback.
+            </Text>
+          </View>
+
           <View
             style={[
               styles.quickCard,
@@ -285,7 +353,7 @@ export default function SubscriptionsScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={[styles.sectionTitle, { color: colors.text }]}>Quick add</Text>
                 <Text style={[styles.sectionHint, { color: colors.textMuted }]}>
-                  Choose a service, then enter amount and billing day
+                  Choose a service, then enter amount and expected billing day
                 </Text>
               </View>
             </View>
@@ -314,7 +382,8 @@ export default function SubscriptionsScreen() {
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.presetRow}
-              keyboardShouldPersistTaps="handled">
+              keyboardShouldPersistTaps="always"
+              keyboardDismissMode="none">
               <Pressable
                 onPress={openCustomForm}
                 style={({ pressed }) => [
@@ -404,10 +473,11 @@ export default function SubscriptionsScreen() {
                   </>
                 ) : null}
 
-                <Label>Billing day (1–31)</Label>
+                <Label>Expected billing day (1–31)</Label>
                 <Field value={dayOfMonth} onChangeText={setDayOfMonth} keyboardType="number-pad" />
                 <Text style={[styles.dayHint, { color: colors.textMuted }]}>
-                  Shorter months bill on the last day.
+                  Soft date (±{SUBSCRIPTION_MATCH_WINDOW_DAYS} days). Shorter months use the last
+                  day. Bank capture in that window marks it paid.
                 </Text>
 
                 {accounts.length > 0 ? (
@@ -472,56 +542,54 @@ export default function SubscriptionsScreen() {
             </View>
           ) : (
             <View style={[styles.listCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              {rules.map((rule, index) => (
-                <SlideUpView key={rule.id} index={Math.min(index, 8)} delay={30}>
-                  <Pressable
-                    onPress={() => startEdit(rule)}
-                    style={[
-                      styles.ruleRow,
-                      index < rules.length - 1 && {
-                        borderBottomWidth: StyleSheet.hairlineWidth,
-                        borderBottomColor: colors.border,
-                      },
-                    ]}>
-                    <View style={[styles.ruleIcon, { backgroundColor: colors.primarySoft }]}>
-                      <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 16 }}>
-                        {rule.title.charAt(0).toUpperCase()}
-                      </Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>
-                        {rule.title}
-                      </Text>
-                      <Text style={{ color: colors.textMuted, fontSize: 13, marginTop: 4 }}>
-                        {formatMoney(rule.amount)}/mo · {rule.category} · day {rule.day_of_month}
-                      </Text>
-                      {!rule.active ? (
-                        <Text
-                          style={{
-                            color: colors.textMuted,
-                            fontSize: 12,
-                            marginTop: 4,
-                            fontStyle: 'italic',
-                          }}>
-                          Paused
-                        </Text>
-                      ) : null}
-                    </View>
+              {rules.map((rule, index) => {
+                const cycle = subscriptionCycleStatus(rule, monthExpenses);
+                const badge = statusColors(cycle.status, colors);
+                return (
+                  <SlideUpView key={rule.id} index={Math.min(index, 8)} delay={30}>
                     <Pressable
-                      onPress={() => onDelete(rule)}
-                      hitSlop={8}
-                      style={{ padding: 6, marginRight: 4 }}>
-                      <FontAwesome name="trash-o" size={16} color={colors.danger} />
+                      onPress={() => startEdit(rule)}
+                      style={[
+                        styles.ruleRow,
+                        index < rules.length - 1 && {
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          borderBottomColor: colors.border,
+                        },
+                      ]}>
+                      <View style={[styles.ruleIcon, { backgroundColor: colors.primarySoft }]}>
+                        <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 16 }}>
+                          {rule.title.charAt(0).toUpperCase()}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>
+                          {rule.title}
+                        </Text>
+                        <Text style={{ color: colors.textMuted, fontSize: 13, marginTop: 4 }}>
+                          {formatMoney(rule.amount)}/mo · {rule.category} · ~day {rule.day_of_month}
+                        </Text>
+                        <View style={[styles.statusPill, { backgroundColor: badge.bg }]}>
+                          <Text style={{ color: badge.fg, fontSize: 11, fontWeight: '700' }}>
+                            {statusLabel(cycle.status)}
+                          </Text>
+                        </View>
+                      </View>
+                      <Pressable
+                        onPress={() => onDelete(rule)}
+                        hitSlop={8}
+                        style={{ padding: 6, marginRight: 4 }}>
+                        <FontAwesome name="trash-o" size={16} color={colors.danger} />
+                      </Pressable>
+                      <Switch
+                        value={rule.active}
+                        onValueChange={() => toggleActive(rule)}
+                        trackColor={{ false: colors.border, true: colors.primary }}
+                        thumbColor="#fff"
+                      />
                     </Pressable>
-                    <Switch
-                      value={rule.active}
-                      onValueChange={() => toggleActive(rule)}
-                      trackColor={{ false: colors.border, true: colors.primary }}
-                      thumbColor="#fff"
-                    />
-                  </Pressable>
-                </SlideUpView>
-              ))}
+                  </SlideUpView>
+                );
+              })}
             </View>
           )}
         </View>
@@ -553,6 +621,20 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   body: { paddingHorizontal: 16, marginTop: -18 },
+  syncCard: {
+    flexDirection: 'row',
+    gap: 10,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    marginBottom: 14,
+  },
+  syncText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '500',
+  },
   quickCard: {
     borderRadius: 22,
     borderWidth: StyleSheet.hairlineWidth,
@@ -631,7 +713,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     marginBottom: 12,
   },
-  dayHint: { fontSize: 12, marginTop: -8, marginBottom: 10 },
+  dayHint: { fontSize: 12, marginTop: -8, marginBottom: 10, lineHeight: 17 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
   chip: {
     borderWidth: 1,
@@ -671,5 +753,12 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  statusPill: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
   },
 });

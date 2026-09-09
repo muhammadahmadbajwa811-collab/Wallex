@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { CATEGORIES } from '@/constants/Categories';
 import { GUEST_USER_ID, isGuest, isGuestUserId } from '@/lib/guest';
 import { supabase } from '@/lib/supabase';
 
@@ -141,6 +142,9 @@ export async function addCustomCategory(input: {
   const name = input.name.trim();
   if (!name) throw new Error('Enter a category name.');
   if (name.length > 32) throw new Error('Keep category names under 32 characters.');
+  if (CATEGORIES.some((c) => c.toLowerCase() === name.toLowerCase())) {
+    throw new Error('That built-in category already exists.');
+  }
 
   const existing = await listCustomCategories();
   if (existing.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
@@ -159,7 +163,12 @@ export async function addCustomCategory(input: {
 
 export async function removeCustomCategory(id: string): Promise<void> {
   const existing = await listCustomCategories();
+  const row = existing.find((c) => c.id === id);
   await persist(existing.filter((c) => c.id !== id));
+  if (row) {
+    const { clearCategoryKeywords } = await import('@/lib/transactionCapture/prefs');
+    await clearCategoryKeywords(row.name).catch(() => {});
+  }
 }
 
 export function customCategoryColorMap(list: CustomCategory[]): Record<string, string> {

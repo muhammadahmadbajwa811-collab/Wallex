@@ -150,7 +150,8 @@ export function BankPickerModal({
               <FlatList
                 data={filtered}
                 keyExtractor={(item) => item.key}
-                keyboardShouldPersistTaps="handled"
+                keyboardShouldPersistTaps="always"
+                keyboardDismissMode="none"
                 style={styles.list}
                 contentContainerStyle={styles.listContent}
                 ListEmptyComponent={

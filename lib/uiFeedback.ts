@@ -1,7 +1,8 @@
 import { Alert, Platform } from 'react-native';
 import { router, type Href } from 'expo-router';
 
-import { addInboxNotification } from '@/lib/notificationInbox';
+import { isGuest } from '@/lib/guest';
+import { addInboxNotification, getInboxOwner } from '@/lib/notificationInbox';
 import { emitToast } from '@/lib/toast';
 
 /** Normalize expo-router search params (web often returns string[]). */
@@ -23,14 +24,17 @@ function looksLikeError(title: string) {
   );
 }
 
-/** Non-blocking toast. Success also lands in the in-app notification inbox. */
+/** Non-blocking toast. Success also lands in the account inbox (never guest). */
 export function showMessage(title: string, message?: string) {
   emitToast(title, message);
+  if (isGuest()) return;
   if (!looksLikeError(title)) {
+    const owner = getInboxOwner();
     void addInboxNotification({
       title,
       body: message ?? '',
       kind: 'app',
+      userId: owner ?? undefined,
     });
   }
 }

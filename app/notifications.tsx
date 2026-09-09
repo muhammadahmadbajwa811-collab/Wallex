@@ -12,8 +12,10 @@ import {
 } from 'react-native';
 
 import { EmptyState, ErrorText, LoadingView, PrimaryButton } from '@/components/ui';
+import { GuestLocked } from '@/components/GuestLocked';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import { useAuth } from '@/lib/auth';
 import {
   clearInbox,
   listInboxNotifications,
@@ -34,6 +36,7 @@ function formatWhen(iso: string) {
 
 export default function NotificationsScreen() {
   const colors = Colors[useColorScheme()];
+  const { isGuest } = useAuth();
   const [items, setItems] = useState<InboxNotification[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -53,15 +56,32 @@ export default function NotificationsScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      if (isGuest) {
+        setItems([]);
+        setLoading(false);
+        return;
+      }
       void load();
       return subscribeInbox(() => {
         void load();
       });
-    }, [load])
+    }, [load, isGuest])
   );
 
+  if (isGuest) {
+    return (
+      <>
+        <Stack.Screen options={{ title: 'Notifications' }} />
+        <GuestLocked
+          title="Notifications need an account"
+          body="Reminders and alerts stay with your signed-in account. Guest mode does not share that inbox."
+        />
+      </>
+    );
+  }
+
   async function onClear() {
-    const ok = await confirmAction('Clear inbox?', 'This removes all saved notifications from this device.', {
+    const ok = await confirmAction('Clear inbox?', 'This removes saved notifications for this account on this phone.', {
       confirmLabel: 'Clear',
     });
     if (!ok) return;

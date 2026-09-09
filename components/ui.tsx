@@ -1,7 +1,6 @@
 import React, { type ComponentProps } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -13,10 +12,12 @@ import {
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { LinearGradient } from 'expo-linear-gradient';
 
-import type { AppColors } from '@/constants/Colors';
-import Colors from '@/constants/Colors';
+import { BouncePressable } from '@/components/Motion';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useScrollOnFocus } from '@/components/KeyboardScreen';
+import type { AppColors } from '@/constants/Colors';
+import Colors from '@/constants/Colors';
+import { resolveAppTextStyle } from '@/constants/Typography';
 
 function useTheme(): AppColors {
   const scheme = useColorScheme();
@@ -119,6 +120,11 @@ export function PrimaryButton({
   const borderWidth = isDanger || isGhost ? 1.5 : 0;
   const opacity = disabled || loading ? 0.55 : 1;
 
+  const wrapStyle = [
+    { alignSelf: 'stretch' as const, marginTop: 18 },
+    style,
+  ];
+
   const content = loading ? (
     <ActivityIndicator color={textColor} />
   ) : (
@@ -127,41 +133,44 @@ export function PrimaryButton({
 
   if (useGradient) {
     return (
-      <Pressable
-        onPress={onPress}
-        disabled={disabled || loading}
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        style={({ pressed }) => [{ opacity: pressed ? 0.85 : opacity, alignSelf: 'stretch' }, style]}>
-        <LinearGradient
-          colors={[colors.gradientFrom, colors.gradientTo]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={styles.button}>
-          {content}
-        </LinearGradient>
-      </Pressable>
+      <View style={wrapStyle}>
+        <BouncePressable
+          onPress={onPress}
+          disabled={disabled || loading}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          style={{ opacity }}>
+          <LinearGradient
+            colors={[colors.gradientFrom, colors.gradientTo]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.button}>
+            {content}
+          </LinearGradient>
+        </BouncePressable>
+      </View>
     );
   }
 
   return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled || loading}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      style={({ pressed }) => [
-        styles.button,
-        {
-          backgroundColor,
-          opacity: disabled || loading ? 0.55 : pressed ? 0.85 : 1,
-          borderWidth,
-          borderColor,
-        },
-        style,
-      ]}>
-      {content}
-    </Pressable>
+    <View style={wrapStyle}>
+      <BouncePressable
+        onPress={onPress}
+        disabled={disabled || loading}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        style={[
+          styles.button,
+          {
+            backgroundColor,
+            opacity,
+            borderWidth,
+            borderColor,
+          },
+        ]}>
+        {content}
+      </BouncePressable>
+    </View>
   );
 }
 
@@ -219,56 +228,66 @@ const styles = StyleSheet.create({
   card: {
     borderWidth: 1,
     borderRadius: 20,
-    padding: 16,
+    padding: 20,
   },
-  title: {
+  title: resolveAppTextStyle({
     fontSize: 28,
     fontWeight: '700',
     letterSpacing: -0.4,
-  },
-  subtitle: {
+  }),
+  subtitle: resolveAppTextStyle({
     fontSize: 15,
     lineHeight: 22,
-    marginTop: 4,
-  },
-  label: {
+    marginTop: 8,
+    marginBottom: 16,
+    fontWeight: '500',
+  }),
+  label: resolveAppTextStyle({
     fontSize: 14,
-    fontWeight: '600',
-    marginBottom: 8,
-  },
-  input: {
+    fontWeight: '700',
+    marginTop: 12,
+    marginBottom: 10,
+    letterSpacing: -0.1,
+  }),
+  input: resolveAppTextStyle({
     borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
     fontSize: 16,
-    marginBottom: 14,
-  },
+    marginBottom: 16,
+    fontWeight: '500',
+  }),
   buttonStack: {
-    gap: 12,
+    gap: 0,
     alignSelf: 'stretch',
+    width: '100%',
   },
   button: {
-    borderRadius: 14,
-    paddingVertical: 14,
+    borderRadius: 16,
+    paddingVertical: 16,
     paddingHorizontal: 20,
     alignItems: 'center',
     justifyContent: 'center',
     alignSelf: 'stretch',
-    minHeight: 52,
+    minHeight: 54,
   },
-  buttonText: {
+  buttonText: resolveAppTextStyle({
     fontSize: 16,
     fontWeight: '700',
-  },
-  error: {
-    marginBottom: 12,
+    letterSpacing: -0.1,
+  }),
+  error: resolveAppTextStyle({
+    marginTop: 8,
+    marginBottom: 4,
     fontSize: 14,
-  },
+    lineHeight: 20,
+    fontWeight: '500',
+  }),
   empty: {
     alignItems: 'center',
-    paddingVertical: 36,
-    paddingHorizontal: 20,
+    paddingVertical: 28,
+    paddingHorizontal: 16,
   },
   emptyIcon: {
     width: 64,
@@ -276,20 +295,23 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
+    marginBottom: 16,
   },
-  emptyTitle: {
+  emptyTitle: resolveAppTextStyle({
     fontSize: 18,
     fontWeight: '700',
-    marginBottom: 6,
-  },
-  emptyBody: {
+    marginBottom: 8,
+    letterSpacing: -0.2,
+  }),
+  emptyBody: resolveAppTextStyle({
     fontSize: 14,
     textAlign: 'center',
-    lineHeight: 20,
-  },
+    lineHeight: 21,
+    marginTop: 4,
+    fontWeight: '500',
+  }),
   emptyAction: {
-    marginTop: 16,
+    marginTop: 12,
     alignSelf: 'stretch',
   },
   loading: {

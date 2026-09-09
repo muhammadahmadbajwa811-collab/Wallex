@@ -1,5 +1,12 @@
-import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
-import { supabase } from '@/lib/supabase';
+import { isGuest, isGuestUserId } from '@/lib/guest';
+import {
+  deleteDeviceTask,
+  listDeviceTasks,
+  upsertDeviceTask,
+} from '@/lib/deviceLedger';
+import { newUuid } from '@/lib/ids';
+import { enqueueDelete, enqueuePut, ensureLocalHydrated, requestSync } from '@/lib/offline';
+import { cacheInvalidate, cacheSet, getSessionCacheUser } from '@/lib/sessionCache';
 
 export type FinancialTask = {
   id: string;
@@ -12,27 +19,14 @@ export type FinancialTask = {
   created_at: string;
 };
 
-function mapTask(row: Record<string, unknown>): FinancialTask {
-  return {
-    id: String(row.id),
-    user_id: String(row.user_id),
-    title: String(row.title),
-    due_date: row.due_date == null ? null : String(row.due_date),
-    amount: row.amount == null ? null : Number(row.amount),
-    note: row.note == null ? null : String(row.note),
-    is_done: Boolean(row.is_done),
-    created_at: String(row.created_at),
-  };
-}
-
 export async function listTasks(): Promise<FinancialTask[]> {
-  const { data, error } = await supabase
-    .from('financial_tasks')
-    .select('*')
-    .order('is_done', { ascending: true })
-    .order('due_date', { ascending: true, nullsFirst: false });
-  if (error) throw new Error(error.message);
-  return cacheSet('tasks', (data ?? []).map(mapTask));
+  if (isGuest()) return cacheSet('tasks', [] as FinancialTask[]);
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return cacheSet('tasks', [] as FinancialTask[]);
+  await ensureLocalHydrated(userId);
+  const rows = await listDeviceTasks(userId);
+  void requestSync(userId);
+  return cacheSet('tasks', rows);
 }
 
 export async function createTask(input: {
@@ -42,30 +36,45 @@ export async function createTask(input: {
   amount?: number | null;
   note?: string | null;
 }): Promise<FinancialTask> {
-  const { data, error } = await supabase
-    .from('financial_tasks')
-    .insert({
-      user_id: input.userId,
-      title: input.title.trim(),
-      due_date: input.due_date || null,
-      amount: input.amount ?? null,
-      note: input.note?.trim() || null,
-    })
-    .select('*')
-    .single();
-  if (error) throw new Error(error.message);
+  if (isGuest() || isGuestUserId(input.userId)) {
+    throw new Error('Create an account to use tasks.');
+  }
+  const task: FinancialTask = {
+    id: newUuid(),
+    user_id: input.userId,
+    title: input.title.trim(),
+    due_date: input.due_date || null,
+    amount: input.amount ?? null,
+    note: input.note?.trim() || null,
+    is_done: false,
+    created_at: new Date().toISOString(),
+  };
+  await upsertDeviceTask(input.userId, task);
+  await enqueuePut('financial_tasks', task, input.userId);
+  void requestSync(input.userId);
   cacheInvalidate('tasks');
-  return mapTask(data);
+  return task;
 }
 
 export async function toggleTaskDone(id: string, is_done: boolean): Promise<void> {
-  const { error } = await supabase.from('financial_tasks').update({ is_done }).eq('id', id);
-  if (error) throw new Error(error.message);
+  if (isGuest()) return;
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return;
+  const existing = (await listDeviceTasks(userId)).find((t) => t.id === id);
+  if (!existing) return;
+  const next = { ...existing, is_done };
+  await upsertDeviceTask(userId, next);
+  await enqueuePut('financial_tasks', next, userId);
+  void requestSync(userId);
   cacheInvalidate('tasks');
 }
 
 export async function deleteTask(id: string): Promise<void> {
-  const { error } = await supabase.from('financial_tasks').delete().eq('id', id);
-  if (error) throw new Error(error.message);
+  if (isGuest()) return;
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return;
+  await deleteDeviceTask(userId, id);
+  await enqueueDelete('financial_tasks', id, userId);
+  void requestSync(userId);
   cacheInvalidate('tasks');
 }

@@ -1,7 +1,6 @@
 import { type ReactNode } from 'react';
 import { Pressable, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
-  Easing,
   FadeIn,
   FadeInDown,
   FadeInRight,
@@ -10,8 +9,6 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
-
-const ease = Easing.out(Easing.cubic);
 
 export function FadeInView({
   children,
@@ -23,7 +20,7 @@ export function FadeInView({
   style?: StyleProp<ViewStyle>;
 }) {
   return (
-    <Animated.View entering={FadeIn.duration(280).delay(delay).easing(ease)} style={style}>
+    <Animated.View entering={FadeIn.duration(380).delay(delay)} style={style}>
       {children}
     </Animated.View>
   );
@@ -40,12 +37,9 @@ export function SlideUpView({
   style?: StyleProp<ViewStyle>;
   index?: number;
 }) {
-  // Cap stagger so long lists don’t schedule dozens of animations.
-  const stagger = Math.min(index, 4) * 28;
+  const stagger = Math.min(index, 4) * 40;
   return (
-    <Animated.View
-      entering={FadeInDown.duration(260).delay(delay + stagger).easing(ease)}
-      style={style}>
+    <Animated.View entering={FadeInDown.duration(420).delay(delay + stagger)} style={style}>
       {children}
     </Animated.View>
   );
@@ -61,7 +55,7 @@ export function SlideRightView({
   style?: StyleProp<ViewStyle>;
 }) {
   return (
-    <Animated.View entering={FadeInRight.duration(280).delay(delay).easing(ease)} style={style}>
+    <Animated.View entering={FadeInRight.duration(400).delay(delay)} style={style}>
       {children}
     </Animated.View>
   );
@@ -77,7 +71,7 @@ export function PopInView({
   style?: StyleProp<ViewStyle>;
 }) {
   return (
-    <Animated.View entering={ZoomIn.duration(240).delay(delay)} style={style}>
+    <Animated.View entering={ZoomIn.duration(280).delay(delay)} style={style}>
       {children}
     </Animated.View>
   );
@@ -99,11 +93,11 @@ export function BouncePressable({
     <AnimatedPressable
       {...rest}
       onPressIn={(e) => {
-        scale.value = withSpring(0.96, { damping: 16, stiffness: 260 });
+        scale.value = withSpring(0.97, { damping: 18, stiffness: 280 });
         rest.onPressIn?.(e);
       }}
       onPressOut={(e) => {
-        scale.value = withSpring(1, { damping: 14, stiffness: 240 });
+        scale.value = withSpring(1, { damping: 16, stiffness: 240 });
         rest.onPressOut?.(e);
       }}
       style={[style, animatedStyle]}>

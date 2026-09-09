@@ -206,7 +206,7 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
       font-size: 26px;
       font-weight: 800;
       letter-spacing: -0.4px;
-      color: #FF6B5B;
+      color: #FF5B3D;
       margin: 0;
     }
     .doc-title {
@@ -253,7 +253,7 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
       border-collapse: collapse;
     }
     thead th {
-      background: #FF6B5B;
+      background: #FF5B3D;
       color: #fff;
       font-size: 12px;
       font-weight: 700;
@@ -302,7 +302,7 @@ function buildStatementHtml(rows: Expense[], meta: StatementMeta, accountNames: 
     }
     .footer-bar {
       margin-top: 16px;
-      background: #FF6B5B;
+      background: #FF5B3D;
       color: #fff;
       padding: 12px 14px;
       display: flex;
@@ -495,7 +495,7 @@ function buildLoansHtml(
       margin: 0;
     }
     .sheet { max-width: 720px; margin: 0 auto; }
-    .brand { color: #FF6B5B; font-weight: 800; letter-spacing: 0.4px; font-size: 13px; }
+    .brand { color: #FF5B3D; font-weight: 800; letter-spacing: 0.4px; font-size: 13px; }
     .doc-title { font-size: 26px; font-weight: 800; margin: 6px 0 4px; letter-spacing: -0.4px; }
     .holder { font-size: 12px; color: #4b5563; margin-bottom: 16px; }
     .summary { display: flex; gap: 10px; margin-bottom: 16px; }
@@ -523,7 +523,7 @@ function buildLoansHtml(
     .loan-due-value { font-size: 16px; font-weight: 800; }
     table { width: 100%; border-collapse: collapse; }
     thead th {
-      background: #FF6B5B;
+      background: #FF5B3D;
       color: #fff;
       font-size: 11px;
       font-weight: 700;
@@ -552,7 +552,7 @@ function buildLoansHtml(
     }
     .footer-bar {
       margin-top: 16px;
-      background: #FF6B5B;
+      background: #FF5B3D;
       color: #fff;
       padding: 12px 14px;
       display: flex;

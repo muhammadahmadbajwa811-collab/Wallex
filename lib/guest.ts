@@ -4,6 +4,7 @@ import type { User } from '@supabase/supabase-js';
 import type { Account, AccountKind } from '@/constants/Banks';
 
 const FLAG_KEY = 'expense_tracker_guest_mode';
+const NAME_KEY = 'expense_tracker_guest_display_name';
 
 export const GUEST_USER_ID = 'guest-local';
 export const GUEST_MAX_TRANSACTIONS = 60;
@@ -42,6 +43,7 @@ export function guestAccountKindError(kind: AccountKind, accounts: Account[]): s
 }
 
 let guest = false;
+let guestDisplayName: string | null = null;
 const listeners = new Set<(value: boolean) => void>();
 
 function notify() {
@@ -63,12 +65,38 @@ export function subscribeGuestMode(listener: (value: boolean) => void) {
   };
 }
 
+export function getGuestDisplayName(): string | null {
+  return guestDisplayName;
+}
+
+export async function loadGuestDisplayName(): Promise<string | null> {
+  try {
+    const raw = (await AsyncStorage.getItem(NAME_KEY))?.trim() || null;
+    guestDisplayName = raw;
+  } catch {
+    guestDisplayName = null;
+  }
+  return guestDisplayName;
+}
+
+export async function setGuestDisplayName(name: string | null): Promise<void> {
+  const trimmed = name?.trim() || null;
+  guestDisplayName = trimmed;
+  try {
+    if (trimmed) await AsyncStorage.setItem(NAME_KEY, trimmed);
+    else await AsyncStorage.removeItem(NAME_KEY);
+  } catch {
+    // memory is enough for this session
+  }
+}
+
 export async function loadGuestFlag(): Promise<boolean> {
   try {
     guest = (await AsyncStorage.getItem(FLAG_KEY)) === '1';
   } catch {
     guest = false;
   }
+  await loadGuestDisplayName();
   notify();
   return guest;
 }
@@ -88,7 +116,7 @@ export function makeGuestUser(): User {
   return {
     id: GUEST_USER_ID,
     app_metadata: { provider: 'guest' },
-    user_metadata: { full_name: 'Guest' },
+    user_metadata: { full_name: guestDisplayName || 'Guest' },
     aud: 'guest',
     created_at: new Date().toISOString(),
   } as User;

@@ -7,7 +7,7 @@ export function isFixedBudgetCategory(category: string): boolean {
 }
 
 export function isIncomeOnlyCategory(category: string): boolean {
-  return category === 'Salary';
+  return category === 'Salary' || category === 'Freelance';
 }
 
 export const DEFAULT_CATEGORIES: {
@@ -17,18 +17,30 @@ export const DEFAULT_CATEGORIES: {
 }[] = [
   { name: 'Food', color: '#FF5A3D', icon: 'cutlery' },
   { name: 'Transport', color: '#0284C7', icon: 'car' },
-  { name: 'Bills', color: '#FF6B5B', icon: 'file-text-o' },
+  { name: 'Bills', color: '#FF5B3D', icon: 'file-text-o' },
   { name: 'Shopping', color: '#DB2777', icon: 'shopping-bag' },
   { name: 'Health', color: '#059669', icon: 'plus-square' },
   { name: 'Entertainment', color: '#D97706', icon: 'film' },
+  { name: 'Education', color: '#0D9488', icon: 'graduation-cap' },
+  { name: 'Charity', color: '#16A34A', icon: 'heart' },
+  { name: 'Taxes & govt', color: '#64748B', icon: 'legal' },
+  { name: 'Finance', color: '#0891B2', icon: 'line-chart' },
+  { name: 'Pets', color: '#B45309', icon: 'paw' },
   { name: 'Salary', color: '#16A34A', icon: 'money' },
+  { name: 'Freelance', color: '#2563EB', icon: 'laptop' },
   /** Money received from people (friends, family, personal transfers in). */
   { name: 'Friends & family', color: '#0D9488', icon: 'users' },
   { name: 'Other', color: '#64748B', icon: 'ellipsis-h' },
 ];
 
 /** Categories shown for income transactions. */
-export const INCOME_CATEGORY_NAMES = new Set(['Salary', 'Friends & family', 'Other']);
+export const INCOME_CATEGORY_NAMES = new Set([
+  'Salary',
+  'Freelance',
+  'Friends & family',
+  'Finance',
+  'Other',
+]);
 
 export const CATEGORIES = DEFAULT_CATEGORIES.map((c) => c.name);
 

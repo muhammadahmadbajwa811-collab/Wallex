@@ -1,7 +1,9 @@
 import { format, parseISO } from 'date-fns';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
+import { AppText } from '@/components/AppText';
 import { BouncePressable } from '@/components/Motion';
+import { MoneyFigure } from '@/components/MoneyFigure';
 import { getCategoryColor, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -21,7 +23,7 @@ export function ExpenseListItem({
   savingsIds?: Record<string, boolean>;
 }) {
   const colors = Colors[useColorScheme()];
-  const { formatMoney } = useCurrency();
+  const { symbol } = useCurrency();
   const txType = expense.type ?? 'expense';
   const loanTx = txType === 'loan' || isLoanLedgerCategory(expense.category);
   const moneyIn = txType === 'income' || (loanTx && isLoanMoneyInCategory(expense.category));
@@ -31,7 +33,6 @@ export function ExpenseListItem({
   const amountColor =
     moneyIn ? colors.success : txType === 'transfer' ? colors.textMuted : colors.danger;
 
-  const prefix = moneyIn ? '+' : txType === 'transfer' ? '↔ ' : loanTx ? '− ' : '';
   const subtitle = formatTransactionDescription(expense, accountNames, savingsIds);
 
   return (
@@ -47,27 +48,30 @@ export function ExpenseListItem({
       ]}>
       <View style={[styles.dot, { backgroundColor: accent }]} />
       <View style={styles.meta}>
-        <Text
+        <AppText
           style={[
             styles.category,
             { color: txType === 'transfer' ? colors.textMuted : colors.text },
           ]}>
           {expense.category}
           {txType === 'income' ? ' · Income' : txType === 'transfer' ? ' · Transfer' : loanTx ? ' · Loan' : ''}
-        </Text>
-        <Text style={[styles.note, { color: colors.textMuted }]} numberOfLines={2}>
+        </AppText>
+        <AppText style={[styles.note, { color: colors.textMuted }]} numberOfLines={2}>
           {subtitle}
-        </Text>
+        </AppText>
       </View>
       <View style={styles.right}>
-        <Text style={[styles.amount, { color: amountColor }]}>
-          {prefix}
-          {formatMoney(displayedTxAmount(expense))}
-        </Text>
-        <Text style={[styles.date, { color: colors.textMuted }]}>
+        <MoneyFigure
+          amount={displayedTxAmount(expense)}
+          symbol={symbol}
+          color={amountColor}
+          size={16}
+          prefix={moneyIn ? '+' : ''}
+        />
+        <AppText style={[styles.date, { color: colors.textMuted }]}>
           {format(parseISO(expense.spent_at), 'MMM d')}
           {expense.spent_time ? ` · ${expense.spent_time.slice(0, 5)}` : ''}
-        </Text>
+        </AppText>
       </View>
     </BouncePressable>
   );
@@ -93,22 +97,22 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   category: {
-    fontSize: 16,
-    fontWeight: '600',
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.1,
   },
   note: {
     fontSize: 13,
     marginTop: 2,
+    fontWeight: '500',
   },
   right: {
     alignItems: 'flex-end',
-  },
-  amount: {
-    fontSize: 16,
-    fontWeight: '700',
+    maxWidth: '42%',
   },
   date: {
     fontSize: 12,
-    marginTop: 2,
+    marginTop: 4,
+    fontWeight: '500',
   },
 });

@@ -1,8 +1,16 @@
-import { cacheInvalidate, cacheSet } from '@/lib/sessionCache';
-import { supabase } from '@/lib/supabase';
-import { listAccounts, transferBetweenAccounts } from '@/lib/accounts';
 import { GOAL_SAVINGS } from '@/constants/Categories';
+import { listAccounts, transferBetweenAccounts } from '@/lib/accounts';
+import { isGuest, isGuestUserId } from '@/lib/guest';
+import {
+  deleteDeviceGoal,
+  getDeviceGoal,
+  listDeviceGoals,
+  upsertDeviceGoal,
+} from '@/lib/deviceLedger';
 import { createExpense, toDateInputValue } from '@/lib/expenses';
+import { newUuid } from '@/lib/ids';
+import { enqueueDelete, enqueuePut, ensureLocalHydrated, requestSync } from '@/lib/offline';
+import { cacheInvalidate, cacheSet, getSessionCacheUser } from '@/lib/sessionCache';
 
 export type Goal = {
   id: string;
@@ -16,27 +24,14 @@ export type Goal = {
   created_at: string;
 };
 
-function mapGoal(row: Record<string, unknown>): Goal {
-  return {
-    id: String(row.id),
-    user_id: String(row.user_id),
-    title: String(row.title),
-    target_amount: Number(row.target_amount),
-    saved_amount: Number(row.saved_amount),
-    deadline: row.deadline == null ? null : String(row.deadline),
-    note: row.note == null ? null : String(row.note),
-    status: (row.status as Goal['status']) || 'open',
-    created_at: String(row.created_at),
-  };
-}
-
 export async function listGoals(): Promise<Goal[]> {
-  const { data, error } = await supabase
-    .from('goals')
-    .select('*')
-    .order('created_at', { ascending: false });
-  if (error) throw new Error(error.message);
-  return cacheSet('goals', (data ?? []).map(mapGoal));
+  if (isGuest()) return cacheSet('goals', [] as Goal[]);
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return cacheSet('goals', [] as Goal[]);
+  await ensureLocalHydrated(userId);
+  const rows = await listDeviceGoals(userId);
+  void requestSync(userId);
+  return cacheSet('goals', rows);
 }
 
 export async function createGoal(input: {
@@ -47,29 +42,34 @@ export async function createGoal(input: {
   deadline?: string | null;
   note?: string | null;
 }): Promise<Goal> {
+  if (isGuest() || isGuestUserId(input.userId)) {
+    throw new Error('Create an account to use goals.');
+  }
   const saved = input.saved_amount ?? 0;
   const status = saved >= input.target_amount && input.target_amount > 0 ? 'done' : 'open';
-  const { data, error } = await supabase
-    .from('goals')
-    .insert({
-      user_id: input.userId,
-      title: input.title.trim(),
-      target_amount: input.target_amount,
-      saved_amount: saved,
-      deadline: input.deadline || null,
-      note: input.note?.trim() || null,
-      status,
-    })
-    .select('*')
-    .single();
-  if (error) throw new Error(error.message);
+  const goal: Goal = {
+    id: newUuid(),
+    user_id: input.userId,
+    title: input.title.trim(),
+    target_amount: input.target_amount,
+    saved_amount: saved,
+    deadline: input.deadline || null,
+    note: input.note?.trim() || null,
+    status,
+    created_at: new Date().toISOString(),
+  };
+  await upsertDeviceGoal(input.userId, goal);
+  await enqueuePut('goals', goal, input.userId);
+  void requestSync(input.userId);
   cacheInvalidate('goals');
-  return mapGoal(data);
+  return goal;
 }
 
 export async function addToGoal(id: string, amount: number, fromAccountId?: string | null): Promise<void> {
-  const { data, error } = await supabase.from('goals').select('*').eq('id', id).maybeSingle();
-  if (error) throw new Error(error.message);
+  if (isGuest()) throw new Error('Create an account to use goals.');
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) throw new Error('Goal not found');
+  const data = await getDeviceGoal(userId, id);
   if (!data) throw new Error('Goal not found');
   if (amount <= 0) throw new Error('Enter a valid amount.');
 
@@ -104,20 +104,23 @@ export async function addToGoal(id: string, amount: number, fromAccountId?: stri
   }
 
   const saved = Number(data.saved_amount) + amount;
-  const status = saved >= Number(data.target_amount) ? 'done' : 'open';
-  const { error: up } = await supabase
-    .from('goals')
-    .update({ saved_amount: saved, status })
-    .eq('id', id);
-  if (up) throw new Error(up.message);
+  const status: Goal['status'] = saved >= Number(data.target_amount) ? 'done' : 'open';
+  const next = { ...data, saved_amount: saved, status };
+  await upsertDeviceGoal(userId, next);
+  await enqueuePut('goals', next, userId);
+  void requestSync(userId);
   cacheInvalidate('goals');
   cacheInvalidate('expenses');
   cacheInvalidate('accounts');
 }
 
 export async function deleteGoal(id: string): Promise<void> {
-  const { error } = await supabase.from('goals').delete().eq('id', id);
-  if (error) throw new Error(error.message);
+  if (isGuest()) return;
+  const userId = getSessionCacheUser();
+  if (!userId || isGuestUserId(userId)) return;
+  await deleteDeviceGoal(userId, id);
+  await enqueueDelete('goals', id, userId);
+  void requestSync(userId);
   cacheInvalidate('goals');
 }
 

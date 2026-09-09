@@ -18,7 +18,8 @@ import { SchedulableTriggerInputTypes } from 'expo-notifications/build/Notificat
 import { scheduleNotificationAsync } from 'expo-notifications/build/scheduleNotificationAsync';
 import { setNotificationChannelAsync } from 'expo-notifications/build/setNotificationChannelAsync';
 
-import { listRecurring } from '@/lib/budgets';
+import { isGuest, isGuestUserId } from '@/lib/guest';
+import { listRecurring, monthKey } from '@/lib/budgets';
 import { clampDayOfMonth } from '@/lib/calendar';
 import { listLoans, loanDueSummary, loanTotalDue } from '@/lib/loans';
 import { addInboxNotification, startNotificationInboxListener } from '@/lib/notificationInbox';
@@ -44,11 +45,21 @@ try {
   // Listener optional on web / unsupported hosts.
 }
 
-const DAILY_ID = 'daily-expense-reminder';
+const DAILY_PREFIX = 'daily-expense-reminder:';
 const SUB_PREFIX = 'sub-due:';
 const LOAN_PREFIX = 'loan-due:';
 const ANDROID_CHANNEL_ID = 'expense-tracker-reminders';
-const ANDROID_NOTIF_COLOR = '#FF6B5B';
+/** Legacy unscoped daily id — cancel on hydrate so it cannot fire in guest mode. */
+const LEGACY_DAILY_ID = 'daily-expense-reminder';
+
+function dailyIdFor(userId: string) {
+  return `${DAILY_PREFIX}${userId}`;
+}
+
+function notifData(userId: string) {
+  return { userId };
+}
+const ANDROID_NOTIF_COLOR = '#FF5B3D';
 
 function androidNotificationContent() {
   if (Platform.OS !== 'android') return {};
@@ -62,11 +73,14 @@ function currentMonthKey() {
 async function ensureAndroidChannel() {
   if (Platform.OS !== 'android') return;
   try {
+    // HIGH so reminders still surface when the app is closed / phone is idle.
     await setNotificationChannelAsync(ANDROID_CHANNEL_ID, {
       name: 'Reminders',
-      importance: AndroidImportance.DEFAULT,
+      importance: AndroidImportance.HIGH,
       vibrationPattern: [0, 250, 250, 250],
       lightColor: ANDROID_NOTIF_COLOR,
+      bypassDnd: false,
+      lockscreenVisibility: 1,
     });
   } catch {
     // Channel APIs unavailable in some environments.
@@ -126,22 +140,30 @@ export async function ensureNotificationPermissions(opts?: {
 
 export async function scheduleDailyExpenseReminder(
   enabled: boolean,
-  opts?: { offerSettings?: boolean }
+  opts?: { offerSettings?: boolean; userId?: string }
 ) {
   if (Platform.OS === 'web') return false;
+  if (isGuest()) return false;
+  const userId = opts?.userId;
   try {
-    await cancelScheduledNotificationAsync(DAILY_ID).catch(() => undefined);
+    await cancelScheduledNotificationAsync(LEGACY_DAILY_ID).catch(() => undefined);
+    if (userId) {
+      await cancelScheduledNotificationAsync(dailyIdFor(userId)).catch(() => undefined);
+    }
     if (!enabled) return true;
+    if (!userId || isGuestUserId(userId)) return false;
     const ok = await ensureNotificationPermissions({
       offerSettings: opts?.offerSettings !== false,
     });
     if (!ok) return false;
 
     await scheduleNotificationAsync({
-      identifier: DAILY_ID,
+      identifier: dailyIdFor(userId),
       content: {
         title: 'Log today’s spending',
         body: 'A quick check-in keeps your wallet accurate.',
+        sound: true,
+        data: notifData(userId),
         ...androidNotificationContent(),
       },
       trigger: {
@@ -154,6 +176,32 @@ export async function scheduleDailyExpenseReminder(
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Re-arm daily + due-date reminders after cold start / reboot.
+ * Schedules can be dropped by OEM battery savers; calling this when Home loads
+ * keeps them alive without waiting for the user to toggle Settings again.
+ */
+export async function hydrateNotificationSchedules(
+  userId: string,
+  opts?: { dailyEnabled?: boolean }
+) {
+  if (Platform.OS === 'web') return;
+  if (!userId || isGuestUserId(userId) || isGuest()) {
+    await cancelAllLocalNotifications().catch(() => undefined);
+    return;
+  }
+  try {
+    if (opts?.dailyEnabled) {
+      await scheduleDailyExpenseReminder(true, { offerSettings: false, userId });
+    } else {
+      await scheduleDailyExpenseReminder(false, { offerSettings: false, userId });
+    }
+    await refreshMoneyReminders(userId);
+  } catch {
+    // Never block app start.
   }
 }
 
@@ -171,6 +219,9 @@ export async function notifyBudgetWarning(
   opts?: { userId?: string; period?: 'daily' | 'weekly' | 'monthly'; periodKey?: string }
 ) {
   if (Platform.OS === 'web') return;
+  if (isGuest()) return;
+  const userId = opts?.userId;
+  if (!userId || isGuestUserId(userId)) return;
   if (budget <= 0) return;
   const ratio = spent / budget;
   if (ratio < 0.8) return;
@@ -180,11 +231,9 @@ export async function notifyBudgetWarning(
   const label =
     period === 'daily' ? 'today’s budget' : period === 'weekly' ? 'this week’s budget' : 'this month’s budget';
   const tier: '80' | '100' = ratio >= 1 ? '100' : '80';
-  if (opts?.userId) {
-    const key = budgetAlertStorageKey(opts.userId, tier, `${period}:${periodKey}`);
-    const already = await AsyncStorage.getItem(key);
-    if (already) return;
-  }
+  const key = budgetAlertStorageKey(userId, tier, `${period}:${periodKey}`);
+  const already = await AsyncStorage.getItem(key);
+  if (already) return;
 
   const title = tier === '100' ? 'Budget reached' : 'Budget warning';
   const body =
@@ -195,10 +244,13 @@ export async function notifyBudgetWarning(
   try {
     const ok = await ensureNotificationPermissions({ offerSettings: false });
     if (!ok) return;
+    const notifId = `budget:${userId}:${period}:${periodKey}:${tier}`;
     await scheduleNotificationAsync({
+      identifier: notifId,
       content: {
         title,
         body,
+        data: notifData(userId),
         ...androidNotificationContent(),
       },
       trigger: Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL_ID } : null,
@@ -207,11 +259,10 @@ export async function notifyBudgetWarning(
       title,
       body,
       kind: 'budget',
-      id: `budget:${opts?.userId ?? 'local'}:${period}:${periodKey}:${tier}`,
+      id: notifId,
+      userId,
     });
-    if (opts?.userId) {
-      await AsyncStorage.setItem(budgetAlertStorageKey(opts.userId, tier, `${period}:${periodKey}`), '1');
-    }
+    await AsyncStorage.setItem(key, '1');
   } catch {
     // Local notifications may be unavailable; keep UI usable.
   }
@@ -238,20 +289,31 @@ function nextBillingDate(dayOfMonth: number, from = new Date()): Date {
  */
 export async function refreshMoneyReminders(userId: string) {
   if (Platform.OS === 'web') return;
+  if (!userId || isGuestUserId(userId) || isGuest()) return;
   try {
     const ok = await ensureNotificationPermissions({ offerSettings: false });
     if (!ok) return;
 
-    // Clear previous due reminders (keep daily / ad-hoc budget alerts).
+    // Clear previous due reminders for this device (rebuilt below for this account only).
     const { getAllScheduledNotificationsAsync } = await import(
       'expo-notifications/build/getAllScheduledNotificationsAsync'
     );
     const existing = await getAllScheduledNotificationsAsync();
     const cancelIds = existing
       .map((n) => n.identifier)
-      .filter((id) => id.startsWith(SUB_PREFIX) || (id.startsWith(LOAN_PREFIX) && !id.endsWith(':overdue')));
+      .filter(
+        (id) =>
+          id.startsWith(SUB_PREFIX) ||
+          id.startsWith(LOAN_PREFIX) ||
+          id.startsWith(DAILY_PREFIX) ||
+          id === LEGACY_DAILY_ID
+      );
+    // Cancel all money dues + every account's daily — only the active user is re-armed below.
     await Promise.all(cancelIds.map((id) => cancelScheduledNotificationAsync(id).catch(() => undefined)));
-    const scheduledIds = new Set(existing.map((n) => n.identifier).filter((id) => !cancelIds.includes(id)));
+    const cancelSet = new Set(cancelIds);
+    const scheduledIds = new Set(
+      existing.map((n) => n.identifier).filter((id) => !cancelSet.has(id))
+    );
 
     const [rules, loans] = await Promise.all([
       listRecurring().catch(() => []),
@@ -261,7 +323,10 @@ export async function refreshMoneyReminders(userId: string) {
     const today = startOfDay(new Date());
     const horizon = addDays(today, 3);
 
-    const activeSubs = rules.filter((r) => r.active && r.is_subscription);
+    const thisMonth = monthKey(today);
+    const activeSubs = rules.filter(
+      (r) => r.active && r.is_subscription && r.last_generated_month !== thisMonth
+    );
     for (const rule of activeSubs) {
       const due = nextBillingDate(rule.day_of_month, today);
       if (due > horizon) continue;
@@ -276,7 +341,8 @@ export async function refreshMoneyReminders(userId: string) {
         identifier: subId,
         content: {
           title: 'Subscription due',
-          body: `${rule.title} bills today.`,
+          body: `${rule.title} is expected around today. Bank alerts will mark it paid.`,
+          data: notifData(userId),
           ...androidNotificationContent(),
         },
         trigger: {
@@ -309,6 +375,7 @@ export async function refreshMoneyReminders(userId: string) {
             content: {
               title: 'Loan due tomorrow',
               body,
+              data: notifData(userId),
               ...androidNotificationContent(),
             },
             trigger: {
@@ -334,6 +401,7 @@ export async function refreshMoneyReminders(userId: string) {
                 loan.direction === 'lent'
                   ? `${loan.person_name} owes you ${total} — due today.`
                   : `You owe ${loan.person_name} ${total} — due today.`,
+              data: notifData(userId),
               ...androidNotificationContent(),
             },
             trigger: {
@@ -359,6 +427,7 @@ export async function refreshMoneyReminders(userId: string) {
           content: {
             title: overdueTitle,
             body: overdueBody,
+            data: notifData(userId),
             ...androidNotificationContent(),
           },
           trigger: {
@@ -372,6 +441,7 @@ export async function refreshMoneyReminders(userId: string) {
           title: overdueTitle,
           body: overdueBody,
           kind: 'loan',
+          userId,
         }).catch(() => undefined);
         await AsyncStorage.setItem(sentKey, '1').catch(() => undefined);
         scheduledIds.add(overdueId);

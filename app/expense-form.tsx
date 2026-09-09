@@ -1,3 +1,4 @@
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as ImagePicker from 'expo-image-picker';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
@@ -27,7 +28,7 @@ import {
 } from '@/components/ui';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
-import { isAccountLifecycleCategory, isBalanceAdjustmentCategory, isIncomeOnlyCategory, isLoanLedgerCategory, BANK_FEE } from '@/constants/Categories';
+import { isAccountLifecycleCategory, isBalanceAdjustmentCategory, isIncomeOnlyCategory, isLoanLedgerCategory } from '@/constants/Categories';
 import { useColorScheme } from '@/components/useColorScheme';
 import { getAccount, listAccounts, preferredSpendAccountId, roundMoney } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
@@ -41,6 +42,8 @@ import {
   validateExpenseInput,
 } from '@/lib/expenses';
 import { friendlyDbError } from '@/lib/profiles';
+import { enqueueReceipt } from '@/lib/offline';
+import { isLocalReceiptPath, persistReceiptLocally, receiptDisplayUri } from '@/lib/receipts';
 import { paramString, safeGoBack, showMessage } from '@/lib/uiFeedback';
 import { supabase } from '@/lib/supabase';
 import type { TxType } from '@/types/expense';
@@ -55,16 +58,13 @@ export default function ExpenseFormScreen() {
   const params = useLocalSearchParams<{
     id?: string | string[];
     type?: string | string[];
-    purpose?: string | string[];
     account?: string | string[];
     amount?: string | string[];
   }>();
   const editingId = paramString(params.id);
   const typeParam = paramString(params.type);
-  const purposeParam = paramString(params.purpose);
   const accountParam = paramString(params.account);
   const amountParam = paramString(params.amount);
-  const feeOnlyPurpose = purposeParam === 'fee';
   const initialType: TxType =
     typeParam === 'income' ? 'income' : typeParam === 'expense' ? 'expense' : 'expense';
 
@@ -72,10 +72,8 @@ export default function ExpenseFormScreen() {
   const [amount, setAmount] = useState(amountParam ?? '');
   const [feeAmount, setFeeAmount] = useState('');
   const [taxAmount, setTaxAmount] = useState('');
-  const [category, setCategory] = useState(
-    feeOnlyPurpose ? BANK_FEE : initialType === 'income' ? 'Salary' : 'Food'
-  );
-  const [note, setNote] = useState(feeOnlyPurpose ? 'Bank fee' : '');
+  const [category, setCategory] = useState(initialType === 'income' ? 'Salary' : 'Food');
+  const [note, setNote] = useState('');
   const [spentAt, setSpentAt] = useState(toDateInputValue(new Date()));
   const [spentTime, setSpentTime] = useState(nowTimeValue());
   const [accountId, setAccountId] = useState<string | null>(accountParam || null);
@@ -93,6 +91,7 @@ export default function ExpenseFormScreen() {
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [linkedLoanId, setLinkedLoanId] = useState<string | null>(null);
   const [moreDetails, setMoreDetails] = useState(Boolean(editingId));
+  const [typeMenuOpen, setTypeMenuOpen] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -175,13 +174,17 @@ export default function ExpenseFormScreen() {
         setReceiptPath(expense.receipt_path ?? null);
         setLinkedLoanId(expense.loan_id ?? null);
         if (expense.receipt_path) {
-          const { data, error: signedError } = await supabase.storage
-            .from('receipts')
-            .createSignedUrl(expense.receipt_path, 60 * 60);
-          if (!signedError && data?.signedUrl) {
-            setReceiptUri(data.signedUrl);
+          if (isLocalReceiptPath(expense.receipt_path)) {
+            setReceiptUri(receiptDisplayUri(expense.receipt_path));
           } else {
-            setReceiptUri(null);
+            const { data, error: signedError } = await supabase.storage
+              .from('receipts')
+              .createSignedUrl(expense.receipt_path, 60 * 60);
+            if (!signedError && data?.signedUrl) {
+              setReceiptUri(data.signedUrl);
+            } else {
+              setReceiptUri(null);
+            }
           }
           setReceiptDirty(false);
         } else {
@@ -227,19 +230,6 @@ export default function ExpenseFormScreen() {
     }
   }
 
-  async function uploadReceipt(userId: string, uri: string): Promise<string> {
-    const ext = uri.split('.').pop()?.split('?')[0] || 'jpg';
-    const path = `${userId}/${Date.now()}.${ext}`;
-    const response = await fetch(uri);
-    const blob = await response.blob();
-    const { error: uploadError } = await supabase.storage.from('receipts').upload(path, blob, {
-      contentType: blob.type || 'image/jpeg',
-      upsert: false,
-    });
-    if (uploadError) throw new Error(uploadError.message);
-    return path;
-  }
-
   async function onSave() {
     setError(null);
     if (isLockedRecord) {
@@ -281,13 +271,13 @@ export default function ExpenseFormScreen() {
     try {
       let finalReceiptPath = receiptPath;
       if (!isGuest && receiptDirty && receiptUri) {
-        finalReceiptPath = await uploadReceipt(user.id, receiptUri);
+        finalReceiptPath = await persistReceiptLocally(user.id, receiptUri);
       }
 
       const payload = {
         amount: Number(amount),
         fee_amount: extra,
-        category: feeOnlyPurpose ? BANK_FEE : category,
+        category,
         note: tax > 0 ? `${note.trim() ? `${note.trim()} · ` : ''}Tax ${tax}` : note,
         spent_at: spentAt,
         spent_time: spentTime,
@@ -300,10 +290,13 @@ export default function ExpenseFormScreen() {
 
       if (editingId) {
         await updateExpense(editingId, payload);
+        if (finalReceiptPath && isLocalReceiptPath(finalReceiptPath)) {
+          await enqueueReceipt(editingId, finalReceiptPath, user.id);
+        }
       } else {
         const created = await createExpense(user.id, payload);
-        if (created.id.startsWith('local-')) {
-          showMessage('Saved on this phone', 'It will upload in the background when you’re online.');
+        if (finalReceiptPath && isLocalReceiptPath(finalReceiptPath)) {
+          await enqueueReceipt(created.id, finalReceiptPath, user.id);
         }
       }
       safeGoBack();
@@ -345,41 +338,69 @@ export default function ExpenseFormScreen() {
       : isTransferRecord
         ? 'Transfer'
         : 'Edit transaction'
-    : feeOnlyPurpose
-      ? 'Bank fee'
-      : txType === 'income'
-        ? 'Add income'
-        : 'Add expense';
+    : txType === 'income'
+      ? 'Add income'
+      : 'Add expense';
 
   return (
     <>
       <Stack.Screen options={{ title }} />
       <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
-          {!editingId && !feeOnlyPurpose ? (
-            <View style={styles.typeRow}>
-              {(['expense', 'income'] as const).map((t) => {
-                const active = txType === t;
-                return (
-                  <Pressable
-                    key={t}
-                    onPress={() => {
-                      setTxType(t);
-                      if (t === 'income') setCategory('Salary');
-                      else if (isIncomeOnlyCategory(category)) setCategory('Food');
-                    }}
-                    style={[
-                      styles.typeChip,
-                      {
-                        backgroundColor: active ? colors.primary : colors.card,
-                        borderColor: active ? colors.primary : colors.border,
-                      },
-                    ]}>
-                    <Text style={{ color: active ? '#fff' : colors.text, fontWeight: '700' }}>
-                      {t === 'expense' ? 'Expense' : 'Income'}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+          {!editingId ? (
+            <View style={styles.typeBlock}>
+              <View style={styles.typeRow}>
+                <Pressable
+                  onPress={() => setTypeMenuOpen(false)}
+                  style={[
+                    styles.typeChip,
+                    {
+                      backgroundColor: colors.primary,
+                      borderColor: colors.primary,
+                    },
+                  ]}>
+                  <Text style={{ color: '#fff', fontWeight: '700' }}>
+                    {txType === 'income' ? 'Income' : 'Expense'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Switch expense or income"
+                  onPress={() => setTypeMenuOpen((v) => !v)}
+                  style={[
+                    styles.typeMenuBtn,
+                    {
+                      backgroundColor: colors.card,
+                      borderColor: colors.border,
+                    },
+                  ]}>
+                  <FontAwesome
+                    name={typeMenuOpen ? 'chevron-up' : 'chevron-down'}
+                    size={14}
+                    color={colors.text}
+                  />
+                </Pressable>
+              </View>
+              {typeMenuOpen ? (
+                <Pressable
+                  onPress={() => {
+                    const next = txType === 'income' ? 'expense' : 'income';
+                    setTxType(next);
+                    if (next === 'income') setCategory('Salary');
+                    else if (isIncomeOnlyCategory(category)) setCategory('Food');
+                    setTypeMenuOpen(false);
+                  }}
+                  style={[
+                    styles.typeAltChip,
+                    {
+                      backgroundColor: colors.card,
+                      borderColor: colors.border,
+                    },
+                  ]}>
+                  <Text style={{ color: colors.text, fontWeight: '700' }}>
+                    {txType === 'income' ? 'Expense' : 'Income'}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           ) : null}
 
@@ -399,13 +420,7 @@ export default function ExpenseFormScreen() {
             </Text>
           ) : null}
 
-          {feeOnlyPurpose ? (
-            <Text style={{ color: colors.textMuted, marginBottom: 14, lineHeight: 20 }}>
-              Record money the bank kept — a fee or tax that did not go to another person or wallet.
-            </Text>
-          ) : null}
-
-          <Label>{feeOnlyPurpose ? 'Fee or tax amount' : 'Amount'}</Label>
+          <Label>Amount</Label>
           <Field
             value={amount}
             onChangeText={setAmount}
@@ -426,7 +441,7 @@ export default function ExpenseFormScreen() {
           </View>
           )}
 
-          {isLockedRecord || feeOnlyPurpose ? null : (
+          {isLockedRecord ? null : (
             <>
               <Label>Bank fee (optional)</Label>
               <Field
@@ -442,13 +457,13 @@ export default function ExpenseFormScreen() {
                 keyboardType="decimal-pad"
                 placeholder="0"
               />
-              <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: -8, marginBottom: 12, lineHeight: 17 }}>
+              <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 4, marginBottom: 12, lineHeight: 17 }}>
                 {txType === 'income'
                   ? 'What they sent, minus fee and tax, is what lands in your wallet.'
                   : 'Extra charged by the bank. It does not go to the other person.'}
               </Text>
               {Number(amount) > 0 ? (
-                <Text style={{ color: colors.text, fontWeight: '700', marginTop: -4, marginBottom: 12 }}>
+                <Text style={{ color: colors.text, fontWeight: '700', marginTop: 8, marginBottom: 12 }}>
                   {txType === 'income'
                     ? `Arrives in wallet: ${formatMoney(
                         Math.max(0, Number(amount) - Number(feeAmount || '0') - Number(taxAmount || '0'))
@@ -462,7 +477,7 @@ export default function ExpenseFormScreen() {
           )}
 
           <Label>Category</Label>
-          {isLockedRecord || feeOnlyPurpose ? (
+          {isLockedRecord ? (
             <Text style={{ color: colors.text, fontWeight: '700', marginBottom: 14 }}>{category}</Text>
           ) : (
             <CategoryPicker value={category} onChange={setCategory} type={txType === 'income' ? 'income' : 'expense'} />
@@ -514,7 +529,7 @@ export default function ExpenseFormScreen() {
                 })}
               </View>
               {accounts.find((a) => a.id === accountId)?.is_savings ? (
-                <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: -8, marginBottom: 12, lineHeight: 17 }}>
+                <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 4, marginBottom: 12, lineHeight: 17 }}>
                   {txType === 'income'
                     ? 'This income will land in savings.'
                     : 'This spends from savings. Prefer a transfer out if you are moving money to spend.'}
@@ -538,19 +553,11 @@ export default function ExpenseFormScreen() {
           )}
 
           <ErrorText message={error} />
-          {isLockedRecord ? null : (
-            <PrimaryButton
-              label={editingId ? 'Save changes' : txType === 'income' ? 'Add income' : 'Add expense'}
-              onPress={onSave}
-              loading={saving}
-              gradient
-            />
-          )}
 
           <Pressable
             onPress={() => setMoreDetails((v) => !v)}
             accessibilityRole="button"
-            style={{ paddingVertical: 14, marginBottom: 4 }}>
+            style={{ paddingVertical: 10, marginBottom: 8 }}>
             <Text style={{ color: colors.text, fontWeight: '800' }}>
               {moreDetails ? 'Hide extra details' : 'More details'}
             </Text>
@@ -561,85 +568,98 @@ export default function ExpenseFormScreen() {
 
           {moreDetails ? (
             <>
-          <Label>
-            {txType === 'income' ? 'Sender name (optional)' : 'Receiver name (optional)'}
-          </Label>
-          <Field
-            value={counterpartyName}
-            onChangeText={setCounterpartyName}
-            placeholder="e.g. Ahmad"
-            autoCapitalize="words"
-            editable={!isLockedRecord}
-          />
+              <Label>
+                {txType === 'income' ? 'Sender name (optional)' : 'Receiver name (optional)'}
+              </Label>
+              <Field
+                value={counterpartyName}
+                onChangeText={setCounterpartyName}
+                placeholder="e.g. Ahmad"
+                autoCapitalize="words"
+                editable={!isLockedRecord}
+              />
 
-          <Label>
-            {txType === 'income' ? 'Sender bank / wallet (optional)' : 'Receiver bank / wallet (optional)'}
-          </Label>
-          <Pressable
-            onPress={() => {
-              if (!isLockedRecord) setBankPickerOpen(true);
-            }}
-            style={[
-              styles.bankField,
-              { borderColor: colors.border, backgroundColor: colors.card },
-            ]}>
-            <View style={styles.bankFieldLeft}>
-              {counterpartyBank ? (
-                <AccountIcon name={counterpartyBank} kind="bank" size={28} />
-              ) : null}
-              <Text
-                style={{
-                  color: counterpartyBank ? colors.text : colors.textMuted,
-                  fontSize: 16,
-                  fontWeight: '600',
-                  flex: 1,
+              <Label>
+                {txType === 'income'
+                  ? 'Sender bank / wallet (optional)'
+                  : 'Receiver bank / wallet (optional)'}
+              </Label>
+              <Pressable
+                onPress={() => {
+                  if (!isLockedRecord) setBankPickerOpen(true);
                 }}
-                numberOfLines={1}>
-                {counterpartyBank || 'Select bank or wallet'}
-              </Text>
-            </View>
-            <Text style={{ color: colors.primary, fontWeight: '700' }}>
-              {counterpartyBank ? 'Change' : 'Choose'}
-            </Text>
-          </Pressable>
+                style={[
+                  styles.bankField,
+                  { borderColor: colors.border, backgroundColor: colors.card },
+                ]}>
+                <View style={styles.bankFieldLeft}>
+                  {counterpartyBank ? (
+                    <AccountIcon name={counterpartyBank} kind="bank" size={28} />
+                  ) : null}
+                  <Text
+                    style={{
+                      color: counterpartyBank ? colors.text : colors.textMuted,
+                      fontSize: 16,
+                      fontWeight: '600',
+                      flex: 1,
+                    }}
+                    numberOfLines={1}>
+                    {counterpartyBank || 'Select bank or wallet'}
+                  </Text>
+                </View>
+                <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                  {counterpartyBank ? 'Change' : 'Choose'}
+                </Text>
+              </Pressable>
 
-          <CalendarField
-            value={spentAt}
-            onChange={isLockedRecord ? () => undefined : setSpentAt}
-            maxDate={toDateInputValue(new Date())}
-          />
-          <TimeField
-            value={spentTime}
-            onChange={isLockedRecord ? () => undefined : setSpentTime}
-          />
+              <CalendarField
+                value={spentAt}
+                onChange={isLockedRecord ? () => undefined : setSpentAt}
+                maxDate={toDateInputValue(new Date())}
+              />
+              <TimeField
+                value={spentTime}
+                onChange={isLockedRecord ? () => undefined : setSpentTime}
+              />
 
-          <Label>Note (optional)</Label>
-          <Field
-            value={note}
-            onChangeText={setNote}
-            placeholder="e.g. groceries, salary"
-            multiline
-            editable={!isLockedRecord}
-            style={{ minHeight: 80, textAlignVertical: 'top' }}
-          />
+              <Label>Note (optional)</Label>
+              <Field
+                value={note}
+                onChangeText={setNote}
+                placeholder="e.g. groceries, salary"
+                multiline
+                editable={!isLockedRecord}
+                style={{ minHeight: 80, textAlignVertical: 'top' }}
+              />
 
-          {isLockedRecord || isGuest ? null : (
-            <>
-              <Label>Receipt (optional)</Label>
-              <PrimaryButton label="Pick image" variant="ghost" onPress={pickReceipt} />
+              {isLockedRecord || isGuest ? null : (
+                <>
+                  <Label>Receipt (optional)</Label>
+                  <PrimaryButton label="Pick image" variant="ghost" onPress={pickReceipt} />
+                </>
+              )}
+              {receiptUri ? (
+                <Image
+                  source={{ uri: receiptUri }}
+                  style={styles.receiptPreview}
+                  resizeMode="cover"
+                />
+              ) : receiptPath ? (
+                <Text style={{ color: colors.textMuted, marginBottom: 8 }}>Receipt attached</Text>
+              ) : null}
             </>
-          )}
-          {receiptUri ? (
-            <Image
-              source={{ uri: receiptUri }}
-              style={styles.receiptPreview}
-              resizeMode="cover"
+          ) : null}
+
+          {isLockedRecord ? null : (
+            <PrimaryButton
+              label={
+                editingId ? 'Save changes' : txType === 'income' ? 'Add income' : 'Add expense'
+              }
+              onPress={onSave}
+              loading={saving}
+              gradient
             />
-          ) : receiptPath ? (
-            <Text style={{ color: colors.textMuted, marginBottom: 8 }}>Receipt attached</Text>
-          ) : null}
-            </>
-          ) : null}
+          )}
 
           {isLoanRecord && linkedLoanId ? (
             <PrimaryButton
@@ -680,19 +700,20 @@ export default function ExpenseFormScreen() {
                       ? 'This cannot be undone. Wallet balances stay the same because this transaction has no account.'
                       : 'This cannot be undone. The amount will be reversed on the linked account.'}
             </Text>
-            <PrimaryButton
-              label={deleting ? 'Deleting…' : 'Yes, delete'}
-              variant="danger"
-              onPress={performDelete}
-              loading={deleting}
-            />
-            <View style={{ height: 10 }} />
-            <PrimaryButton
-              label="Cancel"
-              variant="ghost"
-              onPress={() => setConfirmDeleteOpen(false)}
-              disabled={deleting}
-            />
+            <ButtonStack>
+              <PrimaryButton
+                label={deleting ? 'Deleting…' : 'Yes, delete'}
+                variant="danger"
+                onPress={performDelete}
+                loading={deleting}
+              />
+              <PrimaryButton
+                label="Cancel"
+                variant="ghost"
+                onPress={() => setConfirmDeleteOpen(false)}
+                disabled={deleting}
+              />
+            </ButtonStack>
           </View>
         </View>
       </Modal>
@@ -711,7 +732,8 @@ export default function ExpenseFormScreen() {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: 20, paddingBottom: 40 },
-  typeRow: { flexDirection: 'row', gap: 8, marginBottom: 16 },
+  typeBlock: { marginBottom: 16 },
+  typeRow: { flexDirection: 'row', gap: 10 },
   typeChip: {
     flex: 1,
     borderWidth: 1,
@@ -719,7 +741,21 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     alignItems: 'center',
   },
-  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14, marginTop: -8 },
+  typeMenuBtn: {
+    width: 48,
+    borderWidth: 1,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  typeAltChip: {
+    marginTop: 8,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16, marginTop: 0 },
   quickChip: {
     borderWidth: 1,
     borderRadius: 999,
@@ -773,10 +809,10 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   deleteSheet: {
-    borderRadius: 18,
+    borderRadius: 20,
     borderWidth: 1,
-    padding: 20,
+    padding: 24,
   },
-  deleteTitle: { fontSize: 20, fontWeight: '800', marginBottom: 8 },
-  deleteBody: { fontSize: 14, lineHeight: 20, marginBottom: 18 },
+  deleteTitle: { fontSize: 20, fontWeight: '800', marginBottom: 10 },
+  deleteBody: { fontSize: 14, lineHeight: 21, marginBottom: 16 },
 });

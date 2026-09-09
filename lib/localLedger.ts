@@ -68,6 +68,13 @@ export async function peekGuestLedger(): Promise<GuestLedger> {
 export async function clearGuestLedger(): Promise<void> {
   memory = emptyLedger();
   await AsyncStorage.removeItem(STORAGE_KEY);
+  try {
+    const { clearDeviceGuestMemory } = await import('@/lib/deviceLedger');
+    clearDeviceGuestMemory();
+    await AsyncStorage.removeItem('expense_tracker_guest_extras_v1');
+  } catch {
+    // optional extras cleanup
+  }
 }
 
 export async function initGuestLedger(): Promise<GuestLedger> {

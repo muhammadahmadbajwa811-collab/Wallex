@@ -11,7 +11,7 @@ import * as SplashScreen from 'expo-splash-screen';
 
 import { useAuth } from '@/lib/auth';
 
-const CORAL = '#FF6B5B';
+const CORAL = '#FF5B3D';
 const TICK_WIDTH = 196;
 const TICK_HEIGHT = Math.round((TICK_WIDTH * 424) / 512);
 const DRAW_MS = 900;
@@ -89,7 +89,7 @@ export function LaunchSplash({ onDone }: Props) {
       <View style={styles.stage}>
         <Animated.View style={[styles.clip, clipStyle]}>
           <Image
-            source={require('../assets/images/splash-tick.png')}
+            source={require('../assets/images/splash-tick.webp')}
             style={styles.tick}
             resizeMode="contain"
           />

@@ -79,7 +79,8 @@ export function CurrencyPickerModal({ visible, selected, onClose, onSelect }: Pr
           <FlatList
             data={filtered}
             keyExtractor={(item) => item.code}
-            keyboardShouldPersistTaps="handled"
+            keyboardShouldPersistTaps="always"
+            keyboardDismissMode="none"
             style={styles.list}
             contentContainerStyle={styles.listContent}
             ListEmptyComponent={

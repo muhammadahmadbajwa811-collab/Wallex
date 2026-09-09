@@ -15,13 +15,21 @@ import { ModalHeaderBack } from '@/components/ModalHeaderBack';
 import { ToastHost } from '@/components/ToastHost';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
+import { resolveAppTextStyle } from '@/constants/Typography';
+import { applyAppFont } from '@/lib/applyAppFont';
+import { applyKeyboardScrollDefaults } from '@/lib/applyKeyboardScrollDefaults';
 import { AuthProvider } from '@/lib/auth';
 import { CurrencyProvider } from '@/lib/currency';
+import { LanguageProvider, useLanguage } from '@/lib/i18n';
 import { consumeLaunchSplash } from '@/lib/launchSplash';
 import { ThemeModeProvider } from '@/lib/theme';
 import { WeekStartProvider } from '@/lib/weekStart';
 
 export { ErrorBoundary } from 'expo-router';
+
+// Keep a second call for safety if entry ever bypasses index.js.
+applyAppFont();
+applyKeyboardScrollDefaults();
 
 if (Platform.OS !== 'web') {
   SplashScreen.preventAutoHideAsync().catch(() => undefined);
@@ -30,6 +38,7 @@ if (Platform.OS !== 'web') {
 export default function RootLayout() {
   const [loaded, error] = useFonts({
     ...FontAwesome.font,
+    Pacifico: require('../assets/fonts/Pacifico-Regular.ttf'),
   });
   const [showLaunch, setShowLaunch] = useState(() => consumeLaunchSplash());
 
@@ -55,46 +64,83 @@ export default function RootLayout() {
 
   return (
     <AuthProvider>
-      <ThemeModeProvider>
-        <WeekStartProvider>
-          <CurrencyProvider>
-            <RootLayoutNav launchActive={showLaunch} />
-            {showLaunch ? <LaunchSplash onDone={() => setShowLaunch(false)} /> : null}
-          </CurrencyProvider>
-        </WeekStartProvider>
-      </ThemeModeProvider>
+      <LanguageProvider>
+        <ThemeModeProvider>
+          <WeekStartProvider>
+            <CurrencyProvider>
+              <RootLayoutNav launchActive={showLaunch} />
+              {showLaunch ? <LaunchSplash onDone={() => setShowLaunch(false)} /> : null}
+            </CurrencyProvider>
+          </WeekStartProvider>
+        </ThemeModeProvider>
+      </LanguageProvider>
     </AuthProvider>
   );
 }
 
-const modalScreens = [
-  { name: 'expense-form', title: 'Transaction' },
-  { name: 'account-form', title: 'Account' },
-  { name: 'loan-form', title: 'Loan' },
-  { name: 'transfer-form', title: 'Transfer' },
-  { name: 'onboarding', title: 'Welcome' },
-  { name: 'search', title: 'Search' },
-  { name: 'notifications', title: 'Notifications' },
-  { name: 'budget-form', title: 'Budget' },
-  { name: 'recurring-form', title: 'Recurring' },
-  { name: 'goals', title: 'Goals' },
-  { name: 'goal-form', title: 'New goal' },
-  { name: 'tasks', title: 'Tasks' },
-  { name: 'task-form', title: 'New task' },
-  { name: 'subscriptions', title: 'Subscriptions' },
-  { name: 'categories', title: 'Categories' },
-  { name: 'profile', title: 'Profile' },
-  { name: 'profile-name', title: 'Update name' },
-  { name: 'app-lock', title: 'App lock' },
-  { name: 'change-password', title: 'Change password' },
-  { name: 'welcome', title: 'Welcome' },
-] as const;
+type ModalScreen = { name: string; titleKey: string; titleFallback: string };
 
-const HERO_BACK_SCREENS = new Set(['goals', 'tasks', 'subscriptions']);
+const modalScreens: ModalScreen[] = [
+  { name: 'expense-form', titleKey: 'screens.transaction', titleFallback: 'Transaction' },
+  { name: 'transaction-detail', titleKey: 'screens.transaction', titleFallback: 'Transaction' },
+  { name: 'account-form', titleKey: 'screens.account', titleFallback: 'Account' },
+  { name: 'loan-form', titleKey: 'screens.loan', titleFallback: 'Loan' },
+  { name: 'transfer-form', titleKey: 'screens.transfer', titleFallback: 'Transfer' },
+  { name: 'onboarding', titleKey: 'screens.welcome', titleFallback: 'Welcome' },
+  { name: 'search', titleKey: 'screens.search', titleFallback: 'Search' },
+  { name: 'search-results', titleKey: 'screens.search', titleFallback: 'Results' },
+  { name: 'notifications', titleKey: 'screens.notifications', titleFallback: 'Notifications' },
+  { name: 'budget-form', titleKey: 'screens.goals', titleFallback: 'Budget' },
+  { name: 'recurring-form', titleKey: 'screens.recurring', titleFallback: 'Recurring' },
+  { name: 'goals', titleKey: 'screens.goals', titleFallback: 'Goals' },
+  { name: 'goal-form', titleKey: 'screens.goals', titleFallback: 'New goal' },
+  { name: 'tasks', titleKey: 'screens.tasks', titleFallback: 'Tasks' },
+  { name: 'task-form', titleKey: 'screens.tasks', titleFallback: 'New task' },
+  { name: 'subscriptions', titleKey: 'screens.subscriptions', titleFallback: 'Subscriptions' },
+  { name: 'categories', titleKey: 'screens.categories', titleFallback: 'Categories' },
+  { name: 'profile', titleKey: 'screens.profile', titleFallback: 'Profile' },
+  { name: 'profile-name', titleKey: 'screens.profile', titleFallback: 'Update name' },
+  { name: 'app-lock', titleKey: 'screens.appLock', titleFallback: 'App lock' },
+  { name: 'change-password', titleKey: 'screens.changePassword', titleFallback: 'Change password' },
+  { name: 'account-activity', titleKey: 'wallet.activity', titleFallback: 'Activity' },
+  { name: 'transactions', titleKey: 'stats.transactions', titleFallback: 'Transactions' },
+  { name: 'welcome', titleKey: 'screens.welcome', titleFallback: 'Welcome' },
+  { name: 'transaction-capture', titleKey: 'capture.title', titleFallback: 'Transaction capture' },
+  { name: 'balance-checks', titleKey: 'balance.title', titleFallback: 'Balance checks' },
+  { name: 'blocked-keywords', titleKey: 'settings.blockedKeywords', titleFallback: 'Blocked keywords' },
+  { name: 'capture-keywords', titleKey: 'settings.captureKeywords', titleFallback: 'Categories / Keywords' },
+  { name: 'capture-keyword-detail', titleKey: 'settings.captureKeywords', titleFallback: 'Keywords' },
+  { name: 'help-centre', titleKey: 'help.title', titleFallback: 'Help centre' },
+  { name: 'privacy-policy', titleKey: 'privacy.title', titleFallback: 'Privacy policy' },
+  { name: 'erase-data', titleKey: 'erase.title', titleFallback: 'Erase data' },
+  { name: 'language', titleKey: 'screens.language', titleFallback: 'Language' },
+  { name: 'storage', titleKey: 'screens.storage', titleFallback: 'Storage' },
+];
+
+const HERO_BACK_SCREENS = new Set([
+  'goals',
+  'tasks',
+  'subscriptions',
+  'transaction-capture',
+  'transaction-detail',
+  'balance-checks',
+  'blocked-keywords',
+  'capture-keywords',
+  'capture-keyword-detail',
+  'help-centre',
+  'privacy-policy',
+  'erase-data',
+  'language',
+  'storage',
+  'search-results',
+  'account-activity',
+  'transactions',
+]);
 
 function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme];
+  const { t } = useLanguage();
 
   const navTheme =
     colorScheme === 'dark'
@@ -126,7 +172,16 @@ function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
       <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
       <AuthGate>
         <AppLockGate deferPrompt={launchActive}>
-          <Stack screenOptions={{ headerShown: false }}>
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              headerTitleStyle: resolveAppTextStyle({
+                fontWeight: '700',
+              }),
+              headerBackTitleStyle: resolveAppTextStyle({
+                fontWeight: '500',
+              }),
+            }}>
             <Stack.Screen name="index" />
             <Stack.Screen name="(auth)" />
             <Stack.Screen name="(tabs)" />
@@ -141,7 +196,7 @@ function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
                   options={{
                     presentation: isOnboarding || isWelcome ? 'fullScreenModal' : 'modal',
                     headerShown: !useHeroBack && !isOnboarding && !isWelcome,
-                    title: screen.title,
+                    title: t(screen.titleKey, screen.titleFallback),
                     headerBackTitle: '',
                     headerBackVisible: false,
                     headerTitleAlign: 'center',

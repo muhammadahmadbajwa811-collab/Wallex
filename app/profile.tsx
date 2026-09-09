@@ -20,32 +20,27 @@ import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
 import { exportAllUserData } from '@/lib/export';
 import {
+  authPictureUrl,
   deleteOwnAccount,
   ensureProfile,
   friendlyDbError,
-  getAvatarSignedUrl,
+  peekCachedAvatarUrl,
+  resolveAvatarDisplayUrl,
   updateProfile,
   uploadAvatar,
 } from '@/lib/profiles';
 import { supabase } from '@/lib/supabase';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
+import { useLanguage } from '@/lib/i18n';
 
 function initialsFrom(name: string, email?: string | null) {
   const source = name.trim() || email?.split('@')[0] || '?';
   return source.charAt(0).toUpperCase();
 }
 
-function authProviderLabel(user: { app_metadata?: { provider?: string }; identities?: { provider: string }[] } | null) {
-  const provider =
-    user?.app_metadata?.provider ||
-    user?.identities?.[0]?.provider ||
-    'email';
-  if (provider === 'google') return 'Signed in with Google';
-  return 'Signed in with Email';
-}
-
 export default function ProfileScreen() {
   const colors = Colors[useColorScheme()];
+  const { t } = useLanguage();
   const { user, signOut, isGuest } = useAuth();
   const { currency } = useCurrency();
   const router = useRouter();
@@ -71,11 +66,24 @@ export default function ProfileScreen() {
       setDisplayName(profile?.display_name?.trim() ?? '');
       setPhone(profile?.phone?.trim() ?? '');
       setAge(profile?.age != null ? String(profile.age) : '');
-      const url = await getAvatarSignedUrl(profile?.avatar_path);
-      setAvatarUrl(url);
+      const avatarPath = profile?.avatar_path ?? null;
+      const oauthPic = authPictureUrl(user.user_metadata as Record<string, unknown>);
+      if (avatarPath) {
+        const cached = peekCachedAvatarUrl(avatarPath);
+        if (cached) setAvatarUrl(cached);
+      } else if (oauthPic) {
+        setAvatarUrl(oauthPic);
+      }
+      const url = await resolveAvatarDisplayUrl({
+        avatarPath,
+        authMeta: user.user_metadata as Record<string, unknown>,
+        userId: user.id,
+      });
+      if (url) setAvatarUrl(url);
+      else if (!avatarPath && !oauthPic) setAvatarUrl(null);
     } catch {
       setDisplayName('');
-      setAvatarUrl(null);
+      // Don't wipe a visible avatar on a transient load failure.
     }
     if (user.created_at) {
       try {
@@ -140,12 +148,19 @@ export default function ProfileScreen() {
       aspect: [1, 1],
     });
     if (result.canceled || !result.assets[0]?.uri) return;
+    const picked = result.assets[0].uri;
+    setAvatarUrl(picked);
     try {
-      await uploadAvatar(user.id, result.assets[0].uri);
-      await load();
+      const path = await uploadAvatar(user.id, picked);
+      const url = await resolveAvatarDisplayUrl({
+        avatarPath: path,
+        authMeta: user.user_metadata as Record<string, unknown>,
+      });
+      if (url) setAvatarUrl(url);
       showMessage('Saved', 'Profile photo updated.');
     } catch (err) {
       showMessage('Error', friendlyDbError(err));
+      await load();
     }
   }
 
@@ -204,9 +219,9 @@ export default function ProfileScreen() {
     if (!ok2) return;
     setDeleting(true);
     try {
-      await deleteOwnAccount();
+      await deleteOwnAccount(user?.id);
       await signOut();
-      showMessage('Account deleted', 'Your account and data were removed.');
+      showMessage('Account deleted', 'Your account and data were removed. That email cannot sign in again.');
     } catch (err) {
       showMessage('Error', friendlyDbError(err));
     } finally {
@@ -218,13 +233,20 @@ export default function ProfileScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: 'Profile' }} />
+      <Stack.Screen options={{ title: t('profile.title') }} />
       <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
         <View style={styles.inner}>
           <Card style={styles.heroCard}>
-            <Pressable onPress={onPickPhoto} style={styles.avatarWrap} accessibilityLabel="Change photo">
+            <Pressable onPress={onPickPhoto} style={styles.avatarWrap} accessibilityLabel={t('onboarding.changePhoto')}>
               {avatarUrl ? (
-                <Image source={{ uri: avatarUrl }} style={styles.avatarImage} />
+                <Image
+                  source={{ uri: avatarUrl }}
+                  style={styles.avatarImage}
+                  onError={() => {
+                    const fallback = authPictureUrl(user?.user_metadata as Record<string, unknown>);
+                    if (fallback && fallback !== avatarUrl) setAvatarUrl(fallback);
+                  }}
+                />
               ) : (
                 <View style={[styles.avatar, { backgroundColor: colors.primary }]}>
                   <Text style={styles.avatarText}>{initials}</Text>
@@ -235,24 +257,29 @@ export default function ProfileScreen() {
               </View>
             </Pressable>
             <Text style={[styles.name, { color: colors.text }]}>
-              {displayName || 'Your name'}
+              {displayName || t('profile.yourName')}
             </Text>
             <Text style={[styles.email, { color: colors.textMuted }]}>{user?.email ?? '—'}</Text>
             <Text style={[styles.meta, { color: colors.textMuted }]}>
-              {authProviderLabel(user)}
-              {joined ? ` · Joined ${joined}` : ''}
+              {isGoogle ? t('profile.signedInGoogle') : t('profile.signedInEmail')}
+              {joined ? ` · ${t('profile.joined')} ${joined}` : ''}
             </Text>
           </Card>
 
           {!isGuest ? (
             <>
-          <Text style={[styles.section, { color: colors.text }]}>Your details</Text>
+          <Text style={[styles.section, { color: colors.text }]}>{t('profile.section.details')}</Text>
           <Card>
-            <Label>Name</Label>
-            <Field value={displayName} onChangeText={setDisplayName} placeholder="Your name" autoCapitalize="words" />
-            <Label>Email</Label>
+            <Label>{t('profile.name')}</Label>
+            <Field
+              value={displayName}
+              onChangeText={setDisplayName}
+              placeholder={t('onboarding.namePlaceholder')}
+              autoCapitalize="words"
+            />
+            <Label>{t('profile.email')}</Label>
             <Field value={user?.email ?? ''} editable={false} />
-            <Label>Phone</Label>
+            <Label>{t('profile.phone')}</Label>
             <Field
               value={phone}
               onChangeText={setPhone}
@@ -261,11 +288,11 @@ export default function ProfileScreen() {
               autoComplete="tel"
               textContentType="telephoneNumber"
             />
-            <Label>Age (optional)</Label>
+            <Label>{t('profile.age')}</Label>
             <Field
               value={age}
               onChangeText={setAge}
-              placeholder="Optional"
+              placeholder={t('onboarding.optionalPlaceholder')}
               keyboardType="number-pad"
               style={{ marginBottom: 10 }}
             />
@@ -273,29 +300,42 @@ export default function ProfileScreen() {
               <Text style={{ color: colors.danger, marginBottom: 10 }}>{profileError}</Text>
             ) : null}
             <ButtonStack>
-              <PrimaryButton label="Save profile" onPress={onSaveProfile} loading={savingProfile} gradient />
+              <PrimaryButton
+                label={t('profile.save')}
+                onPress={onSaveProfile}
+                loading={savingProfile}
+                gradient
+              />
             </ButtonStack>
           </Card>
             </>
           ) : (
             <Card style={[styles.linkCard, { padding: 14, marginBottom: 8 }]}>
-              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>Guest profile</Text>
-              <Text style={{ color: colors.textMuted, marginTop: 6, marginBottom: 12, lineHeight: 20 }}>
-                Create an account to sync this phone’s data, add a name and photo, and unlock loans.
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>
+                {t('profile.guestTitle')}
               </Text>
-              <PrimaryButton label="Create account" onPress={() => router.push('/(auth)/signup')} gradient />
+              <Text style={{ color: colors.textMuted, marginTop: 6, marginBottom: 12, lineHeight: 20 }}>
+                {t('profile.guestBody')}
+              </Text>
+              <PrimaryButton
+                label={t('guest.createAccount')}
+                onPress={() => router.push('/(auth)/signup')}
+                gradient
+              />
             </Card>
           )}
 
-          <Text style={[styles.section, { color: colors.text }]}>Security</Text>
+          <Text style={[styles.section, { color: colors.text }]}>{t('profile.section.security')}</Text>
           <Card style={styles.linkCard}>
             <Pressable onPress={() => router.push('/app-lock')} style={styles.linkRow}>
-              <Text style={{ color: colors.text, fontWeight: '600' }}>App lock (PIN / fingerprint)</Text>
+              <Text style={{ color: colors.text, fontWeight: '600' }}>{t('profile.appLock')}</Text>
               <Text style={{ color: colors.primary }}>›</Text>
             </Pressable>
             {!isGuest && !isGoogle ? (
               <Pressable onPress={() => router.push('/change-password')} style={styles.linkRow}>
-                <Text style={{ color: colors.text, fontWeight: '600' }}>Change password</Text>
+                <Text style={{ color: colors.text, fontWeight: '600' }}>
+                  {t('profile.changePassword')}
+                </Text>
                 <Text style={{ color: colors.primary }}>›</Text>
               </Pressable>
             ) : null}
@@ -306,7 +346,9 @@ export default function ProfileScreen() {
                 setForgotOpen(true);
               }}
               style={styles.linkRow}>
-              <Text style={{ color: colors.primary, fontWeight: '600' }}>Forgot password</Text>
+              <Text style={{ color: colors.primary, fontWeight: '600' }}>
+                {t('profile.forgotPassword')}
+              </Text>
               <Text style={{ color: colors.primary }}>›</Text>
             </Pressable>
             ) : null}
@@ -314,11 +356,11 @@ export default function ProfileScreen() {
 
           {!isGuest ? (
           <>
-          <Text style={[styles.section, { color: colors.text }]}>Data</Text>
+          <Text style={[styles.section, { color: colors.text }]}>{t('profile.section.data')}</Text>
           <Card style={styles.linkCard}>
             <Pressable onPress={onExport} style={styles.linkRow} disabled={exporting}>
               <Text style={{ color: colors.text, fontWeight: '600' }}>
-                {exporting ? 'Exporting…' : 'Export my data'}
+                {exporting ? t('settings.exporting') : t('profile.export')}
               </Text>
               <Text style={{ color: colors.primary }}>›</Text>
             </Pressable>
@@ -329,14 +371,14 @@ export default function ProfileScreen() {
           <View style={styles.actions}>
             <ButtonStack>
             <PrimaryButton
-              label={isGuest ? 'Leave guest mode' : 'Log out'}
+              label={isGuest ? t('profile.leaveGuest') : t('profile.logOut')}
               variant="danger"
               onPress={onLogout}
               loading={loggingOut}
             />
             {!isGuest ? (
               <PrimaryButton
-                label="Delete account"
+                label={t('profile.deleteAccount')}
                 variant="danger"
                 onPress={onDeleteAccount}
                 loading={deleting}
@@ -392,10 +434,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  name: { fontSize: 22, fontWeight: '800' },
-  email: { marginTop: 4, fontSize: 14 },
+  name: { fontSize: 22, fontWeight: '800', letterSpacing: -0.3 },
+  email: { marginTop: 4, fontSize: 14, fontWeight: '500' },
   meta: { marginTop: 6, fontSize: 12, fontWeight: '600' },
-  section: { marginTop: 22, marginBottom: 10, fontSize: 18, fontWeight: '800' },
+  section: { marginTop: 22, marginBottom: 10, fontSize: 17, fontWeight: '800', letterSpacing: -0.2 },
   linkCard: { paddingVertical: 4, borderRadius: 18 },
   linkRow: {
     flexDirection: 'row',
@@ -411,5 +453,5 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   modalSheet: { borderRadius: 20, padding: 20 },
-  modalTitle: { fontSize: 20, fontWeight: '800', marginBottom: 12 },
+  modalTitle: { fontSize: 20, fontWeight: '800', marginBottom: 12, letterSpacing: -0.2 },
 });

@@ -237,7 +237,7 @@ export default function AccountFormScreen() {
     if (isEdit && editId && !isArchived && corrected != null && roundMoney(corrected) !== roundMoney(originalBalance)) {
       const ok = await confirmAction(
         'Post a balance adjustment?',
-        `This will change ${name} from ${formatMoney(originalBalance)} to ${formatMoney(corrected)}. Use this only when the statement is right and you cannot explain the difference. If a bank took a fee or tax, record a Bank fee instead — adjustments hide the real reason.`,
+        `This will change ${name} from ${formatMoney(originalBalance)} to ${formatMoney(corrected)}. Use this only when the statement is right and you cannot explain the difference.`,
         { confirmLabel: 'Adjust', cancelLabel: 'Cancel' }
       );
       if (!ok) return;
@@ -572,7 +572,7 @@ export default function AccountFormScreen() {
                 <Text style={[styles.hint, { color: colors.textMuted }]}>
                   {isArchived
                     ? 'Restore this account from Wallet before transferring or correcting the balance.'
-                    : 'Leave the field below blank to keep this amount. A correction posts a Balance adjustment. If a bank took a fee or tax, record that as a Bank fee instead — do not hide it here.'}
+                    : 'Leave the field below blank to keep this amount. A correction posts a Balance adjustment.'}
                 </Text>
                 {isArchived ? null : (
                   <>
@@ -583,27 +583,6 @@ export default function AccountFormScreen() {
                       keyboardType="decimal-pad"
                       placeholder="Leave blank to keep current"
                     />
-                    {correctTo.trim() &&
-                    !Number.isNaN(Number(correctTo)) &&
-                    roundMoney(Number(correctTo)) < roundMoney(originalBalance) - 0.001 ? (
-                      <PrimaryButton
-                        label="Record the missing money as a bank fee"
-                        onPress={() => {
-                          if (!editId) return;
-                          const missing = roundMoney(originalBalance - Number(correctTo));
-                          router.push({
-                            pathname: '/expense-form',
-                            params: {
-                              type: 'expense',
-                              purpose: 'fee',
-                              account: editId,
-                              amount: String(missing),
-                            },
-                          });
-                        }}
-                        variant="ghost"
-                      />
-                    ) : null}
                   </>
                 )}
               </>
