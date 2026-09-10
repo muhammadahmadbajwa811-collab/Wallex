@@ -21,7 +21,8 @@ export const STORAGE_MODE_OPTIONS: {
   {
     key: 'local',
     title: 'This phone',
-    subtitle: 'Keep everything on this device. Nothing is uploaded. Works without internet.',
+    subtitle:
+      'Keep everything on this device (nothing uploaded to our servers). If Google Backup is on, Android can restore your data after reinstall.',
   },
   {
     key: 'cloud',

@@ -261,18 +261,37 @@ export default function TransactionDetailScreen() {
 
           <ErrorText message={error} />
 
-          <PrimaryButton
-            label="Edit"
-            onPress={() => router.push(transactionEditScreen(expense))}
-            gradient
-          />
-          <View style={{ height: 8 }} />
-          <PrimaryButton
-            label="Delete"
-            onPress={onDelete}
-            loading={deleting}
-            variant="danger"
-          />
+          {loanTx && expense.loan_id ? (
+            <>
+              <PrimaryButton
+                label="Manage loan"
+                onPress={() =>
+                  router.push({
+                    pathname: '/loan-form',
+                    params: { id: expense.loan_id!, mode: 'edit' },
+                  })
+                }
+                gradient
+              />
+              <View style={{ height: 8 }} />
+              <PrimaryButton label="Go back" onPress={() => safeGoBack()} variant="ghost" />
+            </>
+          ) : (
+            <>
+              <PrimaryButton
+                label="Edit"
+                onPress={() => router.push(transactionEditScreen(expense))}
+                gradient
+              />
+              <View style={{ height: 8 }} />
+              <PrimaryButton
+                label="Delete"
+                onPress={onDelete}
+                loading={deleting}
+                variant="danger"
+              />
+            </>
+          )}
         </View>
       </ScrollView>
     </View>

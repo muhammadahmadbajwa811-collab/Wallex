@@ -1,21 +1,20 @@
 import { useEffect } from 'react';
-import { Dimensions, StyleSheet, View } from 'react-native';
+import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
+  Easing,
   Extrapolation,
   interpolate,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
+  withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
 
 import { AccountAtmCard } from '@/components/AccountAtmCard';
 import type { Account } from '@/constants/Banks';
-
-const SCREEN_W = Dimensions.get('window').width;
-const SWIPE_THRESHOLD = 56;
 
 type Props = {
   accounts: Account[];
@@ -27,9 +26,12 @@ type Props = {
   onLongPress?: (account: Account) => void;
 };
 
+const SPRING = { damping: 22, stiffness: 260, mass: 0.72, overshootClamping: false };
+const SNAP_MS = 240;
+
 /**
- * Deck stack matching the mock: front card slightly tilted,
- * next cards peek behind on the right. Swipe to cycle.
+ * Deck stack: front card slightly tilted, next cards peek behind.
+ * Swipes animate off-screen before the index commits for a smooth handoff.
  */
 export function AccountCardStack({
   accounts,
@@ -40,45 +42,88 @@ export function AccountCardStack({
   onPressMenu,
   onLongPress,
 }: Props) {
-  const cardWidth = Math.min(SCREEN_W - 64, 320);
+  const { width: screenW } = useWindowDimensions();
+  const cardWidth = Math.min(screenW - 64, 320);
   const cardHeight = Math.round(cardWidth * 0.58);
   const dragX = useSharedValue(0);
-  const indexSv = useSharedValue(activeIndex);
+  const locking = useSharedValue(0);
+  const count = accounts.length;
+  const threshold = Math.min(72, cardWidth * 0.22);
 
   useEffect(() => {
-    indexSv.value = activeIndex;
+    // Sync without fighting an in-flight swipe commit.
+    if (locking.value === 1) return;
     dragX.value = 0;
-  }, [activeIndex, accounts.length, dragX, indexSv]);
+  }, [activeIndex, count, dragX, locking]);
 
-  function goTo(next: number) {
-    const clamped = Math.max(0, Math.min(accounts.length - 1, next));
-    if (clamped !== activeIndex) onIndexChange(clamped);
+  function commitIndex(next: number) {
+    const clamped = Math.max(0, Math.min(count - 1, next));
+    onIndexChange(clamped);
   }
 
   const pan = Gesture.Pan()
-    .activeOffsetX([-18, 18])
-    .failOffsetY([-24, 24])
+    .activeOffsetX([-12, 12])
+    .failOffsetY([-28, 28])
     .onUpdate((e) => {
-      dragX.value = e.translationX;
+      if (locking.value === 1) return;
+      const atStart = activeIndex <= 0;
+      const atEnd = activeIndex >= count - 1;
+      let x = e.translationX;
+      // Soft rubber-band at ends
+      if ((atStart && x > 0) || (atEnd && x < 0)) {
+        x *= 0.28;
+      }
+      dragX.value = x;
     })
     .onEnd((e) => {
+      if (locking.value === 1) return;
       const dx = e.translationX;
       const vx = e.velocityX;
-      if ((dx < -SWIPE_THRESHOLD || vx < -500) && activeIndex < accounts.length - 1) {
-        dragX.value = withSpring(0, { damping: 18, stiffness: 180 });
-        runOnJS(goTo)(activeIndex + 1);
+      const goNext = (dx < -threshold || vx < -650) && activeIndex < count - 1;
+      const goPrev = (dx > threshold || vx > 650) && activeIndex > 0;
+
+      if (goNext) {
+        locking.value = 1;
+        const target = -cardWidth * 1.15;
+        dragX.value = withTiming(
+          target,
+          { duration: SNAP_MS, easing: Easing.out(Easing.cubic) },
+          (finished) => {
+            if (!finished) {
+              locking.value = 0;
+              return;
+            }
+            runOnJS(commitIndex)(activeIndex + 1);
+            dragX.value = 0;
+            locking.value = 0;
+          }
+        );
         return;
       }
-      if ((dx > SWIPE_THRESHOLD || vx > 500) && activeIndex > 0) {
-        dragX.value = withSpring(0, { damping: 18, stiffness: 180 });
-        runOnJS(goTo)(activeIndex - 1);
+
+      if (goPrev) {
+        locking.value = 1;
+        const target = cardWidth * 1.15;
+        dragX.value = withTiming(
+          target,
+          { duration: SNAP_MS, easing: Easing.out(Easing.cubic) },
+          (finished) => {
+            if (!finished) {
+              locking.value = 0;
+              return;
+            }
+            runOnJS(commitIndex)(activeIndex - 1);
+            dragX.value = 0;
+            locking.value = 0;
+          }
+        );
         return;
       }
-      dragX.value = withSpring(0, { damping: 16, stiffness: 200 });
+
+      dragX.value = withSpring(0, SPRING);
     });
 
-  // Render order: furthest behind first, active on top
-  const depthOrder = [2, 1, 0].filter((depth) => activeIndex + depth < accounts.length);
+  const depthOrder = [2, 1, 0].filter((depth) => activeIndex + depth < count);
 
   return (
     <GestureHandlerRootView style={styles.root}>
@@ -90,7 +135,7 @@ export function AccountCardStack({
             if (!account) return null;
             return (
               <DeckCard
-                key={`${account.id}-${depth}`}
+                key={account.id}
                 account={account}
                 depth={depth}
                 dragX={dragX}
@@ -100,8 +145,8 @@ export function AccountCardStack({
                 onPressMenu={() => onPressMenu(account)}
                 onLongPress={onLongPress ? () => onLongPress(account) : undefined}
                 onPress={() => {
-                  if (depth === 0) return;
-                  goTo(index);
+                  if (depth === 0 || locking.value === 1) return;
+                  commitIndex(index);
                 }}
               />
             );
@@ -134,40 +179,43 @@ function DeckCard({
   onPress: () => void;
 }) {
   const animatedStyle = useAnimatedStyle(() => {
-    const progress = interpolate(dragX.value, [-140, 0, 140], [1, 0, -1], Extrapolation.CLAMP);
+    const progress = interpolate(
+      dragX.value,
+      [-cardWidth * 0.9, 0, cardWidth * 0.9],
+      [1, 0, -1],
+      Extrapolation.CLAMP
+    );
 
-    // Base deck offsets (mock: behind cards peek right + rotate more)
     const baseX = depth * 28;
     const baseY = depth * 12;
     const baseRotate = depth === 0 ? -4 : depth === 1 ? 9 : 15;
     const baseScale = depth === 0 ? 1 : depth === 1 ? 0.93 : 0.86;
 
-    // Front card follows drag; behind cards ease toward front on swipe-left
     const x =
       depth === 0
-        ? dragX.value * 0.85
-        : baseX + interpolate(progress, [0, 1], [0, -baseX * 0.7], Extrapolation.CLAMP);
+        ? dragX.value
+        : baseX + interpolate(progress, [0, 1], [0, -baseX], Extrapolation.CLAMP);
     const y =
       depth === 0
-        ? Math.abs(dragX.value) * 0.04
-        : baseY + interpolate(progress, [0, 1], [0, -baseY * 0.6], Extrapolation.CLAMP);
+        ? Math.abs(dragX.value) * 0.035
+        : baseY + interpolate(progress, [0, 1], [0, -baseY * 0.85], Extrapolation.CLAMP);
     const rotate =
       depth === 0
-        ? baseRotate + dragX.value * 0.04
-        : baseRotate + interpolate(progress, [0, 1], [0, -baseRotate + -3.5], Extrapolation.CLAMP);
+        ? baseRotate + dragX.value * 0.035
+        : baseRotate + interpolate(progress, [0, 1], [0, -baseRotate - 2], Extrapolation.CLAMP);
     const scale =
       depth === 0
-        ? baseScale
+        ? baseScale - Math.min(Math.abs(dragX.value) / (cardWidth * 8), 0.04)
         : baseScale + interpolate(progress, [0, 1], [0, 1 - baseScale], Extrapolation.CLAMP);
-    const opacity = depth === 0 ? 1 : depth === 1 ? 0.95 : 0.85;
+    const opacity =
+      depth === 0
+        ? interpolate(Math.abs(dragX.value), [0, cardWidth], [1, 0.55], Extrapolation.CLAMP)
+        : depth === 1
+          ? 0.96
+          : 0.88;
 
     return {
-      transform: [
-        { translateX: x },
-        { translateY: y },
-        { scale },
-        { rotate: `${rotate}deg` },
-      ],
+      transform: [{ translateX: x }, { translateY: y }, { scale }, { rotate: `${rotate}deg` }],
       opacity,
       zIndex: 30 - depth,
     };

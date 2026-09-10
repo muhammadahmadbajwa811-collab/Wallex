@@ -1,6 +1,6 @@
-import { Alert, Platform } from 'react-native';
 import { router, type Href } from 'expo-router';
 
+import { requestConfirm } from '@/lib/confirmDialog';
 import { isGuest } from '@/lib/guest';
 import { addInboxNotification, getInboxOwner } from '@/lib/notificationInbox';
 import { emitToast } from '@/lib/toast';
@@ -42,24 +42,9 @@ export function showMessage(title: string, message?: string) {
 export function confirmAction(
   title: string,
   message: string,
-  options?: { confirmLabel?: string; cancelLabel?: string }
+  options?: { confirmLabel?: string; cancelLabel?: string; destructive?: boolean }
 ): Promise<boolean> {
-  if (Platform.OS === 'web') {
-    return Promise.resolve(window.confirm(`${title}\n\n${message}`));
-  }
-  return new Promise((resolve) => {
-    Alert.alert(title, message, [
-      {
-        text: options?.cancelLabel ?? 'Cancel',
-        style: 'cancel',
-        onPress: () => resolve(false),
-      },
-      {
-        text: options?.confirmLabel ?? 'OK',
-        onPress: () => resolve(true),
-      },
-    ]);
-  });
+  return requestConfirm(title, message, options);
 }
 
 /** Prefer back when possible; otherwise land on home (deep links / web). */

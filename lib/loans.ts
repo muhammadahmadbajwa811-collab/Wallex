@@ -12,6 +12,9 @@ import {
 } from '@/constants/Categories';
 import { applyBalanceMoves, assertAccountUsable, assertSufficientFunds, roundMoney } from '@/lib/accounts';
 import {
+  deleteDeviceExpense,
+  deleteDeviceLoan,
+  deleteDevicePayment,
   getDeviceLoan,
   listDeviceExpenses,
   listDeviceLoans,
@@ -24,10 +27,26 @@ import { createExpense, toDateInputValue } from '@/lib/expenses';
 import { isGuest, isGuestUserId } from '@/lib/guest';
 import { newUuid } from '@/lib/ids';
 import { ledgerDeltas, movesFromDeltas } from '@/lib/ledgerMath';
-import { enqueuePut, ensureLocalHydrated, requestSync } from '@/lib/offline';
+import { enqueueDelete, enqueuePut, ensureLocalHydrated, requestSync } from '@/lib/offline';
 import { cacheInvalidate, cacheSet, getSessionCacheUser } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 import type { Expense, Loan, LoanInterestPeriod, LoanPayment } from '@/types/expense';
+
+/** Serialize payment / undo per loan so rapid taps cannot multi-write. */
+const loanWriteChains = new Map<string, Promise<unknown>>();
+
+function withLoanWriteLock<T>(loanId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = loanWriteChains.get(loanId) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  loanWriteChains.set(
+    loanId,
+    run.then(
+      () => undefined,
+      () => undefined
+    )
+  );
+  return run;
+}
 
 function toIsoDate(input: unknown): string {
   if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input)) return input;
@@ -283,8 +302,12 @@ async function restoreLoanSnapshot(loan: Loan): Promise<void> {
 
 async function revertPostedLoanLedgers(rows: Expense[]): Promise<void> {
   for (const row of [...rows].reverse()) {
-    const { error } = await supabase.from('expenses').delete().eq('id', row.id);
-    if (error) throw new Error(error.message);
+    try {
+      await deleteDeviceExpense(row.user_id, row.id);
+      await enqueueDelete('expenses', row.id, row.user_id);
+    } catch {
+      // best-effort rollback
+    }
     if (!row.account_id) continue;
     const delta = isLoanMoneyInCategory(row.category) ? -row.amount : row.amount;
     await applyBalanceMoves([{ id: row.account_id, delta }], {
@@ -292,6 +315,11 @@ async function revertPostedLoanLedgers(rows: Expense[]): Promise<void> {
       allowMissing: true,
     }).catch(() => undefined);
   }
+}
+
+async function removeLoanLedgerExpense(userId: string, expenseId: string): Promise<void> {
+  await deleteDeviceExpense(userId, expenseId);
+  await enqueueDelete('expenses', expenseId, userId);
 }
 
 /** Overlay lifetime interest paid from payment rows (heals pre-v18 loans). */
@@ -308,17 +336,19 @@ async function overlayInterestPaidTotals(loans: Loan[]): Promise<Loan[]> {
     const computed = sums.get(loan.id) ?? 0;
     const stored = roundMoney(loan.interest_paid_total ?? 0);
     if (Math.abs(computed - stored) < 0.001) return loan;
-    const next = { ...loan, interest_paid_total: computed };
-    void upsertDeviceLoan(userId, next);
-    void enqueuePut('loans', next, userId);
-    return next;
+    // Display-only — persisting on every Loans tab focus caused heavy lag.
+    return { ...loan, interest_paid_total: computed };
   });
 }
 
 async function hydrateLoan(row: Record<string, unknown>, syncInterest = true): Promise<Loan> {
   let loan = mapLoan(row);
-  if (syncInterest && loan.status !== 'paid') {
-    loan = await syncLoanInterest(loan);
+  if (syncInterest && loan.status !== 'paid' && accruesInterest(loan)) {
+    const today = toDateInputValue(new Date());
+    // Skip disk writes when interest was already synced today.
+    if (loan.last_interest_calc !== today) {
+      loan = await syncLoanInterest(loan);
+    }
   }
   return loan;
 }
@@ -330,6 +360,7 @@ export async function listLoans(): Promise<Loan[]> {
   await ensureLocalHydrated(userId);
   const rows = await listDeviceLoans(userId);
   const loans = await Promise.all(rows.map((row) => hydrateLoan(row as unknown as Record<string, unknown>)));
+  // Sync in background — awaiting it on every Loans tab focus made the screen feel stuck.
   void requestSync(userId);
   return cacheSet('loans', await overlayInterestPaidTotals(loans));
 }
@@ -339,7 +370,11 @@ export type LoanPerson = { name: string; openCount: number };
 /** Unique people from existing loans, so new loans can reuse the same name. */
 export async function listLoanPeople(): Promise<LoanPerson[]> {
   if (isGuest()) return [];
-  const loans = await listLoans();
+  const userId = getSessionCacheUser();
+  if (!userId) return [];
+  await ensureLocalHydrated(userId);
+  // Lightweight — avoid full interest hydrate on every loan-form mount.
+  const loans = await listDeviceLoans(userId);
   const map = new Map<string, LoanPerson>();
   for (const row of loans) {
     const raw = String(row.person_name ?? '').trim();
@@ -741,114 +776,133 @@ export async function addLoanPayment(input: {
     throw new Error('Choose an account for this payment.');
   }
 
-  let fresh = await getLoan(input.loan.id);
-  if (!fresh) throw new Error('Loan not found.');
-  if (fresh.status === 'paid' || (fresh.remaining <= 0 && (fresh.accrued_interest ?? 0) <= 0)) {
-    throw new Error('This loan is already settled.');
-  }
-
-  const totalDue = loanTotalDue(fresh);
-  if (amount > totalDue) {
-    throw new Error(`Payment cannot exceed total due (${totalDue}).`);
-  }
-
-  const split = allocatePayment(fresh, amount);
-  if (split.nextRemaining < 0) {
-    throw new Error('Payment exceeds remaining principal.');
-  }
-
-  await assertAccountUsable(input.account_id);
-  const moneyOut = fresh.direction === 'borrowed';
-  if (!moneyOut && fee >= amount) {
-    throw new Error('Fee must be less than the amount received.');
-  }
-  if (moneyOut) {
-    await assertSufficientFunds(input.account_id, amount + fee);
-  }
-
-  const status = loanStatus(fresh.amount, split.nextRemaining, split.nextAccrued);
-  const now = new Date().toISOString();
-  const nextLoan: Loan = {
-    ...fresh,
-    remaining: split.nextRemaining,
-    accrued_interest: split.nextAccrued,
-    status,
-    written_off: false,
-    interest_paid_total: roundMoney((fresh.interest_paid_total ?? 0) + split.toInterest),
-  };
-  await upsertDeviceLoan(input.userId, nextLoan);
-  await enqueuePut('loans', nextLoan, input.userId);
-
-  const payment: LoanPayment = {
-    id: newUuid(),
-    loan_id: fresh.id,
-    user_id: input.userId,
-    amount,
-    interest_amount: split.toInterest,
-    principal_amount: split.toPrincipal,
-    account_id: input.account_id,
-    note: input.note?.trim() || null,
-    paid_at: input.paid_at,
-    created_at: now,
-    fee_amount: fee,
-  };
-  await upsertDevicePayment(input.userId, payment);
-  await enqueuePut('loan_payments', payment, input.userId);
-
-  const posted: Expense[] = [];
-  try {
-    const receive = fresh.direction === 'lent';
-    if (split.toInterest > 0) {
-      const row = await postLoanLedger({
-        userId: input.userId,
-        loanId: fresh.id,
-        personName: fresh.person_name,
-        accountId: input.account_id,
-        amount: split.toInterest,
-        category: receive ? LOAN_INTEREST_RECEIVED : LOAN_INTEREST_PAID,
-        spentAt: input.paid_at,
-        note: input.note,
-        countInBudget: Boolean(input.count_in_budget),
-      });
-      if (row) posted.push(row);
+  return withLoanWriteLock(input.loan.id, async () => {
+    let fresh = await getLoan(input.loan.id);
+    if (!fresh) throw new Error('Loan not found.');
+    if (fresh.status === 'paid' || (fresh.remaining <= 0 && (fresh.accrued_interest ?? 0) <= 0)) {
+      throw new Error('This loan is already settled.');
     }
-    if (split.toPrincipal > 0) {
-      const row = await postLoanLedger({
-        userId: input.userId,
-        loanId: fresh.id,
-        personName: fresh.person_name,
-        accountId: input.account_id,
-        amount: split.toPrincipal,
-        category: receive ? LOAN_RECEIVED : LOAN_REPAID,
-        spentAt: input.paid_at,
-        note: input.note,
-        countInBudget: Boolean(input.count_in_budget),
-      });
-      if (row) posted.push(row);
-    }
-    if (fee > 0) {
-      const feeRow = await createExpense(input.userId, {
-        amount: fee,
-        category: BANK_FEE,
-        note: input.note?.trim() || 'Bank fee',
-        spent_at: input.paid_at,
-        type: 'expense',
-        account_id: input.account_id,
-        counterparty_name: fresh.person_name,
-        loan_id: fresh.id,
-      });
-      posted.push(feeRow);
-    }
-  } catch (err) {
-    await revertPostedLoanLedgers(posted);
-    await upsertDeviceLoan(input.userId, fresh);
-    await enqueuePut('loans', fresh, input.userId);
-    throw err;
-  }
 
-  void requestSync(input.userId);
-  cacheInvalidate('loans');
-  cacheInvalidate('expenses');
+    const totalDue = loanTotalDue(fresh);
+    if (amount > totalDue) {
+      throw new Error(`Payment cannot exceed total due (${totalDue}).`);
+    }
+
+    const split = allocatePayment(fresh, amount);
+    if (split.nextRemaining < 0) {
+      throw new Error('Payment exceeds remaining principal.');
+    }
+
+    await assertAccountUsable(input.account_id!);
+    const moneyOut = fresh.direction === 'borrowed';
+    if (!moneyOut && fee >= amount) {
+      throw new Error('Fee must be less than the amount received.');
+    }
+    if (moneyOut) {
+      await assertSufficientFunds(input.account_id!, amount + fee);
+    }
+
+    // Re-read under the lock so concurrent taps cannot share the same remaining.
+    const locked = await getDeviceLoan(input.userId, fresh.id);
+    if (!locked) throw new Error('Loan not found.');
+    if (
+      Math.abs(locked.remaining - fresh.remaining) > 0.001 ||
+      Math.abs((locked.accrued_interest ?? 0) - (fresh.accrued_interest ?? 0)) > 0.001
+    ) {
+      throw new Error('This loan was just updated. Try again.');
+    }
+    fresh = locked;
+    const lockedSplit = allocatePayment(fresh, amount);
+    if (lockedSplit.nextRemaining < 0) {
+      throw new Error('Payment exceeds remaining principal.');
+    }
+
+    const status = loanStatus(fresh.amount, lockedSplit.nextRemaining, lockedSplit.nextAccrued);
+    const now = new Date().toISOString();
+    const nextLoan: Loan = {
+      ...fresh,
+      remaining: lockedSplit.nextRemaining,
+      accrued_interest: lockedSplit.nextAccrued,
+      status,
+      written_off: false,
+      interest_paid_total: roundMoney((fresh.interest_paid_total ?? 0) + lockedSplit.toInterest),
+    };
+    await upsertDeviceLoan(input.userId, nextLoan);
+    await enqueuePut('loans', nextLoan, input.userId);
+
+    const payment: LoanPayment = {
+      id: newUuid(),
+      loan_id: fresh.id,
+      user_id: input.userId,
+      amount,
+      interest_amount: lockedSplit.toInterest,
+      principal_amount: lockedSplit.toPrincipal,
+      account_id: input.account_id!,
+      note: input.note?.trim() || null,
+      paid_at: input.paid_at,
+      created_at: now,
+      fee_amount: fee,
+    };
+    await upsertDevicePayment(input.userId, payment);
+    await enqueuePut('loan_payments', payment, input.userId);
+
+    const posted: Expense[] = [];
+    try {
+      const receive = fresh.direction === 'lent';
+      if (lockedSplit.toInterest > 0) {
+        const row = await postLoanLedger({
+          userId: input.userId,
+          loanId: fresh.id,
+          personName: fresh.person_name,
+          accountId: input.account_id!,
+          amount: lockedSplit.toInterest,
+          category: receive ? LOAN_INTEREST_RECEIVED : LOAN_INTEREST_PAID,
+          spentAt: input.paid_at,
+          note: input.note,
+          countInBudget: Boolean(input.count_in_budget),
+        });
+        if (row) posted.push(row);
+      }
+      if (lockedSplit.toPrincipal > 0) {
+        const row = await postLoanLedger({
+          userId: input.userId,
+          loanId: fresh.id,
+          personName: fresh.person_name,
+          accountId: input.account_id!,
+          amount: lockedSplit.toPrincipal,
+          category: receive ? LOAN_RECEIVED : LOAN_REPAID,
+          spentAt: input.paid_at,
+          note: input.note,
+          countInBudget: Boolean(input.count_in_budget),
+        });
+        if (row) posted.push(row);
+      }
+      if (fee > 0) {
+        const feeRow = await createExpense(input.userId, {
+          amount: fee,
+          category: BANK_FEE,
+          note: input.note?.trim() || 'Bank fee',
+          spent_at: input.paid_at,
+          type: 'expense',
+          account_id: input.account_id!,
+          counterparty_name: fresh.person_name,
+          loan_id: fresh.id,
+        });
+        posted.push(feeRow);
+      }
+    } catch (err) {
+      await revertPostedLoanLedgers(posted);
+      await deleteDevicePayment(input.userId, payment.id);
+      await enqueueDelete('loan_payments', payment.id, input.userId);
+      await upsertDeviceLoan(input.userId, fresh);
+      await enqueuePut('loans', fresh, input.userId);
+      throw err;
+    }
+
+    void requestSync(input.userId);
+    cacheInvalidate('loans');
+    cacheInvalidate('expenses');
+  });
 }
 
 /** Forgive remaining. Wallet does not change. Delete is blocked — use this instead. */
@@ -930,161 +984,132 @@ export async function undoWriteOffLoan(id: string): Promise<void> {
 }
 
 export async function undoLatestLoanPayment(input: { userId: string; loanId: string }): Promise<void> {
-  const loan = await getLoan(input.loanId);
-  if (!loan) throw new Error('Loan not found.');
-  const { data: rows, error: rowsErr } = await supabase
-    .from('loan_payments')
-    .select('*')
-    .eq('loan_id', input.loanId)
-    .order('paid_at', { ascending: false })
-    .order('created_at', { ascending: false })
-    .limit(1);
-  if (rowsErr) throw new Error(rowsErr.message);
-  const latestRaw = rows?.[0];
-  if (!latestRaw) throw new Error('No payment found to undo.');
-  const latest = mapPayment(latestRaw as Record<string, unknown>);
-  if (!latest.account_id) throw new Error('This payment has no account and cannot be reversed safely.');
+  return withLoanWriteLock(input.loanId, async () => {
+    const loan = await getLoan(input.loanId);
+    if (!loan) throw new Error('Loan not found.');
 
-  const interestPart = roundMoney(latest.interest_amount ?? 0);
-  const storedPrincipal = roundMoney(latest.principal_amount ?? 0);
-  const principalPart = roundMoney(
-    storedPrincipal > 0 || latest.amount <= interestPart + 0.001
-      ? storedPrincipal
-      : latest.amount - interestPart
-  );
-  const feePart = roundMoney(latest.fee_amount ?? 0);
+    const payments = await listLoanPayments(input.loanId);
+    const latest = payments[0];
+    if (!latest) throw new Error('No payment found to undo.');
+    if (!latest.account_id) throw new Error('This payment has no account and cannot be reversed safely.');
 
-  await assertAccountUsable(latest.account_id);
-  if (loan.direction === 'lent') {
-    await assertSufficientFunds(latest.account_id, roundMoney(latest.amount - feePart));
-  }
-  const undoBalance = await applyBalanceMoves([
-    {
-      id: latest.account_id,
-      delta:
+    const interestPart = roundMoney(latest.interest_amount ?? 0);
+    const storedPrincipal = roundMoney(latest.principal_amount ?? 0);
+    const principalPart = roundMoney(
+      storedPrincipal > 0 || latest.amount <= interestPart + 0.001
+        ? storedPrincipal
+        : latest.amount - interestPart
+    );
+    const feePart = roundMoney(latest.fee_amount ?? 0);
+
+    await assertAccountUsable(latest.account_id);
+    if (loan.direction === 'lent') {
+      await assertSufficientFunds(latest.account_id, roundMoney(latest.amount - feePart));
+    }
+
+    const undoBalance = await applyBalanceMoves([
+      {
+        id: latest.account_id,
+        delta:
+          loan.direction === 'lent'
+            ? -roundMoney(latest.amount - feePart)
+            : roundMoney(latest.amount + feePart),
+      },
+    ]);
+
+    try {
+      const nextRemaining = roundMoney(Math.min(loan.amount, loan.remaining + principalPart));
+      const nextAccrued = roundMoney((loan.accrued_interest ?? 0) + interestPart);
+      const nextStatus = loanStatus(loan.amount, nextRemaining, nextAccrued);
+      const nextPaidInterest = roundMoney(Math.max(0, (loan.interest_paid_total ?? 0) - interestPart));
+
+      const nextLoan: Loan = {
+        ...loan,
+        remaining: nextRemaining,
+        accrued_interest: nextAccrued,
+        status: nextStatus,
+        written_off: false,
+        interest_paid_total: nextPaidInterest,
+      };
+      await upsertDeviceLoan(input.userId, nextLoan);
+      await enqueuePut('loans', nextLoan, input.userId);
+
+      await deleteDevicePayment(input.userId, latest.id);
+      await enqueueDelete('loan_payments', latest.id, input.userId);
+
+      const categories =
         loan.direction === 'lent'
-          ? -roundMoney(latest.amount - feePart)
-          : roundMoney(latest.amount + feePart),
-    },
-  ]);
-  try {
-    const nextRemaining = roundMoney(Math.min(loan.amount, loan.remaining + principalPart));
-    const nextAccrued = roundMoney((loan.accrued_interest ?? 0) + interestPart);
-    const nextStatus = loanStatus(loan.amount, nextRemaining, nextAccrued);
+          ? [LOAN_INTEREST_RECEIVED, LOAN_RECEIVED]
+          : [LOAN_INTEREST_PAID, LOAN_REPAID];
 
-    const nextPaidInterest = roundMoney(Math.max(0, (loan.interest_paid_total ?? 0) - interestPart));
-    const rollbackPayload: Record<string, unknown> = {
-      remaining: nextRemaining,
-      accrued_interest: nextAccrued,
-      status: nextStatus,
-      written_off: false,
-      interest_paid_total: nextPaidInterest,
-    };
-    let lockResult = await supabase
-      .from('loans')
-      .update(rollbackPayload)
-      .eq('id', loan.id)
-      .eq('remaining', loan.remaining)
-      .select('id');
+      const expenses = await listDeviceExpenses(input.userId);
+      const usedExpenseIds = new Set<string>();
 
-    if (lockResult.error && !supportsInterestColumns(lockResult.error.message)) {
-      lockResult = await supabase
-        .from('loans')
-        .update({ remaining: nextRemaining, status: nextStatus })
-        .eq('id', loan.id)
-        .eq('remaining', loan.remaining)
-        .select('id');
-    }
-
-    if (lockResult.error) throw new Error(lockResult.error.message);
-    if (!lockResult.data?.length) throw new Error('This loan was just updated. Try again.');
-
-    const { error: payDeleteErr } = await supabase.from('loan_payments').delete().eq('id', latest.id);
-    if (payDeleteErr) throw new Error(payDeleteErr.message);
-
-    const categories =
-      loan.direction === 'lent'
-        ? [LOAN_INTEREST_RECEIVED, LOAN_RECEIVED]
-        : [LOAN_INTEREST_PAID, LOAN_REPAID];
-    for (const category of categories) {
-      const part = category.includes('Interest') ? interestPart : principalPart;
-      if (part <= 0) continue;
-      let { data: expenseRow, error: expFindErr } = await supabase
-        .from('expenses')
-        .select('id')
-        .eq('loan_id', loan.id)
-        .eq('category', category)
-        .eq('amount', part)
-        .eq('account_id', latest.account_id)
-        .eq('spent_at', latest.paid_at)
-        .gte('created_at', latest.created_at)
-        .order('created_at', { ascending: false })
-        .limit(1);
-      if (expFindErr) throw new Error(expFindErr.message);
-      if (!expenseRow?.[0]) {
-        const fallback = await supabase
-          .from('expenses')
-          .select('id')
-          .eq('loan_id', loan.id)
-          .eq('category', category)
-          .eq('amount', part)
-          .eq('account_id', latest.account_id)
-          .eq('spent_at', latest.paid_at)
-          .order('created_at', { ascending: false })
-          .limit(1);
-        if (fallback.error) throw new Error(fallback.error.message);
-        expenseRow = fallback.data;
+      for (const category of categories) {
+        const part = category.includes('Interest') ? interestPart : principalPart;
+        if (part <= 0) continue;
+        const candidates = expenses
+          .filter(
+            (e) =>
+              e.loan_id === loan.id &&
+              e.category === category &&
+              Math.abs(e.amount - part) < 0.001 &&
+              e.account_id === latest.account_id &&
+              e.spent_at === latest.paid_at &&
+              !usedExpenseIds.has(e.id)
+          )
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        const preferred =
+          candidates.find((e) => e.created_at >= latest.created_at) ?? candidates[0];
+        if (!preferred) continue;
+        usedExpenseIds.add(preferred.id);
+        await removeLoanLedgerExpense(input.userId, preferred.id);
       }
-      const linkedExpenseId = expenseRow?.[0]?.id;
-      if (!linkedExpenseId) continue;
-      const { error: expDelErr } = await supabase.from('expenses').delete().eq('id', linkedExpenseId);
-      if (expDelErr) throw new Error(expDelErr.message);
-    }
-    if (feePart > 0) {
-      const feeFind = await supabase
-        .from('expenses')
-        .select('id')
-        .eq('loan_id', loan.id)
-        .eq('category', BANK_FEE)
-        .eq('amount', feePart)
-        .eq('account_id', latest.account_id)
-        .eq('spent_at', latest.paid_at)
-        .order('created_at', { ascending: false })
-        .limit(1);
-      if (feeFind.error) throw new Error(feeFind.error.message);
-      const feeId = feeFind.data?.[0]?.id;
-      if (feeId) {
-        const { error: feeDelErr } = await supabase.from('expenses').delete().eq('id', feeId);
-        if (feeDelErr) throw new Error(feeDelErr.message);
-      }
-    }
-  } catch (err) {
-    await undoBalance();
-    throw err;
-  }
 
-  cacheInvalidate('loans');
-  cacheInvalidate('expenses');
+      if (feePart > 0) {
+        const feeCandidates = expenses
+          .filter(
+            (e) =>
+              e.loan_id === loan.id &&
+              e.category === BANK_FEE &&
+              Math.abs(e.amount - feePart) < 0.001 &&
+              e.account_id === latest.account_id &&
+              e.spent_at === latest.paid_at &&
+              !usedExpenseIds.has(e.id)
+          )
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        const feeRow = feeCandidates.find((e) => e.created_at >= latest.created_at) ?? feeCandidates[0];
+        if (feeRow) {
+          usedExpenseIds.add(feeRow.id);
+          await removeLoanLedgerExpense(input.userId, feeRow.id);
+        }
+      }
+    } catch (err) {
+      await undoBalance();
+      throw err;
+    }
+
+    void requestSync(input.userId);
+    cacheInvalidate('loans');
+    cacheInvalidate('expenses');
+    cacheInvalidate('accounts');
+  });
 }
 
 export async function voidLoan(input: { userId: string; loanId: string }): Promise<void> {
   const loan = await getLoan(input.loanId);
   if (!loan) throw new Error('Loan not found.');
-  const { count, error: countErr } = await supabase
-    .from('loan_payments')
-    .select('id', { count: 'exact', head: true })
-    .eq('loan_id', input.loanId);
-  if (countErr) throw new Error(countErr.message);
-  if ((count ?? 0) > 0) {
+  const localPayments = await listLoanPayments(input.loanId);
+  if (localPayments.length > 0) {
     throw new Error('This loan has payment history. Use repayment/write-off instead of void.');
   }
   if (!loan.account_id) {
     throw new Error('This loan has no linked account to reverse.');
   }
   await assertAccountUsable(loan.account_id);
-  const { data: linkedRows } = await supabase.from('expenses').select('*').eq('loan_id', loan.id);
+  const linkedRows = (await listDeviceExpenses(input.userId)).filter((e) => e.loan_id === loan.id);
   const feeTotal = roundMoney(
-    (linkedRows ?? [])
+    linkedRows
       .filter((row) => String(row.category) === BANK_FEE)
       .reduce((sum, row) => sum + Number(row.amount ?? 0), 0)
   );
@@ -1102,17 +1127,20 @@ export async function voidLoan(input: { userId: string; loanId: string }): Promi
     },
   ]);
   try {
-    const { error: expDelErr } = await supabase.from('expenses').delete().eq('loan_id', loan.id);
-    if (expDelErr) throw new Error(expDelErr.message);
-    const { error: delLoanErr } = await supabase.from('loans').delete().eq('id', loan.id);
-    if (delLoanErr) throw new Error(delLoanErr.message);
+    for (const row of linkedRows) {
+      await removeLoanLedgerExpense(input.userId, row.id);
+    }
+    await deleteDeviceLoan(input.userId, loan.id);
+    await enqueueDelete('loans', loan.id, input.userId);
   } catch (err) {
     await undoBalance();
     throw err;
   }
 
+  void requestSync(input.userId);
   cacheInvalidate('loans');
   cacheInvalidate('expenses');
+  cacheInvalidate('accounts');
 }
 
 export function loanTotals(loans: Loan[]) {

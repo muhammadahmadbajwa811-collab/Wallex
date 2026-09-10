@@ -13,6 +13,7 @@ import { useLanguage } from '@/lib/i18n';
 import { confirmCaptureItem, dismissCaptureItem } from '@/lib/transactionCapture/apply';
 import {
   listPendingCapture,
+  peekPendingCapture,
   subscribeCaptureQueue,
   type CaptureQueueItem,
 } from '@/lib/transactionCapture/store';
@@ -23,8 +24,9 @@ export default function BalanceChecksScreen() {
   const { t } = useLanguage();
   const { user } = useAuth();
   const { formatMoney } = useCurrency();
-  const [items, setItems] = useState<CaptureQueueItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const warm = peekPendingCapture();
+  const [items, setItems] = useState<CaptureQueueItem[]>(warm ?? []);
+  const [loading, setLoading] = useState(warm == null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -39,7 +41,9 @@ export default function BalanceChecksScreen() {
     useCallback(() => {
       void load();
       return subscribeCaptureQueue(() => {
-        void load();
+        const peek = peekPendingCapture();
+        if (peek) setItems(peek);
+        else void load();
       });
     }, [load])
   );

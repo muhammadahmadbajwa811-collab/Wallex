@@ -11,20 +11,21 @@ import * as SplashScreen from 'expo-splash-screen';
 
 import { useAuth } from '@/lib/auth';
 
-const CORAL = '#FF5B3D';
 const TICK_WIDTH = 196;
 const TICK_HEIGHT = Math.round((TICK_WIDTH * 424) / 512);
 const DRAW_MS = 900;
 const HOLD_MS = 380;
+/** Match home wash so we never flash a solid orange rectangle. */
+const SPLASH_BG = '#F5F6FA';
 
 type Props = {
   onDone: () => void;
 };
 
-/** Cold-start overlay: the extracted logo tick, drawn left to right. */
+/** Cold-start overlay: orange tick drawn left → right on a light canvas (no orange box). */
 export function LaunchSplash({ onDone }: Props) {
   const { loading: authLoading } = useAuth();
-  const reveal = useSharedValue(0);
+  const reveal = useSharedValue(0.08);
   const fade = useSharedValue(1);
   const [drawn, setDrawn] = useState(false);
   const onDoneRef = useRef(onDone);
@@ -47,7 +48,10 @@ export function LaunchSplash({ onDone }: Props) {
     } catch {
       // Options are unavailable in some environments.
     }
-    SplashScreen.hideAsync().catch(() => undefined);
+    // Hide native splash only after this view is up — avoids orange-box → arrow flash.
+    requestAnimationFrame(() => {
+      SplashScreen.hideAsync().catch(() => undefined);
+    });
     reveal.value = withTiming(1, { duration: DRAW_MS, easing: Easing.inOut(Easing.cubic) }, (finished) => {
       if (finished) runOnJS(markDrawn)();
     });
@@ -82,10 +86,9 @@ export function LaunchSplash({ onDone }: Props) {
 
   return (
     <Animated.View
-      pointerEvents="auto"
       accessibilityViewIsModal
       accessibilityLabel="Loading Expense Tracker"
-      style={[styles.overlay, overlayStyle]}>
+      style={[styles.overlay, overlayStyle, { pointerEvents: 'auto' }]}>
       <View style={styles.stage}>
         <Animated.View style={[styles.clip, clipStyle]}>
           <Image
@@ -106,7 +109,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: CORAL,
+    backgroundColor: SPLASH_BG,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 100,

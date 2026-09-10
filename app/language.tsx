@@ -20,11 +20,16 @@ export default function LanguageScreen() {
   }, [code]);
 
   async function onSelect(next: string) {
+    if (next === selected) return;
+    const prev = APP_LANGUAGES.find((l) => l.code === selected);
     const lang = await setLanguage(next);
     setSelected(lang.code);
+    const directionFlip = Boolean(prev?.rtl) !== Boolean(lang.rtl);
     showMessage(
       t('language.updated'),
-      lang.rtl ? t('language.rtlRestart') : t('language.updatedBody', undefined, { name: lang.nativeLabel })
+      directionFlip
+        ? t('language.rtlRestart')
+        : t('language.updatedBody', undefined, { name: lang.nativeLabel })
     );
   }
 

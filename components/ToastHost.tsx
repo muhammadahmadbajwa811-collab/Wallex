@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useColorScheme } from '@/components/useColorScheme';
+import Colors from '@/constants/Colors';
+import { resolveAppTextStyle } from '@/constants/Typography';
 import { subscribeToast } from '@/lib/toast';
 
 const SHOW_MS = 2800;
 
 export function ToastHost() {
   const insets = useSafeAreaInsets();
+  const colors = Colors[useColorScheme()];
   const [toast, setToast] = useState<{ title: string; message?: string } | null>(null);
   const opacity = useSharedValue(0);
   const translate = useSharedValue(12);
@@ -43,12 +47,36 @@ export function ToastHost() {
     <Animated.View
       pointerEvents="none"
       accessibilityLiveRegion="polite"
-      style={[styles.wrap, { bottom: Math.max(insets.bottom, 12) + 72 }, style]}>
-      <Text style={styles.title} numberOfLines={2}>
+      style={[
+        styles.wrap,
+        {
+          bottom: Math.max(insets.bottom, 12) + 72,
+          backgroundColor: colors.card,
+          borderColor: colors.border,
+          shadowColor: '#000',
+        },
+        style,
+      ]}>
+      <View style={[styles.accent, { backgroundColor: colors.primary }]} />
+      <Text
+        style={resolveAppTextStyle({
+          color: colors.text,
+          fontWeight: '800',
+          fontSize: 15,
+        })}
+        numberOfLines={2}>
         {toast.title}
       </Text>
       {toast.message ? (
-        <Text style={styles.body} numberOfLines={3}>
+        <Text
+          style={resolveAppTextStyle({
+            color: colors.textMuted,
+            fontSize: 13,
+            marginTop: 4,
+            lineHeight: 18,
+            fontWeight: '500',
+          })}
+          numberOfLines={3}>
           {toast.message}
         </Text>
       ) : null}
@@ -63,11 +91,21 @@ const styles = StyleSheet.create({
     right: 16,
     zIndex: 200,
     elevation: 20,
-    backgroundColor: '#1A1D26',
     borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingVertical: 14,
+    paddingLeft: 18,
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    overflow: 'hidden',
   },
-  title: { color: '#fff', fontWeight: '800', fontSize: 15 },
-  body: { color: 'rgba(255,255,255,0.82)', fontSize: 13, marginTop: 4, lineHeight: 18 },
+  accent: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 4,
+  },
 });

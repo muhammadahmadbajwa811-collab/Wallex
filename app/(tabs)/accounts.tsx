@@ -33,7 +33,7 @@ import { accountHasFunds, archiveAccount, deleteAccount, listAccounts, savingsFl
 import { useAuth } from '@/lib/auth';
 import { guestAccountSlots } from '@/lib/guest';
 import { useCurrency } from '@/lib/currency';
-import { formatTransactionDescription, displayedTxAmount, listExpensesForAccount, transactionScreen } from '@/lib/expenses';
+import { formatTransactionDescription, formatTransactionTitle, displayedTxAmount, listExpensesForAccount, transactionScreen } from '@/lib/expenses';
 import {
   authPictureUrl,
   ensureProfile,
@@ -691,7 +691,7 @@ export default function AccountsScreen() {
                           const catColor = getCategoryColor(tx.category);
                           const open = transactionScreen(tx);
                           const when = relativeShort(tx.created_at || tx.spent_at);
-                          const title = formatTransactionDescription(tx, accountNames, savingsIds);
+                          const title = formatTransactionTitle(tx, accountNames, savingsIds);
                           const fromName = tx.account_id ? accountNames[tx.account_id] : null;
                           const toName = tx.to_account_id ? accountNames[tx.to_account_id] : null;
                           const accountLabel =
@@ -699,13 +699,7 @@ export default function AccountsScreen() {
                             activeAccount?.name ||
                             fromName ||
                             'Account';
-                          const subtitle = [
-                            accountLabel,
-                            fromName ? `From: ${fromName}` : null,
-                            toName ? `To: ${toName}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ');
+                          const subtitle = formatTransactionDescription(tx, accountNames, savingsIds);
                           return (
                             <Pressable
                               key={tx.id}

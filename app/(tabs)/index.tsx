@@ -26,10 +26,10 @@ import { listAccounts, splitWallet } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { processRecurringForCurrentMonth } from '@/lib/budgets';
 import { useCurrency } from '@/lib/currency';
-import { getPeriodTotals, incomeTotalOf, listExpenses, listExpensesInRange, displayedTxAmount, spendTotalOf, transactionScreen } from '@/lib/expenses';
+import { getPeriodTotals, incomeTotalOf, listExpenses, listExpensesInRange, displayedTxAmount, formatTransactionTitle, spendTotalOf, transactionScreen } from '@/lib/expenses';
 import { getUnreadInboxCount, subscribeInbox } from '@/lib/notificationInbox';
 import { hydrateNotificationSchedules } from '@/lib/notifications';
-import { listPendingSync, subscribeOfflineSync, syncOfflineDrafts } from '@/lib/offline';
+import { listPendingSync, subscribeOfflineSync, syncOfflineDrafts, getLastSyncError } from '@/lib/offline';
 import {
   authPictureUrl,
   ensureProfile,
@@ -206,6 +206,7 @@ export default function HomeScreen() {
   const [recurringWarning, setRecurringWarning] = useState<string | null>(null);
   const [hideBalance, setHideBalance] = useState(false);
   const [hasUnread, setHasUnread] = useState(false);
+  const [accountNames, setAccountNames] = useState<Record<string, string>>({});
   const hasLoadedOnce = useRef(hasSnapshot);
 
   useEffect(() => {
@@ -223,9 +224,10 @@ export default function HomeScreen() {
   }, []);
 
   const load = useCallback(
-    async (opts?: { soft?: boolean }) => {
+    async (opts?: { soft?: boolean; skipSync?: boolean }) => {
       if (!user) return;
       const soft = opts?.soft || hasLoadedOnce.current;
+      const skipSync = Boolean(opts?.skipSync);
       try {
         setError(null);
         if (!soft) setLoading(true);
@@ -247,6 +249,7 @@ export default function HomeScreen() {
         setExpenses(sorted);
         setLatest(sortExpensesNewest(latestRows));
         setWallet(splitWallet(accounts));
+        setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
         setPendingDrafts(drafts.length);
         setDisplayName(profile?.display_name?.trim() || '');
         hasLoadedOnce.current = true;
@@ -292,19 +295,23 @@ export default function HomeScreen() {
             .catch(() =>
               hydrateNotificationSchedules(user.id, { dailyEnabled: false })
             );
-          void syncOfflineDrafts(user.id)
-            .then(async (synced) => {
-              const left = await listPendingSync(user.id).catch(() => []);
-              setPendingDrafts(left.length);
-              if (synced < 1) return;
-              const [freshRows, freshAccounts] = await Promise.all([
-                listExpensesInRange(rangeStart, rangeEnd),
-                listAccounts(true).catch(() => null),
-              ]);
-              setExpenses(sortExpensesNewest(freshRows));
-              if (freshAccounts) setWallet(splitWallet(freshAccounts));
-            })
-            .catch(() => undefined);
+          // Never start another sync from a sync-driven refresh — that was looping
+          // thousands of Supabase calls until the browser hit ERR_INSUFFICIENT_RESOURCES.
+          if (!skipSync) {
+            void syncOfflineDrafts(user.id)
+              .then(async (synced) => {
+                const left = await listPendingSync(user.id).catch(() => []);
+                setPendingDrafts(left.length);
+                if (synced < 1) return;
+                const [freshRows, freshAccounts] = await Promise.all([
+                  listExpensesInRange(rangeStart, rangeEnd),
+                  listAccounts(true).catch(() => null),
+                ]);
+                setExpenses(sortExpensesNewest(freshRows));
+                if (freshAccounts) setWallet(splitWallet(freshAccounts));
+              })
+              .catch(() => undefined);
+          }
         }
       } catch (err) {
         setError(friendlyDbError(err));
@@ -336,7 +343,7 @@ export default function HomeScreen() {
   useEffect(() => {
     if (!user || isGuest) return;
     return subscribeOfflineSync(() => {
-      void load({ soft: true });
+      void load({ soft: true, skipSync: true });
     });
   }, [user, isGuest, load]);
 
@@ -380,15 +387,23 @@ export default function HomeScreen() {
     if (!user) return;
     setSyncingDrafts(true);
     try {
-      const synced = await syncOfflineDrafts(user.id);
+      const synced = await syncOfflineDrafts(user.id, { force: true });
       const left = await listPendingSync(user.id);
       setPendingDrafts(left.length);
       if (synced > 0) {
         showMessage('Backed up', `${synced} change${synced === 1 ? '' : 's'} uploaded.`);
-        void load({ soft: true });
+        void load({ soft: true, skipSync: true });
+      } else if (left.length === 0) {
+        showMessage('All synced', 'Nothing left to back up.');
+      } else {
+        const err = getLastSyncError();
+        showMessage(
+          'Could not sync',
+          err || 'Still waiting to upload. Check Storage settings and try again.'
+        );
       }
-    } catch {
-      // Stay on the phone copy; the banner will retry later.
+    } catch (err) {
+      showMessage('Could not sync', err instanceof Error ? err.message : 'Try again in a moment.');
     } finally {
       setSyncingDrafts(false);
     }
@@ -459,17 +474,24 @@ export default function HomeScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: screenBg }]}>
-      {isLight ? (
-        <View pointerEvents="none" style={styles.wash}>
+      <View pointerEvents="none" style={styles.wash}>
+        {isLight ? (
           <LinearGradient
             colors={['#FDE3D2', '#FBF4EC', '#FBF4EC']}
             locations={[0, 0.42, 1]}
             style={StyleSheet.absoluteFill}
           />
-          <View style={styles.washBlobA} />
-          <View style={styles.washBlobB} />
-        </View>
-      ) : null}
+        ) : (
+          <LinearGradient
+            colors={['#3A241C', '#1A1518', colors.background]}
+            locations={[0, 0.38, 1]}
+            style={StyleSheet.absoluteFill}
+          />
+        )}
+        <View style={[styles.washBlobA, !isLight && styles.washBlobADark]} />
+        <View style={[styles.washBlobB, !isLight && styles.washBlobBDark]} />
+        {!isLight ? <View style={styles.washBlobCDark} /> : null}
+      </View>
 
       <ScrollView
         contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 12) + 8 }]}
@@ -485,22 +507,22 @@ export default function HomeScreen() {
         }>
         <View style={styles.header}>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={[styles.greetSmall, { color: ink }]}>
-              {timeGreeting(
-                now,
-                t('home.greeting.morning'),
-                t('home.greeting.afternoon'),
-                t('home.greeting.evening'),
-                t('home.greeting.night')
-              )}
-            </Text>
-            <View style={styles.nameRow}>
-              <Text style={[styles.greetName, { color: ink }]} numberOfLines={1}>
-                {greeting}
+            <View style={styles.greetLine}>
+              <Text style={[styles.greetSmall, { color: ink }]}>
+                {timeGreeting(
+                  now,
+                  t('home.greeting.morning'),
+                  t('home.greeting.afternoon'),
+                  t('home.greeting.evening'),
+                  t('home.greeting.night')
+                )}
               </Text>
               <DayPartMark night={now.getHours() >= 17} />
             </View>
-            <Text style={[styles.greetSub, { color: sub }]} numberOfLines={1}>
+            <Text style={[styles.greetName, { color: ink }]} numberOfLines={2}>
+              {greeting}
+            </Text>
+            <Text style={[styles.greetSub, { color: sub }]} numberOfLines={2}>
               {t('home.tagline')}
             </Text>
           </View>
@@ -705,7 +727,7 @@ export default function HomeScreen() {
               const amountColor = moneyIn ? INCOME_GREEN : isTransfer ? sub : EXPENSE_RED;
               const amountPrefix = moneyIn ? '+ ' : isTransfer ? '↔ ' : isLoan ? '− ' : '- ';
               const open = transactionScreen(expense);
-              const title = expense.note?.trim() || expense.category;
+              const title = formatTransactionTitle(expense, accountNames);
               return (
                 <Pressable
                   key={expense.id}
@@ -761,6 +783,22 @@ const styles = StyleSheet.create({
     top: 40,
     left: -70,
   },
+  // First dark design: warmer peach wash (same placement idea as light; no drop-shadow).
+  washBlobADark: {
+    backgroundColor: 'rgba(255, 150, 110, 0.26)',
+  },
+  washBlobBDark: {
+    backgroundColor: 'rgba(255, 175, 130, 0.3)',
+  },
+  washBlobCDark: {
+    position: 'absolute',
+    width: 200,
+    height: 200,
+    borderRadius: 100,
+    backgroundColor: 'rgba(255, 120, 80, 0.18)',
+    top: 110,
+    right: -50,
+  },
   content: { paddingBottom: 28, paddingHorizontal: 20 },
   header: {
     flexDirection: 'row',
@@ -769,8 +807,15 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   greetSmall: { fontSize: 16, fontWeight: '500', letterSpacing: -0.2 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
-  greetName: { fontSize: 22, fontWeight: '800', letterSpacing: -0.4, flexShrink: 1 },
+  greetLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  greetName: {
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    marginTop: 2,
+    lineHeight: 28,
+    paddingRight: 4,
+  },
   greetSub: { fontSize: 12.5, fontWeight: '500', marginTop: 6 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   bellBtn: {

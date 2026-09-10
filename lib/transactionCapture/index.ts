@@ -5,11 +5,8 @@ import { listAccounts } from '@/lib/accounts';
 import { confirmCaptureItem } from '@/lib/transactionCapture/apply';
 import { parseBankNotification } from '@/lib/transactionCapture/parser';
 import {
-  getAllBlockedKeywords,
-  getCapturePrefs,
-  getEffectiveAtmKeywords,
-  getEffectiveCategoryKeywords,
-  getEffectiveTransferKeywords,
+  getCaptureParseBundle,
+  warmCaptureParseBundle,
 } from '@/lib/transactionCapture/prefs';
 import { updateCaptureItem, upsertCaptureItem } from '@/lib/transactionCapture/store';
 import {
@@ -27,34 +24,36 @@ function makeId(pkg: string, title: string, body: string, when: number) {
   return `cap_${hash.toString(16)}`;
 }
 
+const BANK_BY_PACKAGE = new Map<string, (typeof CAPTURE_BANKS)[number]>();
+for (const bank of CAPTURE_BANKS) {
+  for (const pkg of bank.packages) {
+    BANK_BY_PACKAGE.set(pkg.toLowerCase(), bank);
+  }
+}
+
 export async function processPostedNotification(
   event: NativePostedNotification,
   opts?: { userId?: string | null }
 ) {
   if (Platform.OS !== 'android') return;
 
-  const prefs = await getCapturePrefs();
-  if (!prefs.enabled) return;
+  const bundle = await getCaptureParseBundle();
+  if (!bundle.prefs.enabled) return;
 
-  const bank = CAPTURE_BANKS.find((b) =>
-    b.packages.some((p) => p.toLowerCase() === event.packageName.toLowerCase())
-  );
+  const bank = BANK_BY_PACKAGE.get(event.packageName.toLowerCase());
   if (!bank) return;
-  if (prefs.linkedBankIds.length > 0 && !prefs.linkedBankIds.includes(bank.id)) return;
-
-  const [categoryKeywords, transferKeywords, atmKeywords, blockedKeywords] =
-    await Promise.all([
-      getEffectiveCategoryKeywords(),
-      getEffectiveTransferKeywords(),
-      getEffectiveAtmKeywords(),
-      getAllBlockedKeywords(),
-    ]);
+  if (
+    bundle.prefs.linkedBankIds.length > 0 &&
+    !bundle.prefs.linkedBankIds.includes(bank.id)
+  ) {
+    return;
+  }
 
   const parsed = parseBankNotification(event.text || event.title || '', {
-    categoryKeywords,
-    transferKeywords,
-    atmKeywords,
-    blockedKeywords,
+    categoryKeywords: bundle.categoryKeywords,
+    transferKeywords: bundle.transferKeywords,
+    atmKeywords: bundle.atmKeywords,
+    blockedKeywords: bundle.blockedKeywords,
     packageName: event.packageName,
     title: event.title,
   });
@@ -79,9 +78,8 @@ export async function processPostedNotification(
   });
 
   const owner = opts?.userId;
-  // Auto-save only for real accounts — guest stays review-only so money never crosses modes.
   const highConfidence =
-    prefs.mode === 'auto' &&
+    bundle.prefs.mode === 'auto' &&
     Boolean(owner) &&
     !isGuestUserId(owner!) &&
     parsed.amount != null &&
@@ -89,19 +87,21 @@ export async function processPostedNotification(
     parsed.direction !== 'unknown' &&
     parsed.direction !== 'transfer';
 
+  // Don't block the draft UI on ledger writes — auto-save in the background.
   if (highConfidence && owner) {
-    try {
-      const accounts = await listAccounts(true);
-      const { expenseId } = await confirmCaptureItem({
-        userId: owner,
-        item,
-        accounts,
-      });
-      // confirmCaptureItem already wrote confirmed + expenseId — only flip status.
-      await updateCaptureItem(item.id, { status: 'auto_saved', expenseId });
-    } catch {
-      // Leave pending for balance check.
-    }
+    void (async () => {
+      try {
+        const accounts = await listAccounts(true);
+        const { expenseId } = await confirmCaptureItem({
+          userId: owner,
+          item,
+          accounts,
+        });
+        await updateCaptureItem(item.id, { status: 'auto_saved', expenseId });
+      } catch {
+        // Leave pending for balance check.
+      }
+    })();
   }
 }
 
@@ -113,8 +113,17 @@ export function startTransactionCaptureBridge(getUserId: () => string | null | u
   const mod = getBankCaptureModule();
   if (!mod?.addListener) return () => undefined;
 
+  warmCaptureParseBundle();
+
   const sub = mod.addListener('onBankNotification', (event) => {
     void processPostedNotification(event, { userId: getUserId() ?? null });
+  });
+
+  // Replay alerts that arrived while the process was killed (common on OEM battery savers).
+  void mod.drainPendingNotifications?.().then((pending) => {
+    for (const event of pending) {
+      void processPostedNotification(event, { userId: getUserId() ?? null });
+    }
   });
 
   return () => {
@@ -146,6 +155,14 @@ export async function openAutostartSettings() {
   if (mod?.openAutostartSettings) {
     await mod.openAutostartSettings();
   }
+}
+
+export async function getCaptureDeviceHints() {
+  const mod = getBankCaptureModule();
+  if (mod?.getDeviceHints) {
+    return mod.getDeviceHints();
+  }
+  return null;
 }
 
 export async function isNotificationAccessEnabled(): Promise<boolean> {

@@ -24,7 +24,7 @@ function containsPhrase(haystack: string, needle: string): boolean {
 function longestMatch(haystack: string, keywords: string[]): string | null {
   let best: string | null = null;
   for (const k of keywords) {
-    if (!containsPhrase(haystack, k)) continue;
+    if (!k || !containsPhrase(haystack, k)) continue;
     if (!best || k.length > best.length) best = k;
   }
   return best;
@@ -83,7 +83,7 @@ export function parseBankNotification(
   const rawText = [title, body].filter(Boolean).join('\n').trim();
   const hay = normalizeKeyword(rawText);
 
-  const blockedHit = longestMatch(hay, ctx.blockedKeywords.map(normalizeKeyword));
+  const blockedHit = longestMatch(hay, ctx.blockedKeywords);
   if (blockedHit) {
     return {
       amount: null,
@@ -103,8 +103,8 @@ export function parseBankNotification(
   const amount = extractAmount(rawText);
   let direction = inferDirection(rawText);
 
-  const atmHit = longestMatch(hay, ctx.atmKeywords.map(normalizeKeyword));
-  const transferHit = longestMatch(hay, ctx.transferKeywords.map(normalizeKeyword));
+  const atmHit = longestMatch(hay, ctx.atmKeywords);
+  const transferHit = longestMatch(hay, ctx.transferKeywords);
 
   let category = 'Other';
   let merchantHint: string | null = null;
@@ -124,7 +124,7 @@ export function parseBankNotification(
     let bestCat: string | null = null;
     let bestKw: string | null = null;
     for (const [cat, list] of Object.entries(ctx.categoryKeywords)) {
-      const hit = longestMatch(hay, list.map(normalizeKeyword));
+      const hit = longestMatch(hay, list);
       if (!hit) continue;
       if (!bestKw || hit.length > bestKw.length) {
         bestKw = hit;

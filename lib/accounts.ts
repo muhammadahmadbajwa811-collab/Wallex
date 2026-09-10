@@ -402,16 +402,18 @@ async function logAccountLifecycle(input: {
   }
   const opened = input.kind === 'opened';
   const now = new Date().toISOString();
+  const amount = roundMoney(Math.abs(input.amount));
   const expense: Expense = {
     id: newUuid(),
     user_id: input.userId,
-    amount: roundMoney(Math.abs(input.amount)),
+    amount,
     category: opened ? 'Account opened' : 'Account closed',
     note: opened ? `Opened ${input.name}` : `Closed ${input.name}`,
     spent_at: todayKey(),
     spent_time: null,
     created_at: now,
-    type: 'transfer',
+    // Opening with money is income for Stats; zero/closed stay lifecycle transfers.
+    type: opened && amount > 0 ? 'income' : 'transfer',
     account_id: input.accountId,
     to_account_id: null,
     receipt_path: null,

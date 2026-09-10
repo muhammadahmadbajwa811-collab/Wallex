@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { CATEGORIES } from '@/constants/Categories';
 import { GUEST_USER_ID, isGuest, isGuestUserId } from '@/lib/guest';
+import { getSessionCacheUser } from '@/lib/sessionCache';
 import { supabase } from '@/lib/supabase';
 
 export type CategoryScope = 'expense' | 'income' | 'both';
@@ -68,10 +69,22 @@ function scopedKey(userId: string) {
 
 async function localKey(): Promise<string> {
   if (isGuest()) return scopedKey(GUEST_USER_ID);
-  const { data } = await supabase.auth.getUser();
-  const id = data.user?.id;
-  if (id && !isGuestUserId(id)) return scopedKey(id);
+  // Prefer session cache — avoid supabase.auth.getUser() on the capture hot path.
+  const cached = getSessionCacheUser();
+  if (cached && !isGuestUserId(cached)) return scopedKey(cached);
+  try {
+    const { data } = await supabase.auth.getUser();
+    const id = data.user?.id;
+    if (id && !isGuestUserId(id)) return scopedKey(id);
+  } catch {
+    // fall through
+  }
   return scopedKey(GUEST_USER_ID);
+}
+
+/** Disk-only customs — never hits Supabase. Safe for notification capture. */
+export async function listCustomCategoriesLocal(): Promise<CustomCategory[]> {
+  return readLocal();
 }
 
 async function readLocal(): Promise<CustomCategory[]> {
@@ -93,6 +106,12 @@ async function persist(list: CustomCategory[]) {
   const key = await localKey();
   await AsyncStorage.setItem(key, JSON.stringify(list));
   notify();
+  try {
+    const { invalidateCaptureCaches } = await import('@/lib/transactionCapture/prefs');
+    invalidateCaptureCaches();
+  } catch {
+    // optional
+  }
   if (isGuest()) return;
   const { data } = await supabase.auth.getUser();
   const userId = data.user?.id;

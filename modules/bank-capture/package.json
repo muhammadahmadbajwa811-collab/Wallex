@@ -1,6 +1,15 @@
 {
   "name": "bank-capture",
   "version": "1.0.0",
+  "description": "Android notification listener for bank transaction capture",
   "main": "index.ts",
-  "private": true
+  "types": "index.ts",
+  "private": true,
+  "scripts": {},
+  "keywords": ["react-native", "expo", "bank-capture"],
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  }
 }

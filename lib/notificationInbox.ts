@@ -155,6 +155,25 @@ export async function markInboxRead(id: string): Promise<void> {
   if (changed) await writeAll(next);
 }
 
+export async function removeInboxNotification(id: string): Promise<InboxNotification | null> {
+  if (isGuest()) return null;
+  const items = await readAll();
+  const removed = items.find((i) => i.id === id) ?? null;
+  if (!removed) return null;
+  await writeAll(items.filter((i) => i.id !== id));
+  return removed;
+}
+
+export async function restoreInboxNotification(item: InboxNotification): Promise<void> {
+  if (isGuest()) return;
+  const id = ownerId;
+  if (!id || isGuestUserId(id)) return;
+  if (item.userId && item.userId !== id) return;
+  const items = await readAll();
+  if (items.some((i) => i.id === item.id)) return;
+  await writeAll([{ ...item, userId: id }, ...items]);
+}
+
 export async function markAllInboxRead(): Promise<void> {
   if (isGuest()) return;
   const items = await readAll();

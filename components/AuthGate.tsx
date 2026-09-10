@@ -91,6 +91,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
     const onOnboarding = root === 'onboarding';
     const onWelcome = String(root) === 'welcome';
     const onChangePassword = root === 'change-password';
+    const onAuthCallback = root === 'auth';
+    const onNotFound = String(root) === '+not-found';
 
     if (!configured && !isGuest) {
       if (!inAuthGroup) {
@@ -99,7 +101,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (!session && !isGuest && !inAuthGroup) {
+    if (!session && !isGuest && !inAuthGroup && !onAuthCallback) {
       router.replace('/(auth)/login');
       return;
     }
@@ -118,8 +120,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
 
     if ((session || isGuest) && onboardingDone === false && !onOnboarding) {
-      router.replace('/onboarding');
-      return;
+      // Guests on login/signup are upgrading — don't pull them back to onboarding.
+      if (!(isGuest && !session && inAuthGroup)) {
+        router.replace('/onboarding');
+        return;
+      }
     }
 
     if ((session || isGuest) && onboardingDone === true && onOnboarding && !previewOnboarding) {
@@ -127,11 +132,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
       return;
     }
 
+    // Guests may open login/signup to create a real account. Only bounce them
+    // from the root/welcome screens — not from the auth group.
     if (
       (session || isGuest) &&
       onboardingDone === true &&
-      (inAuthGroup || onIndex || onWelcome)
+      (onIndex || onWelcome || onAuthCallback || onNotFound)
     ) {
+      router.replace('/(tabs)');
+      return;
+    }
+
+    if (session && onboardingDone === true && inAuthGroup) {
       router.replace('/(tabs)');
     }
   }, [

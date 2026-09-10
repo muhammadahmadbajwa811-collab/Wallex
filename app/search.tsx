@@ -15,7 +15,7 @@ import { ErrorText, Field, Label, PrimaryButton } from '@/components/ui';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts } from '@/lib/accounts';
-import { searchExpenses, toDateInputValue, transactionScreen } from '@/lib/expenses';
+import { searchExpenses, toDateInputValue, transactionScreen, formatTransactionTitle } from '@/lib/expenses';
 import { listLoans } from '@/lib/loans';
 import { friendlyDbError } from '@/lib/profiles';
 import { useCategoryOptions } from '@/lib/useCategories';
@@ -96,7 +96,7 @@ export default function SearchScreen() {
           ...rows.slice(0, 8).map((expense) => ({
             kind: 'tx' as const,
             id: expense.id,
-            title: expense.note?.trim() || expense.category,
+            title: formatTransactionTitle(expense, names),
             subtitle: [
               expense.category,
               expense.spent_at,

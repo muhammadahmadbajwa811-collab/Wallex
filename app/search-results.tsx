@@ -83,18 +83,12 @@ export default function SearchResultsScreen() {
               title="Results"
               subtitle={q ? `Matches for “${q}”` : 'Filtered transactions'}
               compact
-              showBack
-            />
-            <View style={styles.body}>
-              <Text
-                style={resolveAppTextStyle({
-                  color: colors.textMuted,
-                  fontSize: 13,
-                  fontWeight: '600',
-                  marginBottom: 12,
-                })}>
+              showBack>
+              <Text style={styles.countInBanner}>
                 {rows.length} transaction{rows.length === 1 ? '' : 's'}
               </Text>
+            </ScreenHero>
+            <View style={styles.body}>
               <ErrorText message={error} />
             </View>
           </>
@@ -124,4 +118,11 @@ const styles = StyleSheet.create({
   list: { paddingBottom: 40 },
   body: { paddingHorizontal: 16, marginTop: -8 },
   bodyPad: { paddingHorizontal: 16 },
+  countInBanner: resolveAppTextStyle({
+    color: 'rgba(255,255,255,0.95)',
+    marginTop: 12,
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  }),
 });

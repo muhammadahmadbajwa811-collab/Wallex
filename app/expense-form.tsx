@@ -348,38 +348,27 @@ export default function ExpenseFormScreen() {
       <KeyboardScreen backgroundColor={colors.background} contentContainerStyle={styles.content}>
           {!editingId ? (
             <View style={styles.typeBlock}>
-              <View style={styles.typeRow}>
-                <Pressable
-                  onPress={() => setTypeMenuOpen(false)}
-                  style={[
-                    styles.typeChip,
-                    {
-                      backgroundColor: colors.primary,
-                      borderColor: colors.primary,
-                    },
-                  ]}>
-                  <Text style={{ color: '#fff', fontWeight: '700' }}>
-                    {txType === 'income' ? 'Income' : 'Expense'}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Switch expense or income"
-                  onPress={() => setTypeMenuOpen((v) => !v)}
-                  style={[
-                    styles.typeMenuBtn,
-                    {
-                      backgroundColor: colors.card,
-                      borderColor: colors.border,
-                    },
-                  ]}>
-                  <FontAwesome
-                    name={typeMenuOpen ? 'chevron-up' : 'chevron-down'}
-                    size={14}
-                    color={colors.text}
-                  />
-                </Pressable>
-              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Switch expense or income"
+                onPress={() => setTypeMenuOpen((v) => !v)}
+                style={[
+                  styles.typeChip,
+                  {
+                    backgroundColor: colors.primary,
+                    borderColor: colors.primary,
+                  },
+                ]}>
+                <Text style={{ color: '#fff', fontWeight: '700', textAlign: 'center' }}>
+                  {txType === 'income' ? 'Income' : 'Expense'}
+                </Text>
+                <FontAwesome
+                  name={typeMenuOpen ? 'chevron-up' : 'chevron-down'}
+                  size={13}
+                  color="#fff"
+                  style={styles.typeChipChevron}
+                />
+              </Pressable>
               {typeMenuOpen ? (
                 <Pressable
                   onPress={() => {
@@ -733,23 +722,22 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: 20, paddingBottom: 40 },
   typeBlock: { marginBottom: 16 },
-  typeRow: { flexDirection: 'row', gap: 10 },
   typeChip: {
-    flex: 1,
+    width: '100%',
     borderWidth: 1,
     borderRadius: 12,
     paddingVertical: 12,
-    alignItems: 'center',
-  },
-  typeMenuBtn: {
-    width: 48,
-    borderWidth: 1,
-    borderRadius: 12,
+    paddingHorizontal: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  typeChipChevron: {
+    position: 'absolute',
+    right: 16,
+  },
   typeAltChip: {
     marginTop: 8,
+    width: '100%',
     borderWidth: 1,
     borderRadius: 12,
     paddingVertical: 12,

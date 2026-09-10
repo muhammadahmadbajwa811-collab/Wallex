@@ -77,7 +77,7 @@ export function formatTransactionDescription(
   accountNames: Record<string, string> = {},
   savingsIds: Record<string, boolean> = {}
 ): string {
-  const note = item.note?.trim() || item.category;
+  const rawNote = item.note?.trim() || null;
   const myAccount =
     item.account_id && accountNames[item.account_id] ? accountNames[item.account_id] : null;
   const otherName = item.counterparty_name?.trim() || null;
@@ -89,17 +89,41 @@ export function formatTransactionDescription(
 
   const type = item.type ?? 'expense';
   if (isBalanceAdjustmentCategory(item.category)) {
-    const parts = [item.note?.trim() || item.category];
+    const parts = [rawNote || item.category];
     if (myAccount) parts.push(myAccount);
     return parts.join(' · ');
   }
   if (type === 'loan' || isLoanLedgerCategory(item.category)) {
-    const parts = [item.note?.trim() || item.category];
+    const parts = [rawNote || item.category];
     if (otherName) parts.push(otherName);
     if (myAccount) parts.push(myAccount);
     return parts.join(' · ');
   }
-  const parts: string[] = [note];
+
+  if (type === 'transfer') {
+    if (item.category === 'Account opened' || item.category === 'Account closed') {
+      return rawNote || item.category;
+    }
+    const toName =
+      item.to_account_id && accountNames[item.to_account_id]
+        ? accountNames[item.to_account_id]
+        : null;
+    const parts: string[] = [];
+    const cleanNote = listFriendlyNote(rawNote);
+    if (cleanNote) parts.push(cleanNote);
+    if (myAccount) parts.push(`From: ${myAccount}`);
+    if (toName) parts.push(`To: ${toName}`);
+    const fromSav = Boolean(item.account_id && savingsIds[item.account_id]);
+    const toSav = Boolean(item.to_account_id && savingsIds[item.to_account_id]);
+    const noteLower = (rawNote || '').toLowerCase();
+    if (!fromSav && toSav && !noteLower.includes('saved')) parts.push('Saved');
+    if (fromSav && !toSav && !noteLower.includes('used savings')) parts.push('Used savings');
+    const fee = Number(item.fee_amount ?? 0);
+    if (fee > 0) parts.push(`Fee ${fee}`);
+    return parts.join(' · ') || 'Transfer';
+  }
+
+  const parts: string[] = [rawNote || item.category];
 
   if (type === 'income') {
     if (other) parts.push(`From: ${other}`);
@@ -107,27 +131,75 @@ export function formatTransactionDescription(
   } else if (type === 'expense') {
     if (myAccount) parts.push(`From: ${myAccount}`);
     if (other) parts.push(`To: ${other}`);
-  } else if (type === 'transfer') {
-    if (item.category === 'Account opened' || item.category === 'Account closed') {
-      return item.note?.trim() || item.category;
-    }
-    const toName =
-      item.to_account_id && accountNames[item.to_account_id]
-        ? accountNames[item.to_account_id]
-        : null;
-    if (myAccount) parts.push(`From: ${myAccount}`);
-    if (toName) parts.push(`To: ${toName}`);
-    const fromSav = Boolean(item.account_id && savingsIds[item.account_id]);
-    const toSav = Boolean(item.to_account_id && savingsIds[item.to_account_id]);
-    const noteLower = note.toLowerCase();
-    if (!fromSav && toSav && !noteLower.includes('saved')) parts.push('Saved');
-  if (fromSav && !toSav && !noteLower.includes('used savings')) parts.push('Used savings');
   }
 
   const fee = Number(item.fee_amount ?? 0);
   if (fee > 0) parts.push(`Fee ${fee}`);
 
   return parts.join(' · ');
+}
+
+/** Short list title — bank→bank for transfers; never show fee-only or raw SMS capture text. */
+export function formatTransactionTitle(
+  item: Expense,
+  accountNames: Record<string, string> = {},
+  savingsIds: Record<string, boolean> = {}
+): string {
+  const type = item.type ?? 'expense';
+  const myAccount =
+    item.account_id && accountNames[item.account_id] ? accountNames[item.account_id] : null;
+  const toName =
+    item.to_account_id && accountNames[item.to_account_id]
+      ? accountNames[item.to_account_id]
+      : null;
+
+  if (isBalanceAdjustmentCategory(item.category)) {
+    return item.note?.trim() || item.category;
+  }
+
+  if (type === 'loan' || isLoanLedgerCategory(item.category)) {
+    return item.note?.trim() || item.category;
+  }
+
+  if (type === 'transfer') {
+    if (item.category === 'Account opened' || item.category === 'Account closed') {
+      return item.note?.trim() || item.category;
+    }
+    if (myAccount && toName) return `${myAccount} → ${toName}`;
+    if (myAccount) return `From ${myAccount}`;
+    if (toName) return `To ${toName}`;
+    return listFriendlyNote(item.note) || 'Transfer';
+  }
+
+  const cleaned = listFriendlyNote(item.note);
+  if (cleaned) return cleaned;
+  if (type === 'income' && myAccount) return `To ${myAccount}`;
+  if (type === 'expense' && myAccount) return `From ${myAccount}`;
+  void savingsIds;
+  return item.category;
+}
+
+function isFeeOrTaxOnlyNote(note: string): boolean {
+  return /^(Fee|Tax)\s+[\d.,]+(\s*[·•|,]\s*(Fee|Tax)\s+[\d.,]+)*$/i.test(note.trim());
+}
+
+/** Strip capture provenance / fee-only notes for list titles. */
+function listFriendlyNote(note?: string | null): string | null {
+  if (!note?.trim()) return null;
+  let n = note.trim();
+  if (isFeeOrTaxOnlyNote(n)) return null;
+
+  const parts = n
+    .split(/\s*[·•]\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .filter((p) => !/^from bank notification$/i.test(p))
+    .filter((p) => !isFeeOrTaxOnlyNote(p))
+    .filter((p) => !/^(transfer|atm\s*\/?\s*cash)$/i.test(p));
+
+  if (!parts.length) return null;
+  const first = parts[0];
+  return first.length > 42 ? `${first.slice(0, 39)}…` : first;
 }
 
 async function queueExpenseAndAccounts(userId: string, expense: Expense) {
@@ -728,9 +800,6 @@ export function transactionScreen(item: Expense): {
   pathname: '/loan-form' | '/transaction-detail';
   params: { id: string; mode?: string };
 } {
-  if (isLoanLedgerTx(item) && item.loan_id) {
-    return { pathname: '/loan-form', params: { id: item.loan_id, mode: 'edit' } };
-  }
   return { pathname: '/transaction-detail', params: { id: item.id } };
 }
 
@@ -784,6 +853,10 @@ export function spendTotalOf(item: Expense): number {
 export function incomeTotalOf(item: Expense): number {
   if (item.count_in_budget && isLoanMoneyInCategory(item.category)) {
     return roundMoney(Number(item.amount));
+  }
+  // Starting balance when creating a wallet/bank — counts as money in for Stats.
+  if (item.category === 'Account opened') {
+    return roundMoney(Math.max(0, Number(item.amount)));
   }
   if (item.type !== 'income') return 0;
   if (isLoanLedgerCategory(item.category) || isBalanceAdjustmentCategory(item.category)) return 0;

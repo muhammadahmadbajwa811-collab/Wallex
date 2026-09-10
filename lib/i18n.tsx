@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { reloadAppAsync } from 'expo';
 import {
   createContext,
   useCallback,
@@ -8,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { I18nManager } from 'react-native';
+import { I18nManager, Platform } from 'react-native';
 
 import { en, hi, ur, type Dict } from '@/lib/i18nMessages';
 
@@ -27,6 +28,8 @@ export const APP_LANGUAGES: AppLanguage[] = [
 ];
 
 const LANG_KEY = 'expense_tracker_language_v1';
+/** Guard against reload loops if native RTL still mismatches after one restart. */
+const RTL_RELOAD_GUARD_KEY = 'expense_tracker_rtl_reload_guard_v1';
 
 const TABLES: Record<string, Dict> = { en, ur, hi };
 
@@ -61,12 +64,63 @@ export function t(
   return interpolate(raw, vars);
 }
 
+function languageByCode(code: string): AppLanguage {
+  return APP_LANGUAGES.find((l) => l.code === code) ?? APP_LANGUAGES[0]!;
+}
+
+function applyWebDirection(wantRtl: boolean) {
+  if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+  document.documentElement.dir = wantRtl ? 'rtl' : 'ltr';
+  document.documentElement.lang = currentCode;
+}
+
+/**
+ * Native RTL only takes effect after a full JS reload. Without that restart,
+ * switching Urdu → English leaves the whole UI mirrored until reinstall.
+ * Returns true when a reload was started (caller should stop further work).
+ */
+async function syncLayoutDirection(wantRtl: boolean, opts?: { allowReload?: boolean }): Promise<boolean> {
+  applyWebDirection(wantRtl);
+  if (Platform.OS === 'web') return false;
+
+  try {
+    I18nManager.allowRTL(wantRtl);
+    I18nManager.forceRTL(wantRtl);
+  } catch {
+    // ignore
+  }
+
+  if (I18nManager.isRTL === wantRtl) {
+    await AsyncStorage.removeItem(RTL_RELOAD_GUARD_KEY).catch(() => undefined);
+    return false;
+  }
+
+  if (opts?.allowReload === false) return false;
+
+  const guard = await AsyncStorage.getItem(RTL_RELOAD_GUARD_KEY).catch(() => null);
+  const stamp = wantRtl ? 'rtl' : 'ltr';
+  if (guard === stamp) {
+    // Already tried once this session preference — avoid infinite reload.
+    return false;
+  }
+  await AsyncStorage.setItem(RTL_RELOAD_GUARD_KEY, stamp).catch(() => undefined);
+  try {
+    await reloadAppAsync('layout-direction');
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 export async function loadSavedLanguage(): Promise<string> {
   try {
     const raw = await AsyncStorage.getItem(LANG_KEY);
     if (raw && APP_LANGUAGES.some((l) => l.code === raw)) {
       currentCode = raw;
       notifyLanguage();
+      const lang = languageByCode(raw);
+      // Heal stuck RTL/LTR from a previous language switch without reinstall.
+      await syncLayoutDirection(Boolean(lang.rtl));
       return raw;
     }
     if (raw) {
@@ -76,6 +130,7 @@ export async function loadSavedLanguage(): Promise<string> {
   } catch {
     // ignore
   }
+  await syncLayoutDirection(false);
   return currentCode;
 }
 
@@ -83,19 +138,18 @@ export function getLanguageCode() {
   return currentCode;
 }
 
+export function languageWantsRtl(code: string = currentCode) {
+  return Boolean(languageByCode(code).rtl);
+}
+
 export async function setLanguageCode(code: string) {
-  const lang = APP_LANGUAGES.find((l) => l.code === code) ?? APP_LANGUAGES[0]!;
+  const lang = languageByCode(code);
   currentCode = lang.code;
   await AsyncStorage.setItem(LANG_KEY, lang.code);
-  if (I18nManager.isRTL !== Boolean(lang.rtl)) {
-    try {
-      I18nManager.allowRTL(Boolean(lang.rtl));
-      I18nManager.forceRTL(Boolean(lang.rtl));
-    } catch {
-      // ignore
-    }
-  }
-  notifyLanguage();
+  // Clear prior guard so a deliberate language change can reload again.
+  await AsyncStorage.removeItem(RTL_RELOAD_GUARD_KEY).catch(() => undefined);
+  const reloading = await syncLayoutDirection(Boolean(lang.rtl));
+  if (!reloading) notifyLanguage();
   return lang;
 }
 

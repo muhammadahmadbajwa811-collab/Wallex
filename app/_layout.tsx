@@ -4,13 +4,14 @@ import { Stack } from 'expo-router';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useState } from 'react';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import 'react-native-reanimated';
 
 import { AuthGate } from '@/components/AuthGate';
 import { AppLockGate } from '@/components/AppLockGate';
 import { LaunchSplash } from '@/components/LaunchSplash';
+import { ConfirmDialogHost } from '@/components/ConfirmDialogHost';
 import { ModalHeaderBack } from '@/components/ModalHeaderBack';
 import { ToastHost } from '@/components/ToastHost';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -20,7 +21,7 @@ import { applyAppFont } from '@/lib/applyAppFont';
 import { applyKeyboardScrollDefaults } from '@/lib/applyKeyboardScrollDefaults';
 import { AuthProvider } from '@/lib/auth';
 import { CurrencyProvider } from '@/lib/currency';
-import { LanguageProvider, useLanguage } from '@/lib/i18n';
+import { LanguageProvider, languageWantsRtl, useLanguage } from '@/lib/i18n';
 import { consumeLaunchSplash } from '@/lib/launchSplash';
 import { ThemeModeProvider } from '@/lib/theme';
 import { WeekStartProvider } from '@/lib/weekStart';
@@ -44,7 +45,10 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (error) {
-      console.warn('Font load error:', error);
+      // Font timeouts are common on slow web preview — app still runs with fallbacks.
+      if (__DEV__) {
+        console.warn('Font load warning:', error.message || error);
+      }
     }
   }, [error]);
 
@@ -140,7 +144,8 @@ const HERO_BACK_SCREENS = new Set([
 function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme];
-  const { t } = useLanguage();
+  const { t, code } = useLanguage();
+  const rtl = languageWantsRtl(code);
 
   const navTheme =
     colorScheme === 'dark'
@@ -170,46 +175,51 @@ function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
   return (
     <ThemeProvider value={navTheme}>
       <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
-      <AuthGate>
-        <AppLockGate deferPrompt={launchActive}>
-          <Stack
-            screenOptions={{
-              headerShown: false,
-              headerTitleStyle: resolveAppTextStyle({
-                fontWeight: '700',
-              }),
-              headerBackTitleStyle: resolveAppTextStyle({
-                fontWeight: '500',
-              }),
-            }}>
+      {/* Remount + CSS direction so LTR/RTL can't stick after language flips (esp. web). */}
+      <View key={`dir-${rtl ? 'rtl' : 'ltr'}-${code}`} style={{ flex: 1, direction: rtl ? 'rtl' : 'ltr' }}>
+        <AuthGate>
+          <AppLockGate deferPrompt={launchActive}>
+            <Stack
+              screenOptions={{
+                headerShown: false,
+                headerTitleStyle: resolveAppTextStyle({
+                  fontWeight: '700',
+                }),
+                headerBackTitleStyle: resolveAppTextStyle({
+                  fontWeight: '500',
+                }),
+              }}>
             <Stack.Screen name="index" />
             <Stack.Screen name="(auth)" />
             <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="auth" options={{ headerShown: false }} />
             {modalScreens.map((screen) => {
-              const useHeroBack = HERO_BACK_SCREENS.has(screen.name);
-              const isOnboarding = screen.name === 'onboarding';
-              const isWelcome = screen.name === 'welcome';
-              return (
-                <Stack.Screen
-                  key={screen.name}
-                  name={screen.name}
-                  options={{
-                    presentation: isOnboarding || isWelcome ? 'fullScreenModal' : 'modal',
-                    headerShown: !useHeroBack && !isOnboarding && !isWelcome,
-                    title: t(screen.titleKey, screen.titleFallback),
-                    headerBackTitle: '',
-                    headerBackVisible: false,
-                    headerTitleAlign: 'center',
-                    headerTintColor: colors.text,
-                    headerLeft: useHeroBack || isOnboarding || isWelcome ? undefined : () => <ModalHeaderBack />,
-                  }}
-                />
-              );
-            })}
-          </Stack>
-          <ToastHost />
-        </AppLockGate>
-      </AuthGate>
+                const useHeroBack = HERO_BACK_SCREENS.has(screen.name);
+                const isOnboarding = screen.name === 'onboarding';
+                const isWelcome = screen.name === 'welcome';
+                return (
+                  <Stack.Screen
+                    key={screen.name}
+                    name={screen.name}
+                    options={{
+                      presentation: isOnboarding || isWelcome ? 'fullScreenModal' : 'modal',
+                      headerShown: !useHeroBack && !isOnboarding && !isWelcome,
+                      title: t(screen.titleKey, screen.titleFallback),
+                      headerBackTitle: '',
+                      headerBackVisible: false,
+                      headerTitleAlign: 'center',
+                      headerTintColor: colors.text,
+                      headerLeft: useHeroBack || isOnboarding || isWelcome ? undefined : () => <ModalHeaderBack />,
+                    }}
+                  />
+                );
+              })}
+            </Stack>
+            <ToastHost />
+            <ConfirmDialogHost />
+          </AppLockGate>
+        </AuthGate>
+      </View>
     </ThemeProvider>
   );
 }

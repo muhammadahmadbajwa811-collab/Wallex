@@ -8,7 +8,7 @@ import { getCategoryColor, isLoanLedgerCategory, isLoanMoneyInCategory } from '@
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useCurrency } from '@/lib/currency';
-import { formatTransactionDescription, displayedTxAmount } from '@/lib/expenses';
+import { formatTransactionDescription, formatTransactionTitle, displayedTxAmount } from '@/lib/expenses';
 import type { Expense } from '@/types/expense';
 
 export function ExpenseListItem({
@@ -33,6 +33,7 @@ export function ExpenseListItem({
   const amountColor =
     moneyIn ? colors.success : txType === 'transfer' ? colors.textMuted : colors.danger;
 
+  const title = formatTransactionTitle(expense, accountNames, savingsIds);
   const subtitle = formatTransactionDescription(expense, accountNames, savingsIds);
 
   return (
@@ -53,7 +54,7 @@ export function ExpenseListItem({
             styles.category,
             { color: txType === 'transfer' ? colors.textMuted : colors.text },
           ]}>
-          {expense.category}
+          {title}
           {txType === 'income' ? ' · Income' : txType === 'transfer' ? ' · Transfer' : loanTx ? ' · Loan' : ''}
         </AppText>
         <AppText style={[styles.note, { color: colors.textMuted }]} numberOfLines={2}>

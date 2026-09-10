@@ -20,8 +20,19 @@ export type CaptureQueueItem = {
 type Listener = () => void;
 const listeners = new Set<Listener>();
 
+let memoryQueue: CaptureQueueItem[] | null = null;
+let memoryOwner: string | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let writeChain: Promise<void> = Promise.resolve();
+
 function emit() {
-  listeners.forEach((l) => l());
+  listeners.forEach((l) => {
+    try {
+      l();
+    } catch {
+      // ignore
+    }
+  });
 }
 
 export function subscribeCaptureQueue(listener: Listener) {
@@ -41,7 +52,15 @@ function queueKey(): string | null {
   return id ? `${QUEUE_BASE}:${id}` : null;
 }
 
-async function readQueue(): Promise<CaptureQueueItem[]> {
+function ensureOwnerMemory(): CaptureQueueItem[] {
+  const id = ownerId();
+  if (memoryQueue && memoryOwner === id) return memoryQueue;
+  memoryQueue = [];
+  memoryOwner = id;
+  return memoryQueue;
+}
+
+async function readQueueFromDisk(): Promise<CaptureQueueItem[]> {
   const key = queueKey();
   if (!key) return [];
   try {
@@ -50,7 +69,6 @@ async function readQueue(): Promise<CaptureQueueItem[]> {
       const parsed = JSON.parse(raw) as CaptureQueueItem[];
       return Array.isArray(parsed) ? parsed : [];
     }
-    // One-time: claim legacy unscoped queue for this owner only.
     const legacy = await AsyncStorage.getItem(QUEUE_BASE);
     if (legacy && !isGuest()) {
       const parsed = JSON.parse(legacy) as CaptureQueueItem[];
@@ -65,20 +83,42 @@ async function readQueue(): Promise<CaptureQueueItem[]> {
   }
 }
 
-async function writeQueue(items: CaptureQueueItem[]) {
-  const key = queueKey();
-  if (!key) return;
-  await AsyncStorage.setItem(key, JSON.stringify(items.slice(0, 200)));
-  emit();
+function schedulePersist() {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    const key = queueKey();
+    const snapshot = memoryQueue ? memoryQueue.slice(0, 200) : [];
+    if (!key) return;
+    writeChain = writeChain
+      .then(() => AsyncStorage.setItem(key, JSON.stringify(snapshot)))
+      .catch(() => undefined);
+  }, 120);
+}
+
+async function hydrateQueue(): Promise<CaptureQueueItem[]> {
+  const id = ownerId();
+  if (memoryQueue && memoryOwner === id) return memoryQueue;
+  const rows = await readQueueFromDisk();
+  memoryQueue = rows;
+  memoryOwner = id;
+  return memoryQueue;
 }
 
 export async function listCaptureQueue(): Promise<CaptureQueueItem[]> {
-  return readQueue();
+  return hydrateQueue();
 }
 
 export async function listPendingCapture(): Promise<CaptureQueueItem[]> {
-  const all = await readQueue();
+  const all = await hydrateQueue();
   return all.filter((i) => i.status === 'pending');
+}
+
+/** Sync peek for UI when memory is warm — avoids LoadingView flash. */
+export function peekPendingCapture(): CaptureQueueItem[] | null {
+  const id = ownerId();
+  if (!memoryQueue || memoryOwner !== id) return null;
+  return memoryQueue.filter((i) => i.status === 'pending');
 }
 
 export async function upsertCaptureItem(
@@ -86,7 +126,7 @@ export async function upsertCaptureItem(
     status?: CaptureQueueItem['status'];
   }
 ): Promise<CaptureQueueItem> {
-  const all = await readQueue();
+  const all = await hydrateQueue();
   const existing = all.findIndex((i) => i.id === item.id);
   const row: CaptureQueueItem = {
     ...item,
@@ -95,7 +135,10 @@ export async function upsertCaptureItem(
   };
   if (existing >= 0) all[existing] = row;
   else all.unshift(row);
-  await writeQueue(all);
+  memoryQueue = all.slice(0, 200);
+  memoryOwner = ownerId();
+  emit();
+  schedulePersist();
   return row;
 }
 
@@ -103,14 +146,35 @@ export async function updateCaptureItem(
   id: string,
   patch: Partial<CaptureQueueItem>
 ): Promise<CaptureQueueItem | null> {
-  const all = await readQueue();
+  const all = await hydrateQueue();
   const idx = all.findIndex((i) => i.id === id);
   if (idx < 0) return null;
   all[idx] = { ...all[idx]!, ...patch, id };
-  await writeQueue(all);
+  memoryQueue = all;
+  memoryOwner = ownerId();
+  emit();
+  schedulePersist();
   return all[idx]!;
 }
 
 export async function clearCaptureQueue(): Promise<void> {
-  await writeQueue([]);
+  ensureOwnerMemory();
+  memoryQueue = [];
+  memoryOwner = ownerId();
+  emit();
+  const key = queueKey();
+  if (key) {
+    writeChain = writeChain
+      .then(() => AsyncStorage.setItem(key, '[]'))
+      .catch(() => undefined);
+  }
+}
+
+export function invalidateCaptureQueueMemory() {
+  memoryQueue = null;
+  memoryOwner = null;
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
 }

@@ -31,7 +31,7 @@ import {
   upsertDeviceAccount,
   upsertDeviceExpense,
 } from '@/lib/deviceLedger';
-import { getLastOnline, probeOnline, startConnectivityWatcher } from '@/lib/connectivity';
+import { getLastOnline, ensureOnline, startConnectivityWatcher, subscribeConnectivity } from '@/lib/connectivity';
 import { GUEST_USER_ID, isGuest, isGuestUserId } from '@/lib/guest';
 import { isLocalExpenseId, isUuid, newUuid } from '@/lib/ids';
 import { applyDeltasToAccounts, newDeviceId } from '@/lib/localLedger';
@@ -95,6 +95,14 @@ let syncStarted = false;
 let syncUserId: string | null = null;
 let lastSyncError: string | null = null;
 let hydratedUsers = new Set<string>();
+/** Prevent read-triggered sync storms (home load fires several list* → requestSync). */
+let lastSyncAttemptAt = 0;
+let lastSyncFailAt = 0;
+const SYNC_MIN_GAP_MS = 4_000;
+const SYNC_FAIL_COOLDOWN_MS = 12_000;
+/** Drop / skip rows that keep failing with non-network errors so one poison item can't block the queue. */
+const itemFailCounts = new Map<string, number>();
+const POISON_DROP_AFTER = 4;
 
 function notifySync() {
   syncListeners.forEach((listener) => listener());
@@ -620,7 +628,7 @@ export async function pullFromCloud(userId: string): Promise<void> {
   if (isGuestUserId(userId) || isGuest()) return;
   const mode = await getStorageMode(userId);
   if (!cloudSyncEnabled(mode)) return;
-  const online = await probeOnline();
+  const online = await ensureOnline({ force: getLastOnline() !== true });
   if (!online) return;
 
   const items = await readOutbox(userId);
@@ -820,11 +828,19 @@ async function pushItem(userId: string, item: OutboxItem) {
     return;
   }
 
+  // Every cloud row must carry the owner — missing user_id is a common silent fail.
+  if (!payload.user_id) payload.user_id = userId;
+
   if (payload.id && !isUuid(String(payload.id))) {
     const localId = String(payload.id);
     delete payload.id;
     const inserted = await supabase.from(table).insert(payload).select('id').single();
-    if (inserted.error) throw new Error(inserted.error.message);
+    if (inserted.error) {
+      // Already uploaded earlier under a different id — treat as done.
+      const msg = inserted.error.message.toLowerCase();
+      if (msg.includes('duplicate') || msg.includes('unique')) return;
+      throw new Error(inserted.error.message);
+    }
     const cloudId = String(inserted.data?.id ?? '');
     if (cloudId) await remapId(userId, item.collection, localId, cloudId);
     return;
@@ -833,39 +849,78 @@ async function pushItem(userId: string, item: OutboxItem) {
   await upsertCloud(table, payload);
 }
 
-export async function syncOfflineDrafts(userId: string): Promise<number> {
+export async function syncOfflineDrafts(userId: string, opts?: { force?: boolean }): Promise<number> {
   if (!userId || isGuestUserId(userId) || isGuest()) return 0;
   const mode = await getStorageMode(userId);
-  if (!cloudSyncEnabled(mode)) return 0;
+  if (!cloudSyncEnabled(mode)) {
+    lastSyncError = 'Cloud backup is off. Turn it on in Settings → Storage.';
+    return 0;
+  }
   if (syncing) return 0;
-  const online = getLastOnline() ?? (await probeOnline());
-  if (!online) return 0;
+  const force = Boolean(opts?.force);
+  const now = Date.now();
+  if (!force && now - lastSyncFailAt < SYNC_FAIL_COOLDOWN_MS) return 0;
+  if (!force && now - lastSyncAttemptAt < SYNC_MIN_GAP_MS) return 0;
 
+  // Always re-probe when forced or previously offline — stale false blocked Sync forever.
+  const online = await ensureOnline({ force: force || getLastOnline() !== true });
+  if (!online) {
+    lastSyncError = 'You appear offline. Check your connection and try again.';
+    return 0;
+  }
+
+  lastSyncAttemptAt = Date.now();
   const items = await readOutbox(userId);
   if (!items.length) {
+    syncing = true;
     try {
       await pullFromCloud(userId);
+      lastSyncError = null;
     } catch (err) {
-      if (!isNetworkError(err)) lastSyncError = err instanceof Error ? err.message : String(err);
+      if (!isNetworkError(err)) {
+        lastSyncError = err instanceof Error ? err.message : String(err);
+        lastSyncFailAt = Date.now();
+      }
+    } finally {
+      syncing = false;
+      notifySync();
     }
     return 0;
   }
 
   syncing = true;
-  notifySync();
   const remaining: OutboxItem[] = [];
   let synced = 0;
   try {
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
+      const failKey = `${item.collection}:${item.rowId}:${item.op}`;
       try {
         await pushItem(userId, item);
         synced += 1;
         lastSyncError = null;
+        lastSyncFailAt = 0;
+        itemFailCounts.delete(failKey);
       } catch (err) {
-        remaining.push(item, ...items.slice(i + 1));
-        lastSyncError = err instanceof Error ? err.message : String(err);
-        break;
+        const message = err instanceof Error ? err.message : String(err);
+        if (isNetworkError(err)) {
+          remaining.push(item, ...items.slice(i + 1));
+          lastSyncError = message;
+          lastSyncFailAt = Date.now();
+          break;
+        }
+        const fails = (itemFailCounts.get(failKey) ?? 0) + 1;
+        itemFailCounts.set(failKey, fails);
+        lastSyncError = message;
+        lastSyncFailAt = Date.now();
+        // One bad row must not freeze the whole outbox — keep trying others.
+        if (fails < POISON_DROP_AFTER) {
+          remaining.push(item);
+        } else {
+          itemFailCounts.delete(failKey);
+          // Drop poison after repeated non-network failures so the banner can clear.
+          lastSyncError = `Skipped a change that could not upload (${item.collection}).`;
+        }
       }
     }
     await writeOutbox(userId, remaining);
@@ -876,33 +931,36 @@ export async function syncOfflineDrafts(userId: string): Promise<number> {
         // Local copy is already the live ledger.
       }
     }
-    if (synced > 0) notifySync();
     return synced;
   } finally {
     syncing = false;
+    // One notify at the end — never from mid-sync — so UI refresh can't re-enter sync.
     notifySync();
   }
 }
 
-export async function requestSync(userId?: string) {
+export async function requestSync(userId?: string, opts?: { force?: boolean }) {
   const id = userId ?? ownerId();
   if (!id || isGuestUserId(id)) return 0;
   await ensureLocalHydrated(id);
-  return syncOfflineDrafts(id).catch(() => 0);
+  return syncOfflineDrafts(id, opts).catch(() => 0);
 }
 
 export function startBackgroundSync() {
   if (syncStarted) return;
   syncStarted = true;
   startConnectivityWatcher();
-  const tick = () => {
+  const tick = (force = false) => {
     const id = ownerId();
     if (!id || isGuestUserId(id)) return;
-    void requestSync(id);
+    void requestSync(id, force ? { force: true } : undefined);
   };
   AppState.addEventListener('change', (state) => {
-    if (state === 'active') tick();
+    if (state === 'active') tick(true);
   });
-  setInterval(tick, 25000);
-  setTimeout(tick, 800);
+  subscribeConnectivity((online) => {
+    if (online) tick(true);
+  });
+  setInterval(() => tick(false), 15000);
+  setTimeout(() => tick(true), 600);
 }

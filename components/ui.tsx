@@ -73,7 +73,7 @@ export function Field(props: TextInputProps) {
       placeholderTextColor={colors.textMuted}
       {...props}
       onFocus={(e) => {
-        scrollOnFocus();
+        scrollOnFocus(e as never);
         props.onFocus?.(e);
       }}
       style={[

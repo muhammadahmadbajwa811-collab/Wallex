@@ -1,0 +1,13 @@
+# Keep EAS uploads small/fast — docs and local artifacts are not needed for the APK.
+docs/
+*.pdf
+dist/
+dist-android-check/
+.claude/
+agent-transcripts/
+*.log
+.git/
+.expo-web-tmp/
+.wallet-checkpoint/
+*.full.ttf
+assets/fonts/*.full.ttf

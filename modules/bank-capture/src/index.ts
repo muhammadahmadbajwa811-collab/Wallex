@@ -8,6 +8,14 @@ export type NativePostedNotification = {
   postTime: number;
 };
 
+export type DeviceHints = {
+  manufacturer: string;
+  brand: string;
+  model: string;
+  family: string;
+  sdkInt: number;
+};
+
 type Subscription = { remove: () => void };
 
 type BankCaptureNativeModule = {
@@ -15,6 +23,8 @@ type BankCaptureNativeModule = {
   openNotificationListenerSettings: () => Promise<void>;
   openBatterySettings: () => Promise<void>;
   openAutostartSettings: () => Promise<void>;
+  getDeviceHints?: () => Promise<DeviceHints>;
+  drainPendingNotifications?: () => Promise<NativePostedNotification[]>;
   addListener: (
     eventName: 'onBankNotification',
     listener: (event: NativePostedNotification) => void
@@ -51,6 +61,23 @@ const api = {
   async openAutostartSettings() {
     if (!native) throw new Error(LINKING_ERROR);
     return native.openAutostartSettings();
+  },
+  async getDeviceHints(): Promise<DeviceHints | null> {
+    if (!native?.getDeviceHints) return null;
+    try {
+      return await native.getDeviceHints();
+    } catch {
+      return null;
+    }
+  },
+  async drainPendingNotifications(): Promise<NativePostedNotification[]> {
+    if (!native?.drainPendingNotifications) return [];
+    try {
+      const rows = await native.drainPendingNotifications();
+      return Array.isArray(rows) ? rows : [];
+    } catch {
+      return [];
+    }
   },
   addListener(
     event: 'onBankNotification',

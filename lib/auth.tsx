@@ -66,14 +66,62 @@ async function createSessionFromUrl(url: string): Promise<Session | null> {
 
   const access_token = params.access_token;
   const refresh_token = params.refresh_token;
-  if (!access_token || !refresh_token) return null;
+  if (access_token && refresh_token) {
+    const { data, error } = await supabase.auth.setSession({
+      access_token,
+      refresh_token,
+    });
+    if (error) throw error;
+    return data.session;
+  }
 
-  const { data, error } = await supabase.auth.setSession({
-    access_token,
-    refresh_token,
-  });
-  if (error) throw error;
-  return data.session;
+  // PKCE / email links: ?code=… or ?token_hash=…
+  const tokenHash = params.token_hash;
+  const type = params.type as
+    | 'signup'
+    | 'invite'
+    | 'magiclink'
+    | 'recovery'
+    | 'email_change'
+    | 'email'
+    | undefined;
+  if (tokenHash && type) {
+    const { data, error } = await supabase.auth.verifyOtp({
+      token_hash: tokenHash,
+      type,
+    });
+    if (error) throw error;
+    if (type === 'recovery') {
+      await AsyncStorage.setItem('expense_tracker_password_recovery', '1');
+    }
+    return data.session;
+  }
+
+  const code = params.code;
+  if (code) {
+    const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+    if (error) throw error;
+    return data.session;
+  }
+
+  return null;
+}
+
+/** Finish OAuth / magic-link from a deep link or browser return URL. */
+export async function completeAuthFromUrl(url: string | null | undefined): Promise<Session | null> {
+  if (!url || !isSupabaseConfigured) return null;
+  if (
+    !url.includes('access_token') &&
+    !url.includes('refresh_token') &&
+    !url.includes('code=') &&
+    !url.includes('token_hash')
+  ) {
+    const { data } = await supabase.auth.getSession();
+    return data.session;
+  }
+  const next = await createSessionFromUrl(url);
+  if (next) await ensureProfileForSession(next);
+  return next;
 }
 
 function friendlyAuthError(message: string | undefined | null): string {
@@ -223,47 +271,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const handleUrl = async (url: string | null) => {
       if (!url) return;
       try {
-        // Hash tokens from OAuth / magic links
-        if (url.includes('access_token') || url.includes('refresh_token')) {
-          const next = await createSessionFromUrl(url);
-          if (next) await ensureProfileForSession(next);
-          return;
-        }
-
-        // Email confirm / OTP links: ?token_hash=...&type=signup|email|recovery
-        const { params, errorCode } = QueryParams.getQueryParams(url);
-        if (errorCode) return;
-        const tokenHash = params.token_hash;
-        const type = params.type as
-          | 'signup'
-          | 'invite'
-          | 'magiclink'
-          | 'recovery'
-          | 'email_change'
-          | 'email'
-          | undefined;
-        if (tokenHash && type) {
-          const { data, error } = await supabase.auth.verifyOtp({
-            token_hash: tokenHash,
-            type,
-          });
-          if (!error && data.session) {
-            await ensureProfileForSession(data.session);
-            if (type === 'recovery') {
-              await AsyncStorage.setItem('expense_tracker_password_recovery', '1');
-            }
-          }
-          return;
-        }
-
-        // PKCE code exchange
-        const code = params.code;
-        if (code) {
-          const { data, error } = await supabase.auth.exchangeCodeForSession(code);
-          if (!error && data.session) {
-            await ensureProfileForSession(data.session);
-          }
-        }
+        await completeAuthFromUrl(url);
       } catch {
         // Ignore malformed deep links
       }
@@ -439,21 +447,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       // Prefer hash tokens; fall back to PKCE ?code= exchange (common on native).
-      let next = await createSessionFromUrl(result.url);
-      if (!next) {
-        const { params, errorCode } = QueryParams.getQueryParams(result.url);
-        if (errorCode) return { error: friendlyAuthError(errorCode) };
-        const code = params.code;
-        if (code) {
-          const exchanged = await supabase.auth.exchangeCodeForSession(code);
-          if (exchanged.error) return { error: friendlyAuthError(exchanged.error.message) };
-          next = exchanged.data.session;
-        }
-      }
+      const next = await completeAuthFromUrl(result.url);
       if (!next) {
         return { error: 'Google sign-in finished, but no session was created. Try again.' };
       }
-      await ensureProfileForSession(next);
       return { error: null };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Google sign-in failed.';

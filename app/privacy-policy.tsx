@@ -12,6 +12,10 @@ const SECTIONS: { heading: string; body: string }[] = [
     body: 'Expense Tracker stores your accounts, transactions, budgets, and preferences on this device by default. You can use the app fully offline.',
   },
   {
+    heading: 'Phone reinstall (Google Backup)',
+    body: 'On Android, when Backup by Google One is enabled on your phone, the system may back up this app’s local data to your Google account and restore it after you uninstall and install again. That is separate from Expense Tracker cloud backup and does not send your ledger to our servers.',
+  },
+  {
     heading: 'Optional cloud backup',
     body: 'If you create an account and turn on cloud backup, selected data may sync to our servers so you can restore it on another device. You can switch back to phone-only storage at any time.',
   },

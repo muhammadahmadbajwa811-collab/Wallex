@@ -34,11 +34,26 @@ export type KeywordOverrides = {
   atm: string[];
 };
 
+/** Pre-baked parse inputs so notification hot path skips AsyncStorage + network. */
+export type CaptureParseBundle = {
+  prefs: CapturePrefs;
+  categoryKeywords: Record<string, string[]>;
+  transferKeywords: string[];
+  atmKeywords: string[];
+  blockedKeywords: string[];
+};
+
 const DEFAULT_PREFS: CapturePrefs = {
   enabled: false,
   mode: 'review',
   linkedBankIds: [],
 };
+
+let prefsCache: CapturePrefs | null = null;
+let overridesCache: KeywordOverrides | null = null;
+let blockedUserCache: string[] | null = null;
+let parseBundleCache: CaptureParseBundle | null = null;
+let parseBundleOwner: string | null = null;
 
 function ownerId(): string | null {
   if (isGuest()) return GUEST_USER_ID;
@@ -52,12 +67,19 @@ function scoped(base: string): string | null {
   return id ? `${base}:${id}` : null;
 }
 
+export function invalidateCaptureCaches() {
+  prefsCache = null;
+  overridesCache = null;
+  blockedUserCache = null;
+  parseBundleCache = null;
+  parseBundleOwner = null;
+}
+
 async function readScopedOrLegacy(base: string): Promise<string | null> {
   const key = scoped(base);
   if (!key) return null;
   const raw = await AsyncStorage.getItem(key);
   if (raw) return raw;
-  // One-time claim of unscoped prefs for accounts only (never guest).
   if (isGuest()) return null;
   const legacy = await AsyncStorage.getItem(base);
   if (!legacy) return null;
@@ -67,19 +89,25 @@ async function readScopedOrLegacy(base: string): Promise<string | null> {
 }
 
 export async function getCapturePrefs(): Promise<CapturePrefs> {
+  if (prefsCache) return prefsCache;
   try {
     const raw = await readScopedOrLegacy(PREFS_BASE);
-    if (!raw) return { ...DEFAULT_PREFS };
+    if (!raw) {
+      prefsCache = { ...DEFAULT_PREFS };
+      return prefsCache;
+    }
     const parsed = JSON.parse(raw) as Partial<CapturePrefs>;
-    return {
+    prefsCache = {
       enabled: Boolean(parsed.enabled),
       mode: parsed.mode === 'auto' ? 'auto' : 'review',
       linkedBankIds: Array.isArray(parsed.linkedBankIds)
         ? parsed.linkedBankIds.filter((x) => typeof x === 'string')
         : [],
     };
+    return prefsCache;
   } catch {
-    return { ...DEFAULT_PREFS };
+    prefsCache = { ...DEFAULT_PREFS };
+    return prefsCache;
   }
 }
 
@@ -92,21 +120,29 @@ export async function setCapturePrefs(next: Partial<CapturePrefs>): Promise<Capt
     linkedBankIds: next.linkedBankIds ?? cur.linkedBankIds,
   };
   if (key) await AsyncStorage.setItem(key, JSON.stringify(merged));
+  prefsCache = merged;
+  parseBundleCache = null;
   return merged;
 }
 
 export async function getKeywordOverrides(): Promise<KeywordOverrides> {
+  if (overridesCache) return overridesCache;
   try {
     const raw = await readScopedOrLegacy(KEYWORDS_BASE);
-    if (!raw) return { category: {}, transfer: [], atm: [] };
+    if (!raw) {
+      overridesCache = { category: {}, transfer: [], atm: [] };
+      return overridesCache;
+    }
     const parsed = JSON.parse(raw) as KeywordOverrides;
-    return {
+    overridesCache = {
       category: parsed.category ?? {},
       transfer: Array.isArray(parsed.transfer) ? parsed.transfer : [],
       atm: Array.isArray(parsed.atm) ? parsed.atm : [],
     };
+    return overridesCache;
   } catch {
-    return { category: {}, transfer: [], atm: [] };
+    overridesCache = { category: {}, transfer: [], atm: [] };
+    return overridesCache;
   }
 }
 
@@ -114,16 +150,16 @@ export async function setKeywordOverrides(next: KeywordOverrides): Promise<void>
   const key = scoped(KEYWORDS_BASE);
   if (!key) return;
   await AsyncStorage.setItem(key, JSON.stringify(next));
+  overridesCache = next;
+  parseBundleCache = null;
 }
 
-export async function getEffectiveCategoryKeywords(): Promise<Record<string, string[]>> {
-  const overrides = await getKeywordOverrides();
-  const { listCustomCategories } = await import('@/lib/customCategories');
-  const customs = await listCustomCategories().catch(() => []);
-
+function buildCategoryKeywords(
+  overrides: KeywordOverrides,
+  customs: { name: string }[]
+): Record<string, string[]> {
   const out: Record<string, string[]> = {};
 
-  // Keywords that now belong to a real category should not linger in a saved Other override.
   const claimedByNamed = new Set<string>();
   for (const key of Object.keys(DEFAULT_CATEGORY_KEYWORDS) as KeywordCategory[]) {
     if (key === 'Other') continue;
@@ -135,39 +171,54 @@ export async function getEffectiveCategoryKeywords(): Promise<Record<string, str
     if (key === 'Other' && override) {
       out[key] = uniqueKeywords(
         override.filter((k) => !claimedByNamed.has(normalizeKeyword(k)))
-      );
+      ).map(normalizeKeyword);
     } else {
-      out[key] = uniqueKeywords(override ?? DEFAULT_CATEGORY_KEYWORDS[key]);
+      out[key] = uniqueKeywords(override ?? DEFAULT_CATEGORY_KEYWORDS[key]).map(normalizeKeyword);
     }
   }
 
   for (const custom of customs) {
-    out[custom.name] = uniqueKeywords(overrides.category[custom.name] ?? []);
+    out[custom.name] = uniqueKeywords(overrides.category[custom.name] ?? []).map(normalizeKeyword);
   }
 
   return out;
+}
+
+export async function getEffectiveCategoryKeywords(): Promise<Record<string, string[]>> {
+  const overrides = await getKeywordOverrides();
+  const { listCustomCategoriesLocal } = await import('@/lib/customCategories');
+  const customs = await listCustomCategoriesLocal().catch(() => []);
+  return buildCategoryKeywords(overrides, customs);
 }
 
 export async function getEffectiveTransferKeywords(): Promise<string[]> {
   const overrides = await getKeywordOverrides();
   return uniqueKeywords(
     overrides.transfer.length ? overrides.transfer : DEFAULT_TRANSFER_KEYWORDS
-  );
+  ).map(normalizeKeyword);
 }
 
 export async function getEffectiveAtmKeywords(): Promise<string[]> {
   const overrides = await getKeywordOverrides();
-  return uniqueKeywords(overrides.atm.length ? overrides.atm : DEFAULT_ATM_KEYWORDS);
+  return uniqueKeywords(overrides.atm.length ? overrides.atm : DEFAULT_ATM_KEYWORDS).map(
+    normalizeKeyword
+  );
 }
 
 export async function getUserBlockedKeywords(): Promise<string[]> {
+  if (blockedUserCache) return blockedUserCache;
   try {
     const raw = await readScopedOrLegacy(BLOCKED_BASE);
-    if (!raw) return [];
+    if (!raw) {
+      blockedUserCache = [];
+      return blockedUserCache;
+    }
     const parsed = JSON.parse(raw) as string[];
-    return uniqueKeywords(Array.isArray(parsed) ? parsed : []);
+    blockedUserCache = uniqueKeywords(Array.isArray(parsed) ? parsed : []);
+    return blockedUserCache;
   } catch {
-    return [];
+    blockedUserCache = [];
+    return blockedUserCache;
   }
 }
 
@@ -175,6 +226,8 @@ export async function setUserBlockedKeywords(list: string[]): Promise<string[]> 
   const key = scoped(BLOCKED_BASE);
   const next = uniqueKeywords(list);
   if (key) await AsyncStorage.setItem(key, JSON.stringify(next));
+  blockedUserCache = next;
+  parseBundleCache = null;
   return next;
 }
 
@@ -195,7 +248,43 @@ export function getAlwaysBlockedKeywords(): string[] {
 
 export async function getAllBlockedKeywords(): Promise<string[]> {
   const user = await getUserBlockedKeywords();
-  return uniqueKeywords([...ALWAYS_BLOCKED_KEYWORDS, ...user]);
+  return uniqueKeywords([...ALWAYS_BLOCKED_KEYWORDS, ...user]).map(normalizeKeyword);
+}
+
+/** One shot for capture: prefs + all keyword sets (cached in memory after first load). */
+export async function getCaptureParseBundle(): Promise<CaptureParseBundle> {
+  const owner = ownerId();
+  if (parseBundleCache && parseBundleOwner === owner) return parseBundleCache;
+
+  const [prefs, overrides, blockedUser] = await Promise.all([
+    getCapturePrefs(),
+    getKeywordOverrides(),
+    getUserBlockedKeywords(),
+  ]);
+  const { listCustomCategoriesLocal } = await import('@/lib/customCategories');
+  const customs = await listCustomCategoriesLocal().catch(() => []);
+
+  const bundle: CaptureParseBundle = {
+    prefs,
+    categoryKeywords: buildCategoryKeywords(overrides, customs),
+    transferKeywords: uniqueKeywords(
+      overrides.transfer.length ? overrides.transfer : DEFAULT_TRANSFER_KEYWORDS
+    ).map(normalizeKeyword),
+    atmKeywords: uniqueKeywords(
+      overrides.atm.length ? overrides.atm : DEFAULT_ATM_KEYWORDS
+    ).map(normalizeKeyword),
+    blockedKeywords: uniqueKeywords([...ALWAYS_BLOCKED_KEYWORDS, ...blockedUser]).map(
+      normalizeKeyword
+    ),
+  };
+  parseBundleCache = bundle;
+  parseBundleOwner = owner;
+  return bundle;
+}
+
+/** Warm disk → memory so the first bank alert after launch is fast. */
+export function warmCaptureParseBundle(): void {
+  void getCaptureParseBundle().catch(() => undefined);
 }
 
 export async function addCategoryKeyword(category: string, word: string): Promise<string[]> {
@@ -223,7 +312,6 @@ export async function removeCategoryKeyword(category: string, word: string): Pro
   return next;
 }
 
-/** Clear keyword overrides for a removed custom category. */
 export async function clearCategoryKeywords(category: string): Promise<void> {
   const overrides = await getKeywordOverrides();
   const key = category.trim();
@@ -236,7 +324,7 @@ export async function resetCaptureKeywordData(): Promise<void> {
   const keys = [scoped(PREFS_BASE), scoped(KEYWORDS_BASE), scoped(BLOCKED_BASE)].filter(
     (k): k is string => Boolean(k)
   );
-  // Also drop legacy unscoped keys when wiping the active identity.
   keys.push(PREFS_BASE, KEYWORDS_BASE, BLOCKED_BASE);
   await AsyncStorage.multiRemove(keys);
+  invalidateCaptureCaches();
 }

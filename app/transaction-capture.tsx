@@ -10,6 +10,7 @@ import { CAPTURE_BANKS } from '@/constants/bankPackages';
 import Colors from '@/constants/Colors';
 import { useLanguage } from '@/lib/i18n';
 import {
+  getCaptureDeviceHints,
   isCaptureNativeAvailable,
   isNotificationAccessEnabled,
   openAutostartSettings,
@@ -24,17 +25,45 @@ import {
 } from '@/lib/transactionCapture/prefs';
 import { showMessage } from '@/lib/uiFeedback';
 
+function oemTipKey(family: string | undefined) {
+  switch (family) {
+    case 'samsung':
+      return 'capture.oem.samsung';
+    case 'xiaomi':
+      return 'capture.oem.xiaomi';
+    case 'vivo':
+      return 'capture.oem.vivo';
+    case 'oppo':
+      return 'capture.oem.oppo';
+    case 'huawei':
+      return 'capture.oem.huawei';
+    case 'transsion':
+      return 'capture.oem.transsion';
+    case 'google':
+      return 'capture.oem.google';
+    default:
+      return 'capture.oem.generic';
+  }
+}
+
 export default function TransactionCaptureScreen() {
   const colors = Colors[useColorScheme()];
   const { t } = useLanguage();
   const [prefs, setPrefs] = useState<CapturePrefs | null>(null);
   const [accessOn, setAccessOn] = useState(false);
   const [nativeOk, setNativeOk] = useState(false);
+  const [oemFamily, setOemFamily] = useState<string>('other');
+  const [oemLabel, setOemLabel] = useState('');
 
   const refresh = useCallback(async () => {
     setPrefs(await getCapturePrefs());
     setAccessOn(await isNotificationAccessEnabled());
     setNativeOk(await isCaptureNativeAvailable());
+    const hints = await getCaptureDeviceHints();
+    if (hints) {
+      setOemFamily(hints.family || 'other');
+      setOemLabel([hints.brand || hints.manufacturer, hints.model].filter(Boolean).join(' '));
+    }
   }, []);
 
   useFocusEffect(
@@ -100,6 +129,11 @@ export default function TransactionCaptureScreen() {
     { key: 'review', label: t('capture.modeReview', 'Always review (balance check)') },
     { key: 'auto', label: t('capture.modeAuto', 'Auto-save when confident') },
   ];
+
+  const oemTip = t(
+    oemTipKey(oemFamily),
+    'Allow unrestricted battery and autostart for Expense Tracker so bank alerts are not missed.'
+  );
 
   return (
     <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
@@ -201,12 +235,18 @@ export default function TransactionCaptureScreen() {
           {t('capture.backgroundTitle', 'Let Expense Tracker run in the background')}
         </Text>
         <Card style={styles.card}>
-          <Text style={{ color: colors.textMuted, lineHeight: 20, marginBottom: 14 }}>
+          <Text style={{ color: colors.textMuted, lineHeight: 20, marginBottom: 10 }}>
             {t(
               'capture.backgroundBody',
-              'Android may put the app to sleep, which stops it seeing your bank alerts. Two settings keep it awake.'
+              'Phone makers (Samsung, Xiaomi, Vivo, Realme, Infinix, and others) often sleep apps. Keep capture awake with the buttons below.'
             )}
           </Text>
+          {oemLabel ? (
+            <Text style={{ color: colors.text, fontWeight: '700', marginBottom: 8, fontSize: 13 }}>
+              {t('capture.oemDetected', 'Detected')}: {oemLabel}
+            </Text>
+          ) : null}
+          <Text style={{ color: colors.textMuted, lineHeight: 20, marginBottom: 14 }}>{oemTip}</Text>
           <PrimaryButton
             label={t('capture.battery', 'Battery settings')}
             onPress={() => void onOpenBattery()}

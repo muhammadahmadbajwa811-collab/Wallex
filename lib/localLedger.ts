@@ -158,7 +158,7 @@ export async function createGuestAccount(input: {
     spent_at: todayKey(),
     spent_time: null,
     created_at: now,
-    type: 'transfer',
+    type: roundMoney(Math.abs(account.balance)) > 0 ? 'income' : 'transfer',
     account_id: account.id,
     to_account_id: null,
     receipt_path: null,
@@ -358,19 +358,20 @@ export async function addGuestLifecycleExpense(input: {
   name: string;
 }): Promise<void> {
   const opened = input.kind === 'opened';
+  const amount = roundMoney(Math.abs(input.amount));
   await mutate((s) => ({
     ...s,
     expenses: [
       {
         id: newDeviceId('guest'),
         user_id: GUEST_USER_ID,
-        amount: roundMoney(Math.abs(input.amount)),
+        amount,
         category: opened ? 'Account opened' : 'Account closed',
         note: opened ? `Opened ${input.name}` : `Closed ${input.name}`,
         spent_at: todayKey(),
         spent_time: null,
         created_at: new Date().toISOString(),
-        type: 'transfer',
+        type: opened && amount > 0 ? 'income' : 'transfer',
         account_id: input.accountId,
         to_account_id: null,
         receipt_path: null,

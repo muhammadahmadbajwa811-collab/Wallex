@@ -90,6 +90,15 @@ export default function StorageScreen() {
           <Text style={{ color: colors.textMuted, fontSize: 13, lineHeight: 19 }}>
             {isGuest ? t('storage.guestHint') : t('storage.body')}
           </Text>
+          <Text
+            style={{
+              color: colors.textMuted,
+              fontSize: 12,
+              lineHeight: 18,
+              marginTop: 10,
+            }}>
+            {t('storage.deviceBackupNote')}
+          </Text>
 
           <View style={{ gap: 10, marginTop: 14 }}>
             {STORAGE_MODE_OPTIONS.map((opt) => {
@@ -131,7 +140,7 @@ export default function StorageScreen() {
 
           {!isGuest ? (
             <Pressable
-              onPress={() => user && void requestSync(user.id)}
+              onPress={() => user && void requestSync(user.id, { force: true })}
               style={{ marginTop: 14 }}>
               <Text style={{ color: colors.primary, fontWeight: '700' }}>
                 {syncingNow

@@ -17,12 +17,29 @@ import {
   type ViewStyle,
 } from 'react-native';
 
-const KeyboardScrollContext = createContext<() => void>(() => undefined);
+type FocusLike = {
+  nativeEvent?: {
+    target?: number | unknown;
+  };
+};
+
+type ScrollToFocused = (event?: FocusLike) => void;
+
+const KeyboardScrollContext = createContext<ScrollToFocused>(() => undefined);
 
 /** Call from focused inputs (Field uses this automatically when wrapped). */
 export function useScrollOnFocus() {
   return useContext(KeyboardScrollContext);
 }
+
+type ScrollResponderLike = {
+  scrollResponderScrollNativeHandleToKeyboard?: (
+    nodeHandle: number | null,
+    additionalOffset?: number,
+    preventNegativeScrollOffset?: boolean
+  ) => void;
+  getScrollResponder?: () => ScrollResponderLike | null;
+};
 
 /**
  * Keyboard-safe screen: stays finger-scrollable WHILE the keyboard stays open.
@@ -42,26 +59,73 @@ export function KeyboardScreen({
 }) {
   const scrollRef = useRef<ScrollView>(null);
   const [keyboardPad, setKeyboardPad] = useState(0);
+  const lastFocusEvent = useRef<FocusLike | null>(null);
+
+  const scrollNativeHandleIntoView = useCallback((event?: FocusLike | null) => {
+    const target = event?.nativeEvent?.target;
+    const nodeHandle = typeof target === 'number' ? target : null;
+    if (nodeHandle == null) {
+      // Last-resort: bottom fields (note) — nudge content up.
+      scrollRef.current?.scrollToEnd({ animated: true });
+      return;
+    }
+
+    const scrollView = scrollRef.current as (ScrollView & ScrollResponderLike) | null;
+    const responder =
+      scrollView?.getScrollResponder?.() ?? (scrollView as unknown as ScrollResponderLike | null);
+    const scrollToKeyboard = responder?.scrollResponderScrollNativeHandleToKeyboard;
+
+    // Keep the caret/field a bit above the keyboard; multiline note needs more room.
+    const offset = Platform.OS === 'android' ? 120 : 64;
+    if (typeof scrollToKeyboard === 'function') {
+      scrollToKeyboard(nodeHandle, offset, true);
+      return;
+    }
+    scrollRef.current?.scrollToEnd({ animated: true });
+  }, []);
+
+  const scrollFieldIntoView = useCallback(
+    (event?: FocusLike) => {
+      if (event) lastFocusEvent.current = event;
+      // Wait for keyboard + layout (Android resize) before measuring.
+      const delay = Platform.OS === 'android' ? 280 : 120;
+      setTimeout(() => {
+        scrollNativeHandleIntoView(event ?? lastFocusEvent.current);
+      }, delay);
+      // Second pass after pad settles — note fields often need it.
+      setTimeout(() => {
+        scrollNativeHandleIntoView(event ?? lastFocusEvent.current);
+      }, delay + 180);
+    },
+    [scrollNativeHandleIntoView]
+  );
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
     const onShow = Keyboard.addListener(showEvent, (e) => {
-      // With Android resize, the window already shrinks — only add a small buffer.
-      // With pan / iOS, pad so the focused field can scroll above the keys.
-      const extra = Platform.OS === 'android' ? 24 : Math.max(0, e.endCoordinates.height * 0.15);
+      // Android resize already shrinks the window — add buffer so bottom fields
+      // (Note) can scroll fully above the keys. iOS needs a lighter pad.
+      const h = e.endCoordinates?.height ?? 0;
+      const extra =
+        Platform.OS === 'android'
+          ? Math.max(140, Math.round(h * 0.22))
+          : Math.max(28, Math.round(h * 0.12));
       setKeyboardPad(extra);
+      // Re-scroll the focused field after padding is applied.
+      setTimeout(() => {
+        scrollNativeHandleIntoView(lastFocusEvent.current);
+      }, Platform.OS === 'android' ? 120 : 60);
     });
-    const onHide = Keyboard.addListener(hideEvent, () => setKeyboardPad(0));
+    const onHide = Keyboard.addListener(hideEvent, () => {
+      setKeyboardPad(0);
+      lastFocusEvent.current = null;
+    });
     return () => {
       onShow.remove();
       onHide.remove();
     };
-  }, []);
-
-  const scrollFieldIntoView = useCallback(() => {
-    // Keep empty: auto-jumping often hid fields under headers.
-  }, []);
+  }, [scrollNativeHandleIntoView]);
 
   return (
     <KeyboardScrollContext.Provider value={scrollFieldIntoView}>
@@ -75,7 +139,7 @@ export function KeyboardScreen({
           contentContainerStyle={[
             styles.content,
             contentContainerStyle,
-            keyboardPad > 0 ? { paddingBottom: 28 + keyboardPad } : null,
+            keyboardPad > 0 ? { paddingBottom: 36 + keyboardPad } : null,
           ]}
           keyboardShouldPersistTaps="always"
           keyboardDismissMode="none"

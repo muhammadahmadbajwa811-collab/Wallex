@@ -86,10 +86,13 @@ export const en: Dict = {
   'storage.title': 'Where to save',
   'storage.subtitle': 'Choose how Expense Tracker keeps your data',
   'storage.guestHint': 'Guest mode stays on this phone. Create an account to choose cloud backup.',
-  'storage.body': 'The app always works without internet. Cloud backup is optional.',
+  'storage.body':
+    'The app always works without internet. Phone-only data can still come back after reinstall if your phone’s Google Backup is on. Our cloud backup is optional and works across devices when you sign in.',
   'storage.local.title': 'This phone',
   'storage.local.subtitle':
-    'Keep everything on this device. Nothing is uploaded. Works without internet.',
+    'Nothing is uploaded to our servers. Works offline. With Google Backup enabled on this phone, Android can restore your ledger after you uninstall and install again.',
+  'storage.deviceBackupNote':
+    'Tip: On Android, open System settings → Google → Backup and keep Backup by Google One on. That is how many apps restore data months later without their own cloud.',
   'storage.cloud.title': 'Cloud',
   'storage.cloud.subtitle':
     'Your account is the backup. This phone still keeps a copy so you can work offline.',
@@ -100,7 +103,7 @@ export const en: Dict = {
   'language.subtitle': 'Choose how labels appear in the app',
   'language.updated': 'Language updated',
   'language.updatedBody': '{name} is selected.',
-  'language.rtlRestart': 'Urdu may need an app restart to fully apply layout direction.',
+  'language.rtlRestart': 'Restarting the app so the layout direction updates correctly.',
 
   'capture.title': 'Transaction capture',
   'capture.accessOn': 'Notification access on',
@@ -109,9 +112,26 @@ export const en: Dict = {
   'capture.linkedApps': 'Linked apps',
   'capture.backgroundTitle': 'Let Expense Tracker run in the background',
   'capture.backgroundBody':
-    'Android may put the app to sleep, which stops it seeing your bank alerts. Two settings keep it awake.',
+    'Phone makers (Samsung, Xiaomi, Vivo, Realme, Infinix, and others) often sleep apps. Keep capture awake with the buttons below.',
   'capture.battery': 'Battery settings',
   'capture.autostart': 'Autostart settings',
+  'capture.oemDetected': 'Detected phone',
+  'capture.oem.generic':
+    'In App info → Battery, choose Unrestricted / No restrictions. Also allow Autostart or “run in background” if your phone shows that option.',
+  'capture.oem.samsung':
+    'Samsung: Device care → Battery → Never sleeping apps → add Expense Tracker. Also turn off “Put app to sleep” / “Deep sleeping apps”.',
+  'capture.oem.xiaomi':
+    'Xiaomi / Redmi / POCO: Autostart → allow Expense Tracker. Battery saver → No restrictions. Lock the app in Recents so MIUI/HyperOS does not kill it.',
+  'capture.oem.vivo':
+    'Vivo / iQOO: Autostart / high background power → allow Expense Tracker. Battery → unrestricted. Keep it unlocked from “freeze” lists.',
+  'capture.oem.oppo':
+    'Oppo / Realme / OnePlus: Startup manager → allow Expense Tracker. Battery optimization → Don’t optimize. Allow background activity.',
+  'capture.oem.huawei':
+    'Huawei / Honor: App launch → manage manually → allow Auto-launch, Secondary launch, and Run in background.',
+  'capture.oem.transsion':
+    'Infinix / Tecno / itel: Phone Master / Auto-start → allow Expense Tracker. Battery → no restriction. Lock the app in recent apps.',
+  'capture.oem.google':
+    'Pixel / stock Android: App battery usage → Unrestricted. Notification access stays on for Expense Tracker.',
   'capture.modeReview': 'Always review (balance check)',
   'capture.modeAuto': 'Auto-save when confident',
 
@@ -186,7 +206,7 @@ export const en: Dict = {
   'wallet.empty.filterTitle': 'Nothing in this filter',
   'wallet.empty.filterBody': 'Try All, or add an account of this type.',
   'wallet.activity': 'Recent activity',
-  'wallet.viewAll': 'View all →',
+  'wallet.viewAll': 'View all',
   'wallet.activityEmpty': 'No transactions on this account yet.',
 
   'loans.title': 'Loans',
@@ -436,10 +456,13 @@ export const ur: Dict = {
   'storage.title': 'کہاں محفوظ کریں',
   'storage.subtitle': 'منتخب کریں کہ ایپ آپ کا ڈیٹا کہاں رکھے',
   'storage.guestHint': 'مہمان موڈ اس فون پر رہتا ہے۔ کلاؤڈ بیک اپ کے لیے اکاؤنٹ بنائیں۔',
-  'storage.body': 'ایپ بغیر انٹرنیٹ کے بھی چلتی ہے۔ کلاؤڈ بیک اپ اختیاری ہے۔',
+  'storage.body':
+    'ایپ بغیر انٹرنیٹ کے بھی چلتی ہے۔ صرف فون والا ڈیٹا ان انسٹال کے بعد بھی واپس آ سکتا ہے اگر فون پر Google Backup آن ہو۔ ہمارا کلاؤڈ بیک اپ اختیاری ہے اور سائن اِن پر دوسرے آلے پر بھی کام کرتا ہے۔',
   'storage.local.title': 'یہ فون',
   'storage.local.subtitle':
-    'سب کچھ اسی آلے پر رکھیں۔ کچھ اپ لوڈ نہیں ہوتا۔ بغیر انٹرنیٹ چلتا ہے۔',
+    'ہمارے سرورز پر کچھ اپ لوڈ نہیں ہوتا۔ آف لائن چلتا ہے۔ اگر Google Backup آن ہو تو اینڈرائیڈ ان انسٹال کے بعد ڈیٹا بحال کر سکتا ہے۔',
+  'storage.deviceBackupNote':
+    'ٹپ: اینڈرائیڈ میں System settings → Google → Backup کھولیں اور Backup by Google One آن رکھیں۔ بہت سی ایپس اسی طرح بغیر اپنے کلاؤڈ کے مہینوں بعد ڈیٹا واپس لاتے ہیں۔',
   'storage.cloud.title': 'کلاؤڈ',
   'storage.cloud.subtitle':
     'آپ کا اکاؤنٹ بیک اپ ہے۔ یہ فون آف لائن کام کے لیے کاپی رکھتا ہے۔',
@@ -450,7 +473,7 @@ export const ur: Dict = {
   'language.subtitle': 'ایپ میں لیبلز کی زبان منتخب کریں',
   'language.updated': 'زبان اپ ڈیٹ ہو گئی',
   'language.updatedBody': '{name} منتخب ہے۔',
-  'language.rtlRestart': 'اردو کے لیے لے آؤٹ مکمل طور پر اپلائی کرنے کو ایپ دوبارہ شروع کریں۔',
+  'language.rtlRestart': 'لے آؤٹ درست کرنے کے لیے ایپ دوبارہ شروع ہو رہی ہے۔',
 
   'capture.title': 'ٹرانزیکشن کیپچر',
   'capture.accessOn': 'نوٹیفکیشن رسائی آن ہے',
@@ -459,9 +482,26 @@ export const ur: Dict = {
   'capture.linkedApps': 'منسلک ایپس',
   'capture.backgroundTitle': 'ایپ کو پس منظر میں چلنے دیں',
   'capture.backgroundBody':
-    'اینڈرائیڈ ایپ کو سلا سکتا ہے جس سے بینک الرٹس چھوٹ سکتے ہیں۔ بیٹری اور آٹو اسٹارٹ سیٹنگز اسے جاگتی رکھتی ہیں۔',
+    'فون کمپنیاں (سام سنگ، شیاومی، ویوو، ریلمی، انفنکس وغیرہ) اکثر ایپس سلاتی ہیں۔ نیچے بٹنوں سے کیپچر جاگتی رکھیں۔',
   'capture.battery': 'بیٹری سیٹنگز',
   'capture.autostart': 'آٹو اسٹارٹ سیٹنگز',
+  'capture.oemDetected': 'شناخت شدہ فون',
+  'capture.oem.generic':
+    'ایپ انفو → بیٹری میں Unrestricted / بغیر پابندی منتخب کریں۔ اگر آٹو اسٹارٹ یا پس منظر میں چلنے کا آپشن ہو تو اسے بھی آن کریں۔',
+  'capture.oem.samsung':
+    'سام سنگ: Device care → Battery → Never sleeping apps میں Expense Tracker شامل کریں۔ Put app to sleep / Deep sleeping بند رکھیں۔',
+  'capture.oem.xiaomi':
+    'شیاومی / ریڈمی / پوکو: Autostart اجازت دیں۔ Battery saver → No restrictions۔ Recents میں ایپ لاک کریں تاکہ MIUI/HyperOS اسے بند نہ کرے۔',
+  'capture.oem.vivo':
+    'ویوو / iQOO: Autostart / high background power اجازت دیں۔ Battery unrestricted رکھیں اور freeze فہرست سے باہر رکھیں۔',
+  'capture.oem.oppo':
+    'اوپو / ریلمی / OnePlus: Startup manager میں اجازت دیں۔ Battery optimization بند کریں اور پس منظر سرگرمی آن رکھیں۔',
+  'capture.oem.huawei':
+    'ہواوی / آنر: App launch → دستی → Auto-launch، Secondary launch اور Run in background سب اجازت دیں۔',
+  'capture.oem.transsion':
+    'انفنکس / ٹیکنو / itel: Phone Master / Auto-start اجازت دیں۔ Battery بغیر پابندی۔ Recent apps میں لاک کریں۔',
+  'capture.oem.google':
+    'پکسل / اسٹاک اینڈرائیڈ: App battery usage → Unrestricted۔ نوٹیفکیشن رسائی آن رکھیں۔',
   'capture.modeReview': 'ہمیشہ جائزہ لیں (بیلنس چیک)',
   'capture.modeAuto': 'یقین ہونے پر خود محفوظ کریں',
 
@@ -536,7 +576,7 @@ export const ur: Dict = {
   'wallet.empty.filterTitle': 'اس فلٹر میں کچھ نہیں',
   'wallet.empty.filterBody': 'سب آزمائیں، یا اس قسم کا اکاؤنٹ شامل کریں۔',
   'wallet.activity': 'حالیہ سرگرمی',
-  'wallet.viewAll': 'سب دیکھیں ←',
+  'wallet.viewAll': 'سب دیکھیں',
   'wallet.activityEmpty': 'اس اکاؤنٹ پر ابھی کوئی لین دین نہیں۔',
 
   'loans.title': 'قرضے',
@@ -778,9 +818,10 @@ export const hi: Dict = {
   'storage.title': "कहाँ सहेजें",
   'storage.subtitle': "चुनें कि ऐप आपका डेटा कहाँ रखे",
   'storage.guestHint': "अतिथि मोड इस फ़ोन पर रहता है। क्लाउड बैकअप के लिए खाता बनाएँ।",
-  'storage.body': "ऐप बिना इंटरनेट भी चलता है। क्लाउड बैकअप वैकल्पिक है।",
+  'storage.body': "ऐप बिना इंटरनेट भी चलता है। केवल फ़ोन वाला डेटा अनइंस्टॉल के बाद भी वापस आ सकता है अगर फ़ोन पर Google Backup चालू हो। हमारा क्लाउड बैकअप वैकल्पिक है और साइन-इन पर दूसरे डिवाइस पर भी काम करता है।",
   'storage.local.title': "यह फ़ोन",
-  'storage.local.subtitle': "सब कुछ इसी डिवाइस पर रखें। कुछ अपलोड नहीं होता। बिना इंटरनेट चलता है।",
+  'storage.local.subtitle': "हमारे सर्वर पर कुछ अपलोड नहीं होता। ऑफ़लाइन चलता है। Google Backup चालू हो तो Android अनइंस्टॉल के बाद लेजर बहाल कर सकता है।",
+  'storage.deviceBackupNote': "टिप: Android में System settings → Google → Backup खोलें और Backup by Google One चालू रखें। कई ऐप्स अपने क्लाउड के बिना महीनों बाद इसी तरह डेटा लौटाते हैं।",
   'storage.cloud.title': "क्लाउड",
   'storage.cloud.subtitle': "आपका खाता बैकअप है। यह फ़ोन ऑफ़लाइन काम के लिए कॉपी रखता है।",
   'storage.both.title': "यह फ़ोन + क्लाउड",
@@ -788,16 +829,25 @@ export const hi: Dict = {
   'language.subtitle': "ऐप में लेबल की भाषा चुनें",
   'language.updated': "भाषा अपडेट हुई",
   'language.updatedBody': "{name} चुनी गई है।",
-  'language.rtlRestart': "उर्दू के लिए लेआउट पूरी तरह लागू करने को ऐप फिर से शुरू करें।",
+  'language.rtlRestart': "लेआउट सही करने के लिए ऐप फिर से शुरू हो रही है।",
   'capture.title': "लेन-देन कैप्चर",
   'capture.accessOn': "सूचना पहुँच चालू",
   'capture.accessOff': "सूचना पहुँच बंद",
   'capture.openSettings': "Android सेटिंग्स खोलें",
   'capture.linkedApps': "जुड़ी ऐप्स",
   'capture.backgroundTitle': "Expense Tracker को पृष्ठभूमि में चलने दें",
-  'capture.backgroundBody': "Android ऐप को सुला सकता है जिससे बैंक अलर्ट छूट सकते हैं। बैटरी और ऑटोस्टार्ट सेटिंग्स इसे जगाए रखती हैं।",
+  'capture.backgroundBody': "फ़ोन कंपनियाँ (सैमसंग, शाओमी, वीवो, रियल्मी, इन्फिनिक्स आदि) अक्सर ऐप सुला देती हैं। नीचे बटन से कैप्चर जगाए रखें।",
   'capture.battery': "बैटरी सेटिंग्स",
   'capture.autostart': "ऑटोस्टार्ट सेटिंग्स",
+  'capture.oemDetected': "पहचाना गया फ़ोन",
+  'capture.oem.generic': "ऐप जानकारी → बैटरी में Unrestricted / बिना रोक चुनें। ऑटोस्टार्ट या पृष्ठभूमि में चलने का विकल्प हो तो चालू करें।",
+  'capture.oem.samsung': "सैमसंग: Device care → Battery → Never sleeping apps में Expense Tracker जोड़ें। Put app to sleep / Deep sleeping बंद रखें।",
+  'capture.oem.xiaomi': "शाओमी / रेडमी / POCO: Autostart अनुमति दें। Battery saver → No restrictions। Recents में ऐप लॉक करें ताकि MIUI/HyperOS बंद न करे।",
+  'capture.oem.vivo': "वीवो / iQOO: Autostart / high background power अनुमति दें। Battery unrestricted रखें और freeze सूची से बाहर रखें।",
+  'capture.oem.oppo': "ओप्पो / रियल्मी / OnePlus: Startup manager में अनुमति दें। Battery optimization बंद करें और पृष्ठभूमि गतिविधि चालू रखें।",
+  'capture.oem.huawei': "हुआवेई / Honor: App launch → मैन्युअल → Auto-launch, Secondary launch और Run in background सब अनुमति दें।",
+  'capture.oem.transsion': "इन्फिनिक्स / Tecno / itel: Phone Master / Auto-start अनुमति दें। Battery बिना रोक। Recent apps में लॉक करें।",
+  'capture.oem.google': "पिक्सेल / स्टॉक Android: App battery usage → Unrestricted। सूचना पहुँच चालू रखें।",
   'capture.modeReview': "हमेशा समीक्षा करें (बैलेंस जाँच)",
   'capture.modeAuto': "विश्वास होने पर खुद सहेजें",
   'balance.title': "बैलेंस जाँच",
@@ -863,7 +913,7 @@ export const hi: Dict = {
   'wallet.empty.filterTitle': "इस फ़िल्टर में कुछ नहीं",
   'wallet.empty.filterBody': "सभी आज़माएँ, या इस प्रकार का खाता जोड़ें।",
   'wallet.activity': "हाल की गतिविधि",
-  'wallet.viewAll': "सभी देखें →",
+  'wallet.viewAll': "सभी देखें",
   'wallet.activityEmpty': "इस खाते पर अभी कोई लेन-देन नहीं।",
   'loans.title': "कर्ज़",
   'loans.subtitleEmpty': "दिए और लिए गए कर्ज़",

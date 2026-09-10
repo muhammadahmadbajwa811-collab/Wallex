@@ -408,6 +408,7 @@ export default function LoanFormScreen() {
   const [people, setPeople] = useState<LoanPerson[]>([]);
   const formHydrated = useRef(false);
   const lastAutoTotal = useRef<number | null>(null);
+  const busyRef = useRef(false);
   const peopleForField = useMemo(() => {
     if (!loan || loan.status === 'paid') return people;
     const key = loan.person_name.trim().toLowerCase();
@@ -475,7 +476,8 @@ export default function LoanFormScreen() {
           if (active) setError(friendlyDbError(err));
         })
         .finally(() => {
-          if (active) setLoading(false);
+          // Always clear — cancelled focus can otherwise leave a blank LoadingView.
+          setLoading(false);
         });
       return () => {
         active = false;
@@ -685,7 +687,7 @@ export default function LoanFormScreen() {
   }
 
   async function onSavePayment() {
-    if (!loan || !user) return;
+    if (!loan || !user || busyRef.current) return;
     setError(null);
     const amt = Number(amount);
     const fee = Number(feeAmount || '0') + Number(taxAmount || '0');
@@ -706,6 +708,7 @@ export default function LoanFormScreen() {
       return;
     }
 
+    busyRef.current = true;
     setBusyKey('pay');
     try {
       await addLoanPayment({
@@ -722,18 +725,20 @@ export default function LoanFormScreen() {
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
+      busyRef.current = false;
       setBusyKey(null);
     }
   }
 
   async function onUndoLatestPayment() {
-    if (!loan || !user) return;
+    if (!loan || !user || busyRef.current) return;
     const ok = await confirmAction(
       'Undo latest payment?',
       'This reverses the most recent payment and updates wallet balance back.',
       { confirmLabel: 'Undo payment' }
     );
     if (!ok) return;
+    busyRef.current = true;
     setBusyKey('undoPay');
     setError(null);
     try {
@@ -742,6 +747,7 @@ export default function LoanFormScreen() {
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
+      busyRef.current = false;
       setBusyKey(null);
     }
   }

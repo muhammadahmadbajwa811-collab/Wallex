@@ -473,7 +473,7 @@ export default function SummaryScreen() {
   // Reserve room for compare pill + Both "In / Out" so they never sit under the filter sheet.
   const heroExtra = (comparePct != null ? 34 : 0) + (tab === 'both' ? 40 : 0);
   const heroH = 208 + topPad + heroExtra;
-  const sky = isLight ? '#FFF6F0' : '#12141C';
+  const sky = isLight ? '#FFF8F2' : '#0A0B12';
   const totalLabel =
     tab === 'income'
       ? t('stats.totalIncome')
@@ -499,7 +499,7 @@ export default function SummaryScreen() {
             tintColor={C.brand}
           />
         }>
-        {/* —— Header banner (clean dunes art; copy on the left) —— */}
+        {/* —— Header banner (light/dark dune + chart art) —— */}
         <View style={{ height: heroH, overflow: 'hidden', backgroundColor: sky }}>
           <Image
             source={isLight ? STATS_HEADER_LIGHT : STATS_HEADER_DARK}
@@ -1097,7 +1097,7 @@ const styles = StyleSheet.create({
   },
   headerCopy: {
     flex: 1,
-    paddingRight: 96,
+    paddingRight: 108,
   },
   title: {
     fontFamily: APP_FONT_FAMILY,

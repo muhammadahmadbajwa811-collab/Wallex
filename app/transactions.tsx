@@ -17,6 +17,7 @@ import { useCurrency } from '@/lib/currency';
 import {
   displayedTxAmount,
   formatTransactionDescription,
+  formatTransactionTitle,
   listExpenses,
   transactionScreen,
 } from '@/lib/expenses';
@@ -139,7 +140,17 @@ export default function TransactionsScreen() {
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text
                       style={{ color: colors.text, fontWeight: '700', fontFamily: APP_FONT_FAMILY }}
-                      numberOfLines={2}>
+                      numberOfLines={1}>
+                      {formatTransactionTitle(tx, accountNames, savingsIds)}
+                    </Text>
+                    <Text
+                      style={{
+                        color: colors.textMuted,
+                        fontSize: 12,
+                        marginTop: 2,
+                        fontFamily: APP_FONT_FAMILY,
+                      }}
+                      numberOfLines={1}>
                       {formatTransactionDescription(tx, accountNames, savingsIds)}
                     </Text>
                     <Text

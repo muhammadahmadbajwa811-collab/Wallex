@@ -59,25 +59,31 @@ export async function confirmCaptureItem(opts: {
     'Other';
 
   const noteParts = [
-    'From bank notification',
+    parsed.merchantHint,
     parsed.bankLabel,
     parsed.direction === 'transfer' ? 'Transfer' : null,
     parsed.direction === 'atm' ? 'ATM / cash' : null,
-    parsed.merchantHint,
-    opts.item.title,
-    // Keep a short body slice so merchant names in the SMS/alert still match subscriptions.
-    (opts.item.body || '').replace(/\s+/g, ' ').trim().slice(0, 120) || null,
+    // Keep a short body slice only when we have no merchant — helps subscription matching.
+    !parsed.merchantHint
+      ? (opts.item.body || '').replace(/\s+/g, ' ').trim().slice(0, 80) || null
+      : null,
   ].filter(Boolean);
+
+  const displayNote = noteParts.join(' · ').slice(0, 160) || category;
+  // Provenance stays in the note for detail screens; list titles strip this prefix.
+  const note = `From bank notification · ${displayNote}`.slice(0, 240);
 
   const expense = await createExpense(opts.userId, {
     amount,
     category,
-    note: noteParts.join(' · ').slice(0, 240),
+    note,
     spent_at: format(new Date(opts.item.createdAt), 'yyyy-MM-dd'),
     spent_time: format(new Date(opts.item.createdAt), 'HH:mm'),
     type,
     account_id: account.id,
     to_account_id: null,
+    counterparty_bank: parsed.bankLabel || null,
+    counterparty_name: parsed.merchantHint || null,
   });
 
   // If this is Netflix/etc., mark that subscription cycle paid so the schedule

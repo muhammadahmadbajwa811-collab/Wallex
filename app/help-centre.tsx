@@ -31,6 +31,14 @@ const FAQS: { q: string; a: string }[] = [
     a: 'Android only shares posted notifications with apps you explicitly allow. Without access, capture cannot see bank alerts.',
   },
   {
+    q: 'If I uninstall the app, will my data come back later?',
+    a: 'Phone-only data is wiped from the app folder on uninstall, but Android can restore it from Google Backup when you reinstall (same Google account, Backup turned on). For a guaranteed restore on any phone, sign in and use This phone + cloud.',
+  },
+  {
+    q: 'Will capture work on Samsung, Xiaomi, Vivo, Realme, Infinix?',
+    a: 'Yes on Android development builds. Many brands sleep apps aggressively — open Transaction capture, follow the tip for your phone, and use Battery + Autostart. Alerts received while the app was asleep are saved and processed when you open it again.',
+  },
+  {
     q: 'What are categories, capture keywords, and blocked keywords?',
     a: 'Categories / Keywords lets you manage spending labels and the words that map bank alerts to them. Blocked keywords skip OTPs, promos, and other non-spend messages.',
   },

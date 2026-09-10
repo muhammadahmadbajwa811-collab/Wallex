@@ -2,7 +2,7 @@
   "expo": {
     "name": "Expense Tracker",
     "slug": "expense-tracker",
-    "version": "1.1.0",
+    "version": "1.1.2",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "expensetracker",
@@ -15,9 +15,10 @@
     },
     "android": {
       "package": "com.expensetracker.app",
-      "versionCode": 7,
+      "versionCode": 13,
       "softwareKeyboardLayoutMode": "resize",
       "userInterfaceStyle": "automatic",
+      "allowBackup": true,
       "adaptiveIcon": {
         "backgroundColor": "#FF5B3D",
         "foregroundImage": "./assets/images/android-icon-foreground.png"
@@ -27,9 +28,17 @@
         "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.WAKE_LOCK",
-        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT"
+      ],
+      "blockedPermissions": [
+        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        "android.permission.READ_SMS",
+        "android.permission.RECEIVE_SMS",
+        "android.permission.SEND_SMS",
+        "android.permission.READ_CALL_LOG",
+        "android.permission.PROCESS_OUTGOING_CALLS",
+        "android.permission.QUERY_ALL_PACKAGES"
       ],
       "predictiveBackGestureEnabled": false
     },
@@ -49,16 +58,22 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#FF5B3D",
-          "image": "./assets/images/android-icon-background.png",
-          "imageWidth": 100,
+          "backgroundColor": "#F5F6FA",
+          "image": "./assets/images/splash-tick.webp",
+          "imageWidth": 180,
           "dark": {
-            "backgroundColor": "#FF5B3D",
-            "image": "./assets/images/android-icon-background.png"
+            "backgroundColor": "#F5F6FA",
+            "image": "./assets/images/splash-tick.webp",
+            "imageWidth": 180
           }
         }
       ],
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": true
+        }
+      ],
       "@react-native-community/datetimepicker",
       "expo-sharing",
       [
@@ -78,10 +93,11 @@
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
             "enablePngCrunchInReleaseBuilds": true,
+            "networkInspector": false,
             "buildArchs": [
               "arm64-v8a"
             ],
-            "extraProguardRules": "-keep class com.facebook.react.** { *; }\n-keep class com.swmansion.reanimated.** { *; }\n-keep class com.swmansion.gesturehandler.** { *; }\n-keep class expo.modules.bankcapture.** { *; }\n-dontwarn com.facebook.react.**"
+            "extraProguardRules": "-keep class com.facebook.react.** { *; }\n-keep class com.facebook.hermes.** { *; }\n-keep class com.facebook.jni.** { *; }\n-keep class com.swmansion.reanimated.** { *; }\n-keep class com.swmansion.gesturehandler.** { *; }\n-keep class com.swmansion.rnscreens.** { *; }\n-keep class com.horcrux.svg.** { *; }\n-keep class expo.modules.** { *; }\n-keep class expo.modules.bankcapture.** { *; }\n-dontwarn com.facebook.react.**\n-dontwarn com.facebook.hermes.**\n-dontwarn expo.modules.**"
           },
           "ios": {
             "deploymentTarget": "16.4"

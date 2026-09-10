@@ -1,11 +1,12 @@
 import { AppState, Platform } from 'react-native';
 
-import { isSupabaseConfigured } from '@/lib/supabase';
+import { isSupabaseConfigured, supabaseUrl } from '@/lib/supabase';
 
 const listeners = new Set<(online: boolean) => void>();
 
 let lastOnline: boolean | null = null;
 let probing = false;
+let probeQueued = false;
 
 function notify(online: boolean) {
   if (lastOnline === online) return;
@@ -28,40 +29,93 @@ function browserOffline() {
   return Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-/** Cheap reachability check. Never throws. */
+function browserLooksOnline() {
+  return Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
+/**
+ * Reachability without hitting authenticated Supabase REST routes.
+ * GET/HEAD /rest/v1/ returns 401 in DevTools even with a valid anon key on some
+ * projects — that flooded the console and looked like sync was broken.
+ */
+async function pingHost(base: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    // no-cors → opaque response when the host is reachable; no 401 console spam.
+    await fetch(`${base}/`, {
+      method: 'GET',
+      mode: 'no-cors',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    return true;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Cheap reachability check. Never throws. Never logs auth failures. */
 export async function probeOnline(): Promise<boolean> {
   if (browserOffline()) {
     notify(false);
     return false;
   }
   if (!isSupabaseConfigured) {
-    notify(false);
-    return false;
-  }
-  if (probing) return lastOnline !== false;
-  probing = true;
-  try {
-    const url = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
-    if (!url) {
-      notify(false);
-      return false;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(`${url.replace(/\/$/, '')}/auth/v1/health`, {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    const online = res.ok || (res.status >= 200 && res.status < 500);
+    // Still allow the app to treat the device as online for local work.
+    const online = browserLooksOnline();
     notify(online);
     return online;
+  }
+  if (probing) {
+    probeQueued = true;
+    return lastOnline !== false && browserLooksOnline();
+  }
+  probing = true;
+  try {
+    // Web: navigator.onLine is enough for “can we try sync?” — avoid cross-origin 401 noise.
+    if (Platform.OS === 'web') {
+      const online = browserLooksOnline();
+      notify(online);
+      return online;
+    }
+
+    const base = (supabaseUrl || process.env.EXPO_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
+    if (!base) {
+      notify(browserLooksOnline());
+      return browserLooksOnline();
+    }
+
+    const reachable = await pingHost(base);
+    notify(reachable);
+    return reachable;
   } catch {
+    if (browserLooksOnline()) {
+      if (lastOnline === null) notify(true);
+      return true;
+    }
     notify(false);
     return false;
   } finally {
     probing = false;
+    if (probeQueued) {
+      probeQueued = false;
+      void probeOnline();
+    }
   }
+}
+
+/**
+ * Prefer a live probe when forced or when we previously thought we were offline.
+ * (`false ?? probe()` never probes — that was stranding the home Sync banner.)
+ */
+export async function ensureOnline(opts?: { force?: boolean }): Promise<boolean> {
+  if (browserOffline()) {
+    notify(false);
+    return false;
+  }
+  if (!opts?.force && lastOnline === true) return true;
+  return probeOnline();
 }
 
 let started = false;

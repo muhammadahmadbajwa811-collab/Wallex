@@ -98,12 +98,8 @@ export default function TransferFormScreen() {
   }
 
   function extrasNote(base: string) {
-    const fee = Number(feeAmount || '0');
-    const tax = Number(taxAmount || '0');
-    const bits = [base.trim() || null];
-    if (fee > 0) bits.push(`Fee ${fee}`);
-    if (tax > 0) bits.push(`Tax ${tax}`);
-    return bits.filter(Boolean).join(' · ');
+    // Fee/tax live in fee_amount — do not stuff them into the note (home title used to show "Fee 35").
+    return base.trim();
   }
 
   function pickAccount(which: 'from' | 'to', id: string) {
