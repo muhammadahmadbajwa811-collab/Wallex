@@ -1,11 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { Account } from '@/constants/Banks';
+import { isAccountLifecycleCategory } from '@/constants/Categories';
 import { GUEST_MAX_TRANSACTIONS, GUEST_USER_ID, guestAccountKindError } from '@/lib/guest';
 import { ledgerDeltas, roundMoney } from '@/lib/ledgerMath';
 import type { Budget, Expense, ExpenseInsert, ExpenseUpdate } from '@/types/expense';
 
-const STORAGE_KEY = 'expense_tracker_guest_ledger';
+const STORAGE_KEY = 'wallex_guest_ledger';
 
 export type GuestLedger = {
   accounts: Account[];
@@ -32,19 +33,26 @@ async function readRaw(): Promise<GuestLedger> {
   if (memory) return memory;
   try {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
-    memory = raw ? (JSON.parse(raw) as GuestLedger) : emptyLedger();
+    if (!raw) {
+      memory = emptyLedger();
+      return memory;
+    }
+    const parsed = JSON.parse(raw) as Partial<GuestLedger>;
+    memory = {
+      accounts: parsed.accounts ?? [],
+      expenses: parsed.expenses ?? [],
+      budgets: parsed.budgets ?? [],
+    };
+    return memory;
   } catch {
-    memory = emptyLedger();
+    // Do not cache an empty ledger on transient read errors.
+    return emptyLedger();
   }
-  memory.accounts = memory.accounts ?? [];
-  memory.expenses = memory.expenses ?? [];
-  memory.budgets = memory.budgets ?? [];
-  return memory;
 }
 
 async function writeRaw(next: GuestLedger) {
-  memory = next;
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  memory = next;
 }
 
 function mutate(fn: (state: GuestLedger) => GuestLedger | void): Promise<GuestLedger> {
@@ -66,53 +74,61 @@ export async function peekGuestLedger(): Promise<GuestLedger> {
 }
 
 export async function clearGuestLedger(): Promise<void> {
-  memory = emptyLedger();
-  await AsyncStorage.removeItem(STORAGE_KEY);
-  try {
-    const { clearDeviceGuestMemory } = await import('@/lib/deviceLedger');
-    clearDeviceGuestMemory();
-    await AsyncStorage.removeItem('expense_tracker_guest_extras_v1');
-  } catch {
-    // optional extras cleanup
-  }
+  const run = writeChain.then(async () => {
+    memory = emptyLedger();
+    await AsyncStorage.removeItem(STORAGE_KEY);
+    try {
+      const { clearDeviceGuestMemory } = await import('@/lib/deviceLedger');
+      clearDeviceGuestMemory();
+      await AsyncStorage.removeItem('wallex_guest_extras_v1');
+    } catch {
+      // optional extras cleanup
+    }
+  });
+  writeChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  await run;
 }
 
 export async function initGuestLedger(): Promise<GuestLedger> {
-  const existing = await readRaw();
-  if (existing.accounts.length > 0) return existing;
-  const now = new Date().toISOString();
-  const cash: Account = {
-    id: newDeviceId('guest'),
-    user_id: GUEST_USER_ID,
-    name: 'Cash Wallet',
-    kind: 'cash',
-    balance: 0,
-    is_archived: false,
-    holder_name: null,
-    is_savings: false,
-    icon_path: null,
-    created_at: now,
-  };
-  const opened: Expense = {
-    id: newDeviceId('guest'),
-    user_id: GUEST_USER_ID,
-    amount: 0,
-    category: 'Account opened',
-    note: 'Opened Cash Wallet',
-    spent_at: todayKey(),
-    spent_time: null,
-    created_at: now,
-    type: 'transfer',
-    account_id: cash.id,
-    to_account_id: null,
-    receipt_path: null,
-    counterparty_name: null,
-    counterparty_bank: null,
-    loan_id: null,
-    fee_amount: 0,
-    count_in_budget: false,
-  };
-  return mutate(() => ({ accounts: [cash], expenses: [opened], budgets: [] }));
+  return mutate((existing) => {
+    if (existing.accounts.length > 0) return existing;
+    const now = new Date().toISOString();
+    const cash: Account = {
+      id: newDeviceId('guest'),
+      user_id: GUEST_USER_ID,
+      name: 'Cash Wallet',
+      kind: 'cash',
+      balance: 0,
+      is_archived: false,
+      holder_name: null,
+      is_savings: false,
+      icon_path: null,
+      created_at: now,
+    };
+    const opened: Expense = {
+      id: newDeviceId('guest'),
+      user_id: GUEST_USER_ID,
+      amount: 0,
+      category: 'Account opened',
+      note: 'Opened Cash Wallet',
+      spent_at: todayKey(),
+      spent_time: null,
+      created_at: now,
+      type: 'transfer',
+      account_id: cash.id,
+      to_account_id: null,
+      receipt_path: null,
+      counterparty_name: null,
+      counterparty_bank: null,
+      loan_id: null,
+      fee_amount: 0,
+      count_in_budget: false,
+    };
+    return { accounts: [cash], expenses: [opened], budgets: [] };
+  });
 }
 
 export async function listGuestAccounts(includeArchived = false): Promise<Account[]> {
@@ -133,47 +149,50 @@ export async function createGuestAccount(input: {
   isSavings?: boolean;
   iconPath?: string | null;
 }): Promise<Account> {
-  const state = await readRaw();
-  const kindError = guestAccountKindError(input.kind, state.accounts);
-  if (kindError) throw new Error(kindError);
-  const now = new Date().toISOString();
-  const account: Account = {
-    id: newDeviceId('guest'),
-    user_id: GUEST_USER_ID,
-    name: input.name.trim(),
-    kind: input.kind,
-    balance: roundMoney(input.balance ?? 0),
-    is_archived: false,
-    holder_name: input.holderName?.trim() || null,
-    is_savings: Boolean(input.isSavings),
-    icon_path: input.iconPath?.trim() || null,
-    created_at: now,
-  };
-  const opened: Expense = {
-    id: newDeviceId('guest'),
-    user_id: GUEST_USER_ID,
-    amount: roundMoney(Math.abs(account.balance)),
-    category: 'Account opened',
-    note: `Opened ${account.name}`,
-    spent_at: todayKey(),
-    spent_time: null,
-    created_at: now,
-    type: roundMoney(Math.abs(account.balance)) > 0 ? 'income' : 'transfer',
-    account_id: account.id,
-    to_account_id: null,
-    receipt_path: null,
-    counterparty_name: null,
-    counterparty_bank: null,
-    loan_id: null,
-    fee_amount: 0,
-    count_in_budget: false,
-  };
-  await mutate((s) => ({
-    ...s,
-    accounts: [...s.accounts, account],
-    expenses: [opened, ...s.expenses],
-  }));
-  return account;
+  let created: Account | null = null;
+  await mutate((s) => {
+    const kindError = guestAccountKindError(input.kind, s.accounts);
+    if (kindError) throw new Error(kindError);
+    const now = new Date().toISOString();
+    const account: Account = {
+      id: newDeviceId('guest'),
+      user_id: GUEST_USER_ID,
+      name: input.name.trim(),
+      kind: input.kind,
+      balance: roundMoney(input.balance ?? 0),
+      is_archived: false,
+      holder_name: input.holderName?.trim() || null,
+      is_savings: Boolean(input.isSavings),
+      icon_path: input.iconPath?.trim() || null,
+      created_at: now,
+    };
+    const opened: Expense = {
+      id: newDeviceId('guest'),
+      user_id: GUEST_USER_ID,
+      amount: roundMoney(Math.abs(account.balance)),
+      category: 'Account opened',
+      note: `Opened ${account.name}`,
+      spent_at: todayKey(),
+      spent_time: null,
+      created_at: now,
+      type: roundMoney(Math.abs(account.balance)) > 0 ? 'income' : 'transfer',
+      account_id: account.id,
+      to_account_id: null,
+      receipt_path: null,
+      counterparty_name: null,
+      counterparty_bank: null,
+      loan_id: null,
+      fee_amount: 0,
+      count_in_budget: false,
+    };
+    created = account;
+    return {
+      ...s,
+      accounts: [...s.accounts, account],
+      expenses: [opened, ...s.expenses],
+    };
+  });
+  return created!;
 }
 
 export async function updateGuestAccount(input: {
@@ -241,10 +260,19 @@ export async function applyGuestBalanceDelta(
 }
 
 export async function archiveGuestAccount(id: string, archived: boolean): Promise<void> {
-  await mutate((s) => ({
-    ...s,
-    accounts: s.accounts.map((a) => (a.id === id ? { ...a, is_archived: archived } : a)),
-  }));
+  await mutate((s) => {
+    const target = s.accounts.find((a) => a.id === id);
+    if (!target) throw new Error('Account not found.');
+    if (!archived) {
+      const others = s.accounts.filter((a) => a.id !== id);
+      const kindError = guestAccountKindError(target.kind, others);
+      if (kindError) throw new Error(kindError);
+    }
+    return {
+      ...s,
+      accounts: s.accounts.map((a) => (a.id === id ? { ...a, is_archived: archived } : a)),
+    };
+  });
 }
 
 export async function deleteGuestAccount(id: string): Promise<Account> {
@@ -297,15 +325,19 @@ function toExpense(userId: string, input: ExpenseInsert, id: string, createdAt: 
 }
 
 export async function addGuestExpense(userId: string, input: ExpenseInsert): Promise<Expense> {
-  const state = await readRaw();
-  if (state.expenses.length >= GUEST_MAX_TRANSACTIONS) {
-    throw new Error(
-      `Guest mode allows ${GUEST_MAX_TRANSACTIONS} transactions. Create an account to keep going.`
-    );
-  }
-  const expense = toExpense(userId, input, newDeviceId('guest'), new Date().toISOString());
-  await mutate((s) => ({ ...s, expenses: [expense, ...s.expenses] }));
-  return expense;
+  let created: Expense | null = null;
+  await mutate((s) => {
+    const countable = s.expenses.filter((e) => !isAccountLifecycleCategory(e.category));
+    if (countable.length >= GUEST_MAX_TRANSACTIONS) {
+      throw new Error(
+        `Guest mode allows ${GUEST_MAX_TRANSACTIONS} transactions. Create an account to keep going.`
+      );
+    }
+    const expense = toExpense(userId, input, newDeviceId('guest'), new Date().toISOString());
+    created = expense;
+    return { ...s, expenses: [expense, ...s.expenses] };
+  });
+  return created!;
 }
 
 export async function updateGuestExpense(id: string, input: ExpenseUpdate): Promise<Expense> {

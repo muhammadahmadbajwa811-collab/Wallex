@@ -12,9 +12,11 @@ import { useColorScheme as useSystemScheme } from 'react-native';
 import Colors, { type AppColors, type ThemeMode } from '@/constants/Colors';
 import { useAuth } from '@/lib/auth';
 import { isGuestUserId } from '@/lib/guest';
+import { hasPendingOutbox } from '@/lib/offline';
+import { cloudSyncEnabled, getStorageMode } from '@/lib/storageMode';
 import { supabase } from '@/lib/supabase';
 
-const THEME_KEY = 'expense_tracker_theme_mode';
+const THEME_KEY = 'wallex_theme_mode';
 
 type ThemeContextValue = {
   mode: ThemeMode;
@@ -25,60 +27,76 @@ type ThemeContextValue = {
 
 const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
 
+function isThemeMode(value: unknown): value is ThemeMode {
+  return value === 'light' || value === 'dark' || value === 'system';
+}
+
 export function ThemeModeProvider({ children }: { children: React.ReactNode }) {
   const system = useSystemScheme();
   const { user } = useAuth();
   const [mode, setModeState] = useState<ThemeMode>('light');
-  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
-    const key = user?.id ? `${THEME_KEY}:${user.id}` : THEME_KEY;
-    AsyncStorage.getItem(key)
-      .then(async (value) => {
-        if (value === 'light' || value === 'dark' || value === 'system') {
-          setModeState(value);
-          return;
-        }
-        if (user?.id && !isGuestUserId(user.id)) {
-          const legacy = await AsyncStorage.getItem(THEME_KEY);
-          if (legacy === 'light' || legacy === 'dark' || legacy === 'system') {
-            setModeState(legacy);
-            await AsyncStorage.setItem(key, legacy);
-            return;
-          }
-        }
-        setModeState('light');
-      })
-      .finally(() => setHydrated(true));
-  }, [user?.id]);
+    let alive = true;
+    const id = user?.id ?? null;
+    const key = id ? `${THEME_KEY}:${id}` : THEME_KEY;
 
-  useEffect(() => {
-    if (!user || !hydrated || isGuestUserId(user.id)) return;
     void (async () => {
       try {
+        const value = await AsyncStorage.getItem(key);
+        if (!alive) return;
+        if (isThemeMode(value)) {
+          setModeState(value);
+        } else if (id && !isGuestUserId(id)) {
+          const legacy = await AsyncStorage.getItem(THEME_KEY);
+          if (!alive) return;
+          if (isThemeMode(legacy)) {
+            setModeState(legacy);
+            await AsyncStorage.setItem(key, legacy);
+          } else {
+            setModeState('light');
+          }
+        } else {
+          setModeState('light');
+        }
+
+        if (!id || isGuestUserId(id)) return;
+        const storageMode = await getStorageMode(id);
+        if (!alive || !cloudSyncEnabled(storageMode)) return;
+        if (await hasPendingOutbox(id, 'profiles')) return;
+        if (!alive) return;
+
         const { data } = await supabase
           .from('profiles')
           .select('theme')
-          .eq('user_id', user.id)
+          .eq('user_id', id)
           .maybeSingle();
-        if (data?.theme === 'light' || data?.theme === 'dark' || data?.theme === 'system') {
+        if (!alive) return;
+        if (isThemeMode(data?.theme)) {
           setModeState(data.theme);
-          await AsyncStorage.setItem(`${THEME_KEY}:${user.id}`, data.theme);
+          await AsyncStorage.setItem(key, data.theme);
         }
       } catch {
         // Keep the theme saved on this phone.
       }
     })();
-  }, [user, hydrated]);
+
+    return () => {
+      alive = false;
+    };
+  }, [user?.id]);
 
   const setMode = useCallback(
     async (next: ThemeMode) => {
+      const id = user?.id ?? null;
       setModeState(next);
-      await AsyncStorage.setItem(user?.id ? `${THEME_KEY}:${user.id}` : THEME_KEY, next);
-      if (user && !isGuestUserId(user.id)) {
+      await AsyncStorage.setItem(id ? `${THEME_KEY}:${id}` : THEME_KEY, next);
+      if (id && !isGuestUserId(id)) {
         try {
+          const storageMode = await getStorageMode(id);
+          if (!cloudSyncEnabled(storageMode)) return;
           await supabase.from('profiles').upsert({
-            user_id: user.id,
+            user_id: id,
             theme: next,
             updated_at: new Date().toISOString(),
           });
@@ -87,7 +105,7 @@ export function ThemeModeProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [user]
+    [user?.id]
   );
 
   const resolved: 'light' | 'dark' =

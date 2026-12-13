@@ -1,5 +1,6 @@
-import { type ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import {
+  Keyboard,
   Modal,
   Pressable,
   StyleSheet,
@@ -22,13 +23,18 @@ export function PopupOverlay({
   children: ReactNode;
   sheetStyle?: StyleProp<ViewStyle>;
 }) {
+  useEffect(() => {
+    if (visible) Keyboard.dismiss();
+  }, [visible]);
+
   return (
     <Modal
       visible={visible}
       transparent
       animationType="fade"
       onRequestClose={onClose}
-      statusBarTranslucent>
+      statusBarTranslucent
+      navigationBarTranslucent>
       <View style={styles.backdrop} accessibilityViewIsModal>
         <Pressable
           style={StyleSheet.absoluteFill}

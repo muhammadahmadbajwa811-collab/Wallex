@@ -1,3 +1,5 @@
+import * as SplashScreen from 'expo-splash-screen';
+import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 import Animated, {
@@ -7,25 +9,30 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import * as SplashScreen from 'expo-splash-screen';
 
 import { useAuth } from '@/lib/auth';
+import { markLaunchSplashPlayed } from '@/lib/launchSplash';
+import { applySystemStatusBarStyle } from '@/lib/statusBar';
 
 const TICK_WIDTH = 196;
 const TICK_HEIGHT = Math.round((TICK_WIDTH * 424) / 512);
-const DRAW_MS = 900;
-const HOLD_MS = 380;
-/** Match home wash so we never flash a solid orange rectangle. */
-const SPLASH_BG = '#F5F6FA';
+const DRAW_MS = 850;
+const HOLD_MS = 320;
+/** Exact match with app.json native splash background — seamless zero-flash transition. */
+const SPLASH_BG = '#FF5B3D';
 
 type Props = {
   onDone: () => void;
 };
 
-/** Cold-start overlay: orange tick drawn left → right on a light canvas (no orange box). */
+/**
+ * Cold-start animated splash:
+ * Solid Wallex orange (#FF5B3D) screen with crisp white designer tick drawing left → right once.
+ */
 export function LaunchSplash({ onDone }: Props) {
   const { loading: authLoading } = useAuth();
-  const reveal = useSharedValue(0.08);
+  // Start at 0 so the full tick NEVER flashes before the drawing sweep begins.
+  const reveal = useSharedValue(0);
   const fade = useSharedValue(1);
   const [drawn, setDrawn] = useState(false);
   const onDoneRef = useRef(onDone);
@@ -43,38 +50,46 @@ export function LaunchSplash({ onDone }: Props) {
   }, []);
 
   useEffect(() => {
+    markLaunchSplashPlayed();
+    applySystemStatusBarStyle('light', false);
     try {
       SplashScreen.setOptions({ duration: 0, fade: false });
     } catch {
-      // Options are unavailable in some environments.
+      // Options unavailable in some environments.
     }
-    // Hide native splash only after this view is up — avoids orange-box → arrow flash.
     requestAnimationFrame(() => {
       SplashScreen.hideAsync().catch(() => undefined);
     });
-    reveal.value = withTiming(1, { duration: DRAW_MS, easing: Easing.inOut(Easing.cubic) }, (finished) => {
-      if (finished) runOnJS(markDrawn)();
-    });
+    reveal.value = withTiming(
+      1,
+      { duration: DRAW_MS, easing: Easing.inOut(Easing.cubic) },
+      (finished) => {
+        if (finished) runOnJS(markDrawn)();
+      }
+    );
   }, [markDrawn, reveal]);
 
   useEffect(() => {
     if (authLoading || !drawn) return;
     const hold = setTimeout(() => {
-      fade.value = withTiming(0, { duration: 280, easing: Easing.out(Easing.cubic) }, (finished) => {
-        if (finished) runOnJS(finish)();
-      });
+      fade.value = withTiming(
+        0,
+        { duration: 260, easing: Easing.out(Easing.cubic) },
+        (finished) => {
+          if (finished) runOnJS(finish)();
+        }
+      );
     }, HOLD_MS);
     return () => clearTimeout(hold);
   }, [authLoading, drawn, fade, finish]);
 
+  // Hard failsafe: guarantee splash always dismisses even if reduced-motion or animation stalls.
   useEffect(() => {
     const bail = setTimeout(() => {
-      fade.value = withTiming(0, { duration: 200 }, (finished) => {
-        if (finished) runOnJS(finish)();
-      });
-    }, 10000);
+      finish();
+    }, 6500);
     return () => clearTimeout(bail);
-  }, [fade, finish]);
+  }, [finish]);
 
   const overlayStyle = useAnimatedStyle(() => ({
     opacity: fade.value,
@@ -87,14 +102,16 @@ export function LaunchSplash({ onDone }: Props) {
   return (
     <Animated.View
       accessibilityViewIsModal
-      accessibilityLabel="Loading Expense Tracker"
+      accessibilityLabel="Loading Wallex"
       style={[styles.overlay, overlayStyle, { pointerEvents: 'auto' }]}>
+      <StatusBar style="light" />
       <View style={styles.stage}>
         <Animated.View style={[styles.clip, clipStyle]}>
           <Image
             source={require('../assets/images/splash-tick.webp')}
             style={styles.tick}
             resizeMode="contain"
+            tintColor="#FFFFFF"
           />
         </Animated.View>
       </View>
@@ -126,5 +143,6 @@ const styles = StyleSheet.create({
   tick: {
     width: TICK_WIDTH,
     height: TICK_HEIGHT,
+    tintColor: '#FFFFFF',
   },
 });

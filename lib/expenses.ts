@@ -9,18 +9,32 @@ import {
   subDays,
 } from 'date-fns';
 
-import { BANK_FEE, GOAL_SAVINGS, isAccountLifecycleCategory, isBalanceAdjustmentCategory, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
-import { applyBalanceMoves, assertAccountUsable, assertSufficientFunds, listAccounts, roundMoney } from '@/lib/accounts';
 import {
+  BANK_FEE,
+  GOAL_SAVINGS,
+  isAccountLifecycleCategory,
+  isBalanceAdjustmentCategory,
+  isLoanLedgerCategory,
+  isLoanMoneyInCategory,
+} from '@/constants/Categories';
+import {
+  applyBalanceMoves,
+  assertAccountUsable,
+  assertSufficientFunds,
+  getAccount,
+  listAccounts,
+  roundMoney,
+} from '@/lib/accounts';
+import {
+  deleteDeviceExpense,
   getDeviceExpense,
   listDeviceAccounts,
   listDeviceExpenses,
   upsertDeviceExpense,
-  deleteDeviceExpense,
 } from '@/lib/deviceLedger';
 import { isGuest } from '@/lib/guest';
 import { newUuid } from '@/lib/ids';
-import { addDelta, ledgerDeltas, movesFromDeltas } from '@/lib/ledgerMath';
+import { MAX_MONEY_AMOUNT, addDelta, ledgerDeltas, movesFromDeltas } from '@/lib/ledgerMath';
 import {
   addGuestExpense,
   deleteGuestExpense,
@@ -30,12 +44,10 @@ import {
 } from '@/lib/localLedger';
 import { isNetworkError } from '@/lib/network';
 import {
-  enqueueCreateExpense,
   enqueueDelete,
-  enqueueDeleteExpense,
   enqueuePut,
-  enqueueUpdateExpense,
   ensureLocalHydrated,
+  hasPendingOutbox,
   isLocalExpenseId,
   listOfflineDrafts,
   loadExpenseSnapshot,
@@ -43,11 +55,22 @@ import {
   persistExpenseSnapshot,
   requestSync,
 } from '@/lib/offline';
-import { cacheFindByPrefix, cacheGet, cacheInvalidate, cacheSet, getSessionCacheUser } from '@/lib/sessionCache';
+import { deleteReceiptFiles } from '@/lib/receipts';
+import {
+  cacheFindByPrefix,
+  cacheGet,
+  cacheInvalidate,
+  cacheSet,
+  getSessionCacheUser,
+} from '@/lib/sessionCache';
+import { cloudSyncEnabled, getStorageMode } from '@/lib/storageMode';
 import { supabase } from '@/lib/supabase';
 import type { Expense, ExpenseInsert, ExpenseUpdate, TxType } from '@/types/expense';
 
 export type ExpenseWriteOpts = { skipOfflineQueue?: boolean };
+
+/** Serialize deletes by expense ID so double-taps cannot double-reverse balances. */
+const inFlightDeletes = new Set<string>();
 
 function mapExpense(row: Record<string, unknown>): Expense {
   return {
@@ -69,6 +92,13 @@ function mapExpense(row: Record<string, unknown>): Expense {
     fee_amount: Number(row.fee_amount ?? 0),
     count_in_budget: Boolean(row.count_in_budget),
   };
+}
+
+function sortExpensesDesc(rows: Expense[]): Expense[] {
+  return [...rows].sort((a, b) => {
+    if (a.spent_at === b.spent_at) return b.created_at.localeCompare(a.created_at);
+    return b.spent_at.localeCompare(a.spent_at);
+  });
 }
 
 /** Statement-style description: note + from/to parties when present. */
@@ -93,9 +123,11 @@ export function formatTransactionDescription(
     if (myAccount) parts.push(myAccount);
     return parts.join(' · ');
   }
-  if (type === 'loan' || isLoanLedgerCategory(item.category)) {
+  if (isLoanLedgerTx(item)) {
     const parts = [rawNote || item.category];
-    if (otherName) parts.push(otherName);
+    if (otherName && !(rawNote || '').toLowerCase().includes(otherName.toLowerCase())) {
+      parts.push(otherName);
+    }
     if (myAccount) parts.push(myAccount);
     return parts.join(' · ');
   }
@@ -139,7 +171,7 @@ export function formatTransactionDescription(
   return parts.join(' · ');
 }
 
-/** Short list title — bank→bank for transfers; never show fee-only or raw SMS capture text. */
+/** Short list title — bank->bank for transfers; never show fee-only or raw SMS capture text. */
 export function formatTransactionTitle(
   item: Expense,
   accountNames: Record<string, string> = {},
@@ -157,7 +189,7 @@ export function formatTransactionTitle(
     return item.note?.trim() || item.category;
   }
 
-  if (type === 'loan' || isLoanLedgerCategory(item.category)) {
+  if (isLoanLedgerTx(item)) {
     return item.note?.trim() || item.category;
   }
 
@@ -173,6 +205,12 @@ export function formatTransactionTitle(
 
   const cleaned = listFriendlyNote(item.note);
   if (cleaned) return cleaned;
+  if (type === 'income' && item.counterparty_name?.trim()) {
+    return `From ${item.counterparty_name.trim()}`;
+  }
+  if (type === 'expense' && item.counterparty_name?.trim()) {
+    return `To ${item.counterparty_name.trim()}`;
+  }
   if (type === 'income' && myAccount) return `To ${myAccount}`;
   if (type === 'expense' && myAccount) return `From ${myAccount}`;
   void savingsIds;
@@ -186,7 +224,7 @@ function isFeeOrTaxOnlyNote(note: string): boolean {
 /** Strip capture provenance / fee-only notes for list titles. */
 function listFriendlyNote(note?: string | null): string | null {
   if (!note?.trim()) return null;
-  let n = note.trim();
+  const n = note.trim();
   if (isFeeOrTaxOnlyNote(n)) return null;
 
   const parts = n
@@ -202,8 +240,8 @@ function listFriendlyNote(note?: string | null): string | null {
   return first.length > 42 ? `${first.slice(0, 39)}…` : first;
 }
 
-async function queueExpenseAndAccounts(userId: string, expense: Expense) {
-  await enqueuePut('expenses', expense, userId);
+async function queueExpenseAndAccounts(userId: string, expense: Expense, isNew = false) {
+  await enqueuePut('expenses', expense, userId, isNew ? { isNew: true } : undefined);
   const touched = [expense.account_id, expense.to_account_id].filter(Boolean) as string[];
   if (!touched.length) return;
   const accounts = await listDeviceAccounts(userId, true);
@@ -243,8 +281,8 @@ export async function listExpenses(limit = 150): Promise<Expense[]> {
   }
 }
 
-/** Full ledger for backups. Not cached. */
-export async function listAllExpenses(max = 10000): Promise<Expense[]> {
+/** Full ledger for backups and exports. Not cached. */
+export async function listAllExpenses(max = 100000): Promise<Expense[]> {
   if (isGuest()) return (await listGuestExpenses()).slice(0, max);
   const userId = getSessionCacheUser();
   if (userId) {
@@ -306,8 +344,8 @@ export async function listExpensesInRange(startDate: string, endDate: string): P
         .select('*')
         .gte('spent_at', startDate)
         .lte('spent_at', endDate)
-        .order('spent_at', { ascending: true })
-        .order('created_at', { ascending: true })
+        .order('spent_at', { ascending: false })
+        .order('created_at', { ascending: false })
         .range(from, from + pageSize - 1);
       if (error) throw new Error(error.message);
       const rows = (data ?? []).map(mapExpense);
@@ -316,15 +354,19 @@ export async function listExpensesInRange(startDate: string, endDate: string): P
       from += pageSize;
     }
     void persistExpenseSnapshot(all);
-    const merged = (await mergeLiveExpenses(all)).filter(
-      (row) => row.spent_at >= startDate && row.spent_at <= endDate
+    const merged = sortExpensesDesc(
+      (await mergeLiveExpenses(all)).filter(
+        (row) => row.spent_at >= startDate && row.spent_at <= endDate
+      )
     );
     return cacheSet(`expenses:${startDate}:${endDate}`, merged);
   } catch (err) {
     if (!isNetworkError(err)) throw err;
     const snap = await loadExpenseSnapshot();
-    const merged = (await mergeLiveExpenses(snap)).filter(
-      (row) => row.spent_at >= startDate && row.spent_at <= endDate
+    const merged = sortExpensesDesc(
+      (await mergeLiveExpenses(snap)).filter(
+        (row) => row.spent_at >= startDate && row.spent_at <= endDate
+      )
     );
     return cacheSet(`expenses:${startDate}:${endDate}`, merged);
   }
@@ -399,11 +441,14 @@ export async function searchExpenses(input: {
     let next = rows;
     if (input.category) next = next.filter((r) => r.category === input.category);
     if (input.type === 'loan') next = next.filter((r) => isLoanLedgerTx(r));
-    else if (input.type && input.type !== 'all') next = next.filter((r) => (r.type ?? 'expense') === input.type);
+    else if (input.type && input.type !== 'all') {
+      next = next.filter((r) => (r.type ?? 'expense') === input.type);
+    }
     if (input.startDate) next = next.filter((r) => r.spent_at >= input.startDate!);
     if (input.endDate) next = next.filter((r) => r.spent_at <= input.endDate!);
     if (input.query?.trim()) {
       const needle = input.query.trim().toLowerCase();
+      const numericNeedle = needle.replace(/[,\s]+/g, '');
       const accounts = await listAccounts(true).catch(() => []);
       const accountIds = new Set(
         accounts.filter((a) => a.name.toLowerCase().includes(needle)).map((a) => a.id)
@@ -414,7 +459,7 @@ export async function searchExpenses(input: {
           (r.note ?? '').toLowerCase().includes(needle) ||
           (r.counterparty_name ?? '').toLowerCase().includes(needle) ||
           (r.counterparty_bank ?? '').toLowerCase().includes(needle) ||
-          String(r.amount).includes(needle) ||
+          (numericNeedle.length > 0 && String(r.amount).includes(numericNeedle)) ||
           (r.account_id && accountIds.has(r.account_id)) ||
           (r.to_account_id && accountIds.has(r.to_account_id))
       );
@@ -458,6 +503,9 @@ export async function getExpense(id: string): Promise<Expense | null> {
     await ensureLocalHydrated(userId);
     const local = await getDeviceExpense(userId, id);
     if (local) return local;
+    const mode = await getStorageMode(userId);
+    if (!cloudSyncEnabled(mode)) return null;
+    if (await hasPendingOutbox(userId, 'expenses', id)) return null;
   }
   const drafts = await listOfflineDrafts();
   if (drafts.some((d) => d.op === 'delete' && d.expense.id === id)) return null;
@@ -511,6 +559,10 @@ export async function createExpense(
   _opts: ExpenseWriteOpts = {}
 ): Promise<Expense> {
   const type = input.type ?? 'expense';
+  const amount = roundMoney(input.amount);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_MONEY_AMOUNT) {
+    throw new Error('Enter a valid amount greater than 0.');
+  }
   if ((type === 'expense' || type === 'income' || type === 'loan') && !input.account_id) {
     throw new Error('Select an account. Every transaction must belong to an account.');
   }
@@ -523,32 +575,35 @@ export async function createExpense(
     throw new Error('You cannot transfer from an account to the same account.');
   }
   const feeAmount = roundMoney(input.fee_amount ?? 0);
-  if (feeAmount < 0) throw new Error('Fee cannot be negative.');
-  if (type === 'income' && feeAmount >= roundMoney(input.amount)) {
+  if (!Number.isFinite(feeAmount) || feeAmount < 0 || feeAmount > MAX_MONEY_AMOUNT) {
+    throw new Error('Fee cannot be negative.');
+  }
+  if (type === 'income' && feeAmount >= amount) {
     throw new Error('Fee must be less than the amount they sent.');
   }
-  const queuedInput: ExpenseInsert = { ...input, type, fee_amount: feeAmount };
+  const queuedInput: ExpenseInsert = { ...input, amount, type, fee_amount: feeAmount };
 
   await assertLedgerAffordable(null, {
     type,
-    amount: input.amount,
+    amount,
     account_id: input.account_id,
     to_account_id: input.to_account_id,
     category: input.category,
-    fee_amount: input.fee_amount,
+    fee_amount: feeAmount,
   });
 
   const undo = await applyBalanceMoves(
     movesFromDeltas(
       ledgerDeltas({
         type,
-        amount: input.amount,
+        amount,
         account_id: input.account_id,
         to_account_id: input.to_account_id,
         category: input.category,
         fee_amount: feeAmount,
       })
-    )
+    ),
+    { deferSync: true, userId }
   );
 
   if (isGuest()) {
@@ -567,7 +622,7 @@ export async function createExpense(
   const expense: Expense = {
     id: newUuid(),
     user_id: userId,
-    amount: roundMoney(input.amount),
+    amount,
     category: input.category,
     note: input.note?.trim() || null,
     spent_at: input.spent_at,
@@ -581,16 +636,17 @@ export async function createExpense(
     counterparty_bank: input.counterparty_bank?.trim() || null,
     loan_id: input.loan_id || null,
     fee_amount: feeAmount,
-    count_in_budget: Boolean(input.count_in_budget),
+    count_in_budget: true,
   };
   try {
     await upsertDeviceExpense(userId, expense);
-    await queueExpenseAndAccounts(userId, expense);
+    await queueExpenseAndAccounts(userId, expense, true);
     void requestSync(userId);
     cacheInvalidate('expenses');
     cacheInvalidate('accounts');
     return expense;
   } catch (err) {
+    await deleteDeviceExpense(userId, expense.id).catch(() => undefined);
     await undo();
     throw err;
   }
@@ -605,7 +661,9 @@ export async function recordBankCharge(input: {
   spent_at: string;
 }): Promise<Expense> {
   const amount = roundMoney(input.amount);
-  if (amount <= 0) throw new Error('Enter a fee greater than 0.');
+  if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_MONEY_AMOUNT) {
+    throw new Error('Enter a fee greater than 0.');
+  }
   return createExpense(input.userId, {
     amount,
     category: BANK_FEE,
@@ -625,10 +683,9 @@ export async function updateExpense(
   if (!existing) throw new Error('Expense not found');
   if (
     existing.type === 'transfer' ||
-    existing.type === 'loan' ||
+    isLoanLedgerTx(existing) ||
     isAccountLifecycleCategory(existing.category) ||
-    isBalanceAdjustmentCategory(existing.category) ||
-    isLoanLedgerCategory(existing.category)
+    isBalanceAdjustmentCategory(existing.category)
   ) {
     throw new Error('This record cannot be edited. Manage loans in the Loans tab.');
   }
@@ -638,17 +695,24 @@ export async function updateExpense(
     );
   }
 
+  const nextAmount = roundMoney(input.amount ?? existing.amount);
+  if (!Number.isFinite(nextAmount) || nextAmount <= 0 || nextAmount > MAX_MONEY_AMOUNT) {
+    throw new Error('Enter a valid amount greater than 0.');
+  }
+
   const next = {
     type: input.type ?? existing.type,
-    amount: input.amount ?? existing.amount,
+    amount: nextAmount,
     account_id: input.account_id !== undefined ? input.account_id : existing.account_id,
     to_account_id: input.to_account_id !== undefined ? input.to_account_id : existing.to_account_id,
     category: input.category ?? existing.category,
     fee_amount: input.fee_amount !== undefined ? input.fee_amount : existing.fee_amount,
   };
   const nextFee = roundMoney(next.fee_amount ?? 0);
-  if (nextFee < 0) throw new Error('Fee cannot be negative.');
-  if (next.type === 'income' && nextFee >= roundMoney(next.amount)) {
+  if (!Number.isFinite(nextFee) || nextFee < 0 || nextFee > MAX_MONEY_AMOUNT) {
+    throw new Error('Fee cannot be negative.');
+  }
+  if (next.type === 'income' && nextFee >= nextAmount) {
     throw new Error('Fee must be less than the amount they sent.');
   }
   if (
@@ -664,7 +728,7 @@ export async function updateExpense(
   const merged: Expense = {
     ...existing,
     type: next.type,
-    amount: next.amount,
+    amount: nextAmount,
     account_id: next.account_id,
     to_account_id: next.to_account_id,
     category: next.category,
@@ -691,10 +755,18 @@ export async function updateExpense(
     addDelta(net, accountId, delta);
   }
 
+  const oldReceipt =
+    input.receipt_path !== undefined &&
+    existing.receipt_path &&
+    existing.receipt_path !== merged.receipt_path
+      ? existing.receipt_path
+      : null;
+
   if (isGuest()) {
-    const undo = await applyBalanceMoves(movesFromDeltas(net));
+    const undo = await applyBalanceMoves(movesFromDeltas(net), { deferSync: true });
     try {
-      const row = await updateGuestExpense(id, input);
+      const row = await updateGuestExpense(id, { ...input, amount: nextAmount, fee_amount: nextFee });
+      if (oldReceipt) void deleteReceiptFiles(oldReceipt, existing.user_id);
       cacheInvalidate('expenses');
       cacheInvalidate('accounts');
       return row;
@@ -704,48 +776,69 @@ export async function updateExpense(
     }
   }
 
-  const undo = await applyBalanceMoves(movesFromDeltas(net));
+  const undo = await applyBalanceMoves(movesFromDeltas(net), {
+    deferSync: true,
+    userId: existing.user_id,
+  });
   try {
     await upsertDeviceExpense(existing.user_id, merged);
     await queueExpenseAndAccounts(existing.user_id, merged);
     void requestSync(existing.user_id);
+    if (oldReceipt) void deleteReceiptFiles(oldReceipt, existing.user_id);
     cacheInvalidate('expenses');
     cacheInvalidate('accounts');
     return merged;
   } catch (err) {
+    await upsertDeviceExpense(existing.user_id, existing).catch(() => undefined);
     await undo();
     throw err;
   }
 }
 
 export async function deleteExpense(id: string, _opts: ExpenseWriteOpts = {}): Promise<void> {
-  const existing = await getExpense(id);
-  if (
-    existing &&
-    (existing.type === 'loan' || isLoanLedgerCategory(existing.category))
-  ) {
-    throw new Error('Loan records are managed in the Loans tab and cannot be deleted here.');
-  }
-  const reverseMoves = existing
-    ? movesFromDeltas(
-        ledgerDeltas({
-          type: existing.type,
-          amount: existing.amount,
-          account_id: existing.account_id,
-          to_account_id: existing.to_account_id,
-          fee_amount: existing.fee_amount,
-        })
-      ).map((move) => ({ id: move.id, delta: -move.delta }))
-    : [];
-  const undo = await applyBalanceMoves(reverseMoves, { allowArchived: true, allowMissing: true });
+  if (inFlightDeletes.has(id)) return;
+  inFlightDeletes.add(id);
   try {
-    if (isGuest()) {
-      await deleteGuestExpense(id);
-      cacheInvalidate('expenses');
-      cacheInvalidate('accounts');
-      return;
+    const existing = await getExpense(id);
+    if (!existing) return;
+    if (isLoanLedgerTx(existing)) {
+      throw new Error('Loan records are managed in the Loans tab and cannot be deleted here.');
     }
-    if (existing) {
+
+    const reverseMoves = movesFromDeltas(
+      ledgerDeltas({
+        type: existing.type,
+        amount: existing.amount,
+        account_id: existing.account_id,
+        to_account_id: existing.to_account_id,
+        category: existing.category,
+        fee_amount: existing.fee_amount,
+      })
+    ).map((move) => ({ id: move.id, delta: -move.delta }));
+
+    // Prevent mutating archived accounts away from 0 balance (user must restore first).
+    for (const move of reverseMoves) {
+      const acc = await getAccount(move.id);
+      if (acc?.is_archived) {
+        throw new Error(
+          `Restore "${acc.name}" before deleting this transaction so its balance stays accurate.`
+        );
+      }
+    }
+
+    const undo = await applyBalanceMoves(reverseMoves, {
+      allowMissing: true,
+      deferSync: true,
+      userId: existing.user_id,
+    });
+    try {
+      if (isGuest()) {
+        await deleteGuestExpense(id);
+        if (existing.receipt_path) void deleteReceiptFiles(existing.receipt_path, existing.user_id);
+        cacheInvalidate('expenses');
+        cacheInvalidate('accounts');
+        return;
+      }
       await deleteDeviceExpense(existing.user_id, id);
       await enqueueDelete('expenses', id, existing.user_id);
       const touched = [existing.account_id, existing.to_account_id].filter(Boolean) as string[];
@@ -754,22 +847,25 @@ export async function deleteExpense(id: string, _opts: ExpenseWriteOpts = {}): P
         if (touched.includes(account.id)) await enqueuePut('accounts', account, existing.user_id);
       }
       void requestSync(existing.user_id);
+      if (existing.receipt_path) void deleteReceiptFiles(existing.receipt_path, existing.user_id);
+      cacheInvalidate('expenses');
+      cacheInvalidate('accounts');
+    } catch (err) {
+      await upsertDeviceExpense(existing.user_id, existing).catch(() => undefined);
+      await undo();
+      throw err;
     }
-    cacheInvalidate('expenses');
-    cacheInvalidate('accounts');
-  } catch (err) {
-    await undo();
-    throw err;
+  } finally {
+    inFlightDeletes.delete(id);
   }
 }
 
+export function isLoanLedgerTx(item: { type?: string; category: string; loan_id?: string | null }) {
+  return item.type === 'loan' || isLoanLedgerCategory(item.category) || Boolean(item.loan_id);
+}
+
 export function onlyExpenses(rows: Expense[]) {
-  return rows.filter(
-    (r) =>
-      (r.type ?? 'expense') === 'expense' &&
-      !isBalanceAdjustmentCategory(r.category) &&
-      !isLoanLedgerCategory(r.category)
-  );
+  return rows.filter((r) => spendTotalOf(r) > 0);
 }
 
 export function matchesAccount(item: Expense, accountId: string | null | undefined): boolean {
@@ -784,16 +880,7 @@ export function matchesSpendAccount(item: Expense, accountId: string | null | un
 }
 
 export function onlyIncome(rows: Expense[]) {
-  return rows.filter(
-    (r) =>
-      r.type === 'income' &&
-      !isBalanceAdjustmentCategory(r.category) &&
-      !isLoanLedgerCategory(r.category)
-  );
-}
-
-export function isLoanLedgerTx(item: { type?: string; category: string; loan_id?: string | null }) {
-  return item.type === 'loan' || isLoanLedgerCategory(item.category);
+  return rows.filter((r) => incomeTotalOf(r) > 0);
 }
 
 export function transactionScreen(item: Expense): {
@@ -834,45 +921,64 @@ export function isHomeFeedTransaction(item: Expense): boolean {
   return !isAccountLifecycleCategory(item.category) && !isBalanceAdjustmentCategory(item.category);
 }
 
+/**
+ * Total outflow for Stats & Home totals:
+ * - Regular expenses + their fees
+ * - Loan money out ('Lent', 'Repaid', 'Interest paid') — ALWAYS included (no budget toggle)
+ * - Self-transfers: transferred principal is EXCLUDED, only bank fee counts as spending
+ * - Savings goal transfers & balance adjustments & account lifecycle rows: excluded from spend totals
+ */
 export function spendTotalOf(item: Expense): number {
-  if (isBalanceAdjustmentCategory(item.category) || isAccountLifecycleCategory(item.category)) return 0;
+  if (isBalanceAdjustmentCategory(item.category) || isAccountLifecycleCategory(item.category)) {
+    return 0;
+  }
   if (item.category === GOAL_SAVINGS) return 0;
-  if (item.type === 'loan' || isLoanLedgerCategory(item.category)) {
-    if (item.count_in_budget && !isLoanMoneyInCategory(item.category)) {
-      return roundMoney(Number(item.amount));
+  const fee = feeAmountOf(item);
+  if (isLoanLedgerTx(item)) {
+    if (!isLoanMoneyInCategory(item.category)) {
+      return roundMoney(Math.max(0, Number(item.amount)) + fee);
     }
     return 0;
   }
-  const fee = feeAmountOf(item);
   const type = item.type ?? 'expense';
-  if (type === 'expense') return roundMoney(Number(item.amount) + fee);
+  if (type === 'expense') return roundMoney(Math.max(0, Number(item.amount)) + fee);
   if (type === 'transfer') return fee;
   return 0;
 }
 
+/**
+ * Total inflow for Stats & Home totals:
+ * - Regular income (net of fee)
+ * - Loan money in ('Received', 'Interest received', 'Borrowed') — ALWAYS included (no budget toggle)
+ * - Account opened starting balance
+ * - Internal self-transfers: principal is EXCLUDED
+ */
 export function incomeTotalOf(item: Expense): number {
-  if (item.count_in_budget && isLoanMoneyInCategory(item.category)) {
-    return roundMoney(Number(item.amount));
+  if (isLoanLedgerTx(item)) {
+    if (isLoanMoneyInCategory(item.category)) {
+      return roundMoney(Math.max(0, Number(item.amount) - feeAmountOf(item)));
+    }
+    return 0;
   }
   // Starting balance when creating a wallet/bank — counts as money in for Stats.
   if (item.category === 'Account opened') {
     return roundMoney(Math.max(0, Number(item.amount)));
   }
   if (item.type !== 'income') return 0;
-  if (isLoanLedgerCategory(item.category) || isBalanceAdjustmentCategory(item.category)) return 0;
+  if (isBalanceAdjustmentCategory(item.category)) return 0;
   return roundMoney(Math.max(0, Number(item.amount) - feeAmountOf(item)));
 }
 
 export function sumAmounts(expenses: Expense[]): number {
-  return expenses.reduce((total, item) => total + Number(item.amount), 0);
+  return roundMoney(expenses.reduce((total, item) => total + Number(item.amount), 0));
 }
 
 function sumSpend(rows: Expense[]): number {
-  return rows.reduce((total, item) => total + spendTotalOf(item), 0);
+  return roundMoney(rows.reduce((total, item) => total + spendTotalOf(item), 0));
 }
 
 function sumIncome(rows: Expense[]): number {
-  return rows.reduce((total, item) => total + incomeTotalOf(item), 0);
+  return roundMoney(rows.reduce((total, item) => total + incomeTotalOf(item), 0));
 }
 
 export function filterByRange(expenses: Expense[], start: Date, end: Date): Expense[] {
@@ -902,28 +1008,42 @@ export function getPeriodTotals(
     weekBeforeToday: sumSpend(filterByRange(expenses, weekStart, yesterday)),
     month: sumSpend(monthRows),
     monthIncome: sumIncome(monthRows),
-    monthBalance: sumIncome(monthRows) - sumSpend(monthRows),
-    dailyAverage: sumSpend(monthRows) / Math.max(now.getDate(), 1),
+    monthBalance: roundMoney(sumIncome(monthRows) - sumSpend(monthRows)),
+    dailyAverage: roundMoney(sumSpend(monthRows) / Math.max(now.getDate(), 1)),
   };
 }
 
 export function groupByCategory(expenses: Expense[]): { category: string; total: number }[] {
   const map = new Map<string, number>();
   for (const item of expenses) {
-    if (isBalanceAdjustmentCategory(item.category) || isAccountLifecycleCategory(item.category)) continue;
+    if (isBalanceAdjustmentCategory(item.category) || isAccountLifecycleCategory(item.category)) {
+      continue;
+    }
     if (item.category === GOAL_SAVINGS) continue;
     const type = item.type ?? 'expense';
-    if (type === 'expense' && !isLoanLedgerCategory(item.category)) {
-      map.set(item.category, roundMoney((map.get(item.category) ?? 0) + Number(item.amount)));
-    } else if (
-      item.count_in_budget &&
-      (type === 'loan' || isLoanLedgerCategory(item.category)) &&
-      !isLoanMoneyInCategory(item.category)
-    ) {
-      map.set(item.category, roundMoney((map.get(item.category) ?? 0) + Number(item.amount)));
-    }
     const fee = feeAmountOf(item);
-    if (fee > 0 && item.category !== BANK_FEE && (type === 'expense' || type === 'transfer')) {
+    const amount = roundMoney(Math.max(0, Number(item.amount)));
+
+    if (isLoanLedgerTx(item)) {
+      if (!isLoanMoneyInCategory(item.category)) {
+        if (amount > 0) {
+          map.set(item.category, roundMoney((map.get(item.category) ?? 0) + amount));
+        }
+        if (fee > 0) {
+          map.set(BANK_FEE, roundMoney((map.get(BANK_FEE) ?? 0) + fee));
+        }
+      }
+      continue;
+    }
+
+    if (type === 'expense') {
+      if (amount > 0) {
+        map.set(item.category, roundMoney((map.get(item.category) ?? 0) + amount));
+      }
+      if (fee > 0) {
+        map.set(BANK_FEE, roundMoney((map.get(BANK_FEE) ?? 0) + fee));
+      }
+    } else if (type === 'transfer' && fee > 0) {
       map.set(BANK_FEE, roundMoney((map.get(BANK_FEE) ?? 0) + fee));
     }
   }
@@ -974,7 +1094,9 @@ export function groupByDay(
 
 export function toDateInputValue(date: Date | string): string {
   if (typeof date === 'string') {
-    return format(parseISO(date), 'yyyy-MM-dd');
+    const parsed = parseISO(date);
+    if (Number.isNaN(parsed.getTime())) return format(new Date(), 'yyyy-MM-dd');
+    return format(parsed, 'yyyy-MM-dd');
   }
   return format(date, 'yyyy-MM-dd');
 }
@@ -985,7 +1107,7 @@ export function validateExpenseInput(input: {
   spent_at: string;
 }): string | null {
   const amount = Number(input.amount);
-  if (!input.amount.trim() || Number.isNaN(amount) || amount <= 0) {
+  if (!input.amount.trim() || !Number.isFinite(amount) || amount <= 0 || amount > MAX_MONEY_AMOUNT) {
     return 'Enter a valid amount greater than 0.';
   }
   if (!input.category.trim()) {
@@ -1000,10 +1122,46 @@ export function validateExpenseInput(input: {
   return null;
 }
 
-export function toCsv(rows: Expense[]): string {
-  const header = 'date,type,category,amount,fee,note';
-  const lines = rows.map((r) =>
-    [r.spent_at, r.type ?? 'expense', r.category, r.amount, r.fee_amount ?? 0, JSON.stringify(r.note ?? '')].join(',')
-  );
-  return [header, ...lines].join('\n');
+/** RFC-4180 CSV cell escaping with spreadsheet formula-injection neutralization. */
+export function csvCell(value: unknown): string {
+  if (value == null) return '""';
+  let str = String(value).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (/^[=+\-@\t]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+export function toCsv(rows: Expense[], accountNames: Record<string, string> = {}): string {
+  const header = [
+    'date',
+    'time',
+    'type',
+    'category',
+    'amount',
+    'fee',
+    'account',
+    'to_account',
+    'counterparty',
+    'note',
+  ].join(',');
+  const lines = rows.map((r) => {
+    const accountName = r.account_id ? accountNames[r.account_id] ?? '' : '';
+    const toAccountName = r.to_account_id ? accountNames[r.to_account_id] ?? '' : '';
+    const counterparty = [r.counterparty_name, r.counterparty_bank].filter(Boolean).join(' · ');
+    return [
+      csvCell(r.spent_at),
+      csvCell(r.spent_time ?? ''),
+      csvCell(r.type ?? 'expense'),
+      csvCell(r.category),
+      csvCell(roundMoney(Number(r.amount)).toFixed(2)),
+      csvCell(roundMoney(Number(r.fee_amount ?? 0)).toFixed(2)),
+      csvCell(accountName),
+      csvCell(toAccountName),
+      csvCell(counterparty),
+      csvCell(r.note ?? ''),
+    ].join(',');
+  });
+  // Prefix UTF-8 BOM so Excel opens international/Urdu names cleanly without mojibake.
+  return `\uFEFF${[header, ...lines].join('\n')}`;
 }

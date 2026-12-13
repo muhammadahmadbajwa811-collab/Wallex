@@ -2,8 +2,8 @@ import { Link, Stack, useRouter } from 'expo-router';
 import { useEffect } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import Colors from '@/constants/Colors';
 import { useAuth } from '@/lib/auth';
 
 export default function NotFoundScreen() {
@@ -11,14 +11,16 @@ export default function NotFoundScreen() {
   const { session, isGuest, loading } = useAuth();
   const router = useRouter();
 
-  // OAuth used to land here when /auth/callback was missing. Auto-recover.
   useEffect(() => {
     if (loading) return;
-    if (session || isGuest) {
-      router.replace('/(tabs)');
-      return;
-    }
-    router.replace('/(auth)/login');
+    const t = setTimeout(() => {
+      if (session || isGuest) {
+        router.replace('/(tabs)');
+      } else {
+        router.replace('/(auth)/login');
+      }
+    }, 150);
+    return () => clearTimeout(t);
   }, [session, isGuest, loading, router]);
 
   return (
@@ -26,8 +28,8 @@ export default function NotFoundScreen() {
       <Stack.Screen options={{ title: 'Not found' }} />
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         <Text style={[styles.title, { color: colors.text }]}>Taking you to the right screen…</Text>
-        <Link href="/(tabs)" style={styles.link}>
-          <Text style={[styles.linkText, { color: colors.primary }]}>Go to Home</Text>
+        <Link href={session || isGuest ? '/(tabs)' : '/(auth)/login'} style={styles.link}>
+          <Text style={[styles.linkText, { color: colors.primary }]}>Continue</Text>
         </Link>
       </View>
     </>

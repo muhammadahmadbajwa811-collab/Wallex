@@ -8,9 +8,11 @@ import { Card } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { APP_LANGUAGES, useLanguage } from '@/lib/i18n';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import { showMessage } from '@/lib/uiFeedback';
 
 export default function LanguageScreen() {
+  useFocusedStatusBar('light');
   const colors = Colors[useColorScheme()];
   const { code, setLanguage, t } = useLanguage();
   const [selected, setSelected] = useState(code);
@@ -28,7 +30,7 @@ export default function LanguageScreen() {
     showMessage(
       t('language.updated'),
       directionFlip
-        ? t('language.rtlRestart')
+        ? `Switched to ${lang.nativeLabel}. Restart Wallex if any layout alignment needs refreshing.`
         : t('language.updatedBody', undefined, { name: lang.nativeLabel })
     );
   }
@@ -58,12 +60,23 @@ export default function LanguageScreen() {
                   },
                 ]}>
                 <View style={{ flex: 1 }}>
-                  <AppText style={{ color: colors.text, fontWeight: '700', fontSize: 15, letterSpacing: -0.1 }}>
+                  <AppText
+                    style={{
+                      color: colors.text,
+                      fontWeight: '700',
+                      fontSize: 15,
+                      letterSpacing: -0.1,
+                    }}>
                     {lang.label}
                   </AppText>
-                  <AppText style={{ color: colors.textMuted, marginTop: 2, fontSize: 13, fontWeight: '500' }}>
+                  <AppText
+                    style={{
+                      color: colors.textMuted,
+                      marginTop: 2,
+                      fontSize: 13,
+                      fontWeight: '500',
+                    }}>
                     {lang.nativeLabel}
-                    {lang.rtl ? ' · RTL' : ''}
                   </AppText>
                 </View>
                 {isSelected ? (

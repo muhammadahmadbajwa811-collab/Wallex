@@ -1,19 +1,27 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { GuestLocked } from '@/components/GuestLocked';
+import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ScreenHero } from '@/components/ScreenHero';
 import { Card, ErrorText, Field, Label, LoadingView, PrimaryButton } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { KEYWORD_CATEGORY_ORDER } from '@/constants/notificationKeywords';
+import { useAuth } from '@/lib/auth';
 import {
   addCustomCategory,
   type CategoryScope,
   type CustomCategory,
 } from '@/lib/customCategories';
-import { getEffectiveCategoryKeywords } from '@/lib/transactionCapture/prefs';
+import { useFocusedStatusBar } from '@/lib/statusBar';
+import {
+  getEffectiveAtmKeywords,
+  getEffectiveCategoryKeywords,
+  getEffectiveTransferKeywords,
+} from '@/lib/transactionCapture/prefs';
 import { useCustomCategories } from '@/lib/useCategories';
 import { showMessage } from '@/lib/uiFeedback';
 
@@ -24,14 +32,20 @@ const SCOPES: { key: CategoryScope; label: string }[] = [
 ];
 
 type Row = {
+  key: string;
   name: string;
+  displayLabel: string;
   count: number;
+  icon: 'exchange' | 'money' | 'tag';
+  badge?: string;
   custom?: CustomCategory;
 };
 
 export default function CaptureKeywordsScreen() {
+  useFocusedStatusBar('light');
   const colors = Colors[useColorScheme()];
   const router = useRouter();
+  const { user, isGuest } = useAuth();
   const { custom, reload: reloadCustom } = useCustomCategories();
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -40,11 +54,23 @@ export default function CaptureKeywordsScreen() {
   const [scope, setScope] = useState<CategoryScope>('both');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
   const load = useCallback(async () => {
+    if (!user || isGuest) {
+      setLoading(false);
+      return;
+    }
     try {
-      const map = await getEffectiveCategoryKeywords();
-      const next: Record<string, number> = {};
+      const [map, transferWords, atmWords] = await Promise.all([
+        getEffectiveCategoryKeywords(user.id),
+        getEffectiveTransferKeywords(user.id),
+        getEffectiveAtmKeywords(user.id),
+      ]);
+      const next: Record<string, number> = {
+        Transfer: transferWords.length,
+        ATM: atmWords.length,
+      };
       for (const [cat, list] of Object.entries(map)) {
         next[cat] = list.length;
       }
@@ -52,7 +78,7 @@ export default function CaptureKeywordsScreen() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user, isGuest]);
 
   useFocusEffect(
     useCallback(() => {
@@ -61,19 +87,61 @@ export default function CaptureKeywordsScreen() {
     }, [load, reloadCustom])
   );
 
+  if (isGuest) {
+    return (
+      <View style={[styles.container, { backgroundColor: colors.background }]}>
+        <ScreenHero
+          title="Categories / Keywords"
+          subtitle="Manage labels and words that map bank alerts"
+          compact
+          showBack
+        />
+        <GuestLocked
+          title="Category keywords need an account"
+          body="Create a Wallex account to customize bank alert categories and keywords."
+        />
+      </View>
+    );
+  }
+
   const rows: Row[] = [
+    {
+      key: 'special:Transfer',
+      name: 'Transfer',
+      displayLabel: 'Transfer (Send & Receive)',
+      count: counts.Transfer ?? 0,
+      icon: 'exchange',
+      badge: 'Rail',
+    },
+    {
+      key: 'special:ATM',
+      name: 'ATM',
+      displayLabel: 'Cash Withdrawal & ATM',
+      count: counts.ATM ?? 0,
+      icon: 'money',
+      badge: 'Rail',
+    },
     ...KEYWORD_CATEGORY_ORDER.map((cat) => ({
+      key: `cat:${cat}`,
       name: cat,
+      displayLabel: cat,
       count: counts[cat] ?? 0,
+      icon: 'tag' as const,
     })),
     ...custom.map((c) => ({
+      key: `custom:${c.id}`,
       name: c.name,
+      displayLabel: c.name,
       count: counts[c.name] ?? 0,
+      icon: 'tag' as const,
+      badge: 'Custom',
       custom: c,
     })),
   ];
 
   async function onAddCategory() {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setError(null);
     setSaving(true);
     try {
@@ -87,6 +155,7 @@ export default function CaptureKeywordsScreen() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add category.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -94,7 +163,7 @@ export default function CaptureKeywordsScreen() {
   if (loading) return <LoadingView />;
 
   return (
-    <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
+    <KeyboardScreen backgroundColor={colors.background}>
       <ScreenHero
         title="Categories / Keywords"
         subtitle="Manage labels and words that map bank alerts"
@@ -148,14 +217,19 @@ export default function CaptureKeywordsScreen() {
               })}
             </View>
             <ErrorText message={error} />
-            <PrimaryButton label="Add category" onPress={() => void onAddCategory()} loading={saving} gradient />
+            <PrimaryButton
+              label="Add category"
+              onPress={() => void onAddCategory()}
+              loading={saving}
+              gradient
+            />
           </Card>
         ) : null}
 
         <Card style={[styles.card, { paddingVertical: 4 }]}>
           {rows.map((row, index) => (
             <Pressable
-              key={row.custom?.id ?? row.name}
+              key={row.key}
               onPress={() =>
                 router.push(
                   `/capture-keyword-detail?category=${encodeURIComponent(row.name)}` as Href
@@ -178,16 +252,18 @@ export default function CaptureKeywordsScreen() {
                   },
                 ]}>
                 <FontAwesome
-                  name="tag"
+                  name={row.icon}
                   size={14}
                   color={row.custom?.color ?? colors.primary}
                 />
               </View>
               <View style={{ flex: 1 }}>
                 <View style={styles.titleRow}>
-                  <Text style={{ color: colors.text, fontWeight: '700' }}>{row.name}</Text>
-                  {row.custom ? (
-                    <Text style={[styles.badge, { color: colors.textMuted }]}>Custom</Text>
+                  <Text style={{ color: colors.text, fontWeight: '700' }}>
+                    {row.displayLabel}
+                  </Text>
+                  {row.badge ? (
+                    <Text style={[styles.badge, { color: colors.textMuted }]}>{row.badge}</Text>
                   ) : null}
                 </View>
                 <Text style={{ color: colors.textMuted, fontSize: 13, marginTop: 2 }}>
@@ -199,7 +275,7 @@ export default function CaptureKeywordsScreen() {
           ))}
         </Card>
       </View>
-    </ScrollView>
+    </KeyboardScreen>
   );
 }
 

@@ -1,8 +1,8 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { endOfMonth, format, getDate, parseISO, startOfMonth, subMonths } from 'date-fns';
 import { LinearGradient } from 'expo-linear-gradient';
-import { endOfMonth, format, getDate, startOfMonth, subMonths } from 'date-fns';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import {
   Image,
@@ -16,20 +16,41 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
 
-import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { MoneyFigure } from '@/components/MoneyFigure';
-import { getCategoryColor, getCategoryIcon, isLoanLedgerCategory, isLoanMoneyInCategory } from '@/constants/Categories';
-import type { Account } from '@/constants/Banks';
-import Colors from '@/constants/Colors';
+import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
+import type { Account } from '@/constants/Banks';
+import {
+  getCategoryColor,
+  getCategoryIcon,
+  isAccountLifecycleCategory,
+  isLoanLedgerCategory,
+  isLoanMoneyInCategory,
+} from '@/constants/Categories';
+import Colors from '@/constants/Colors';
 import { listAccounts, splitWallet } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { processRecurringForCurrentMonth } from '@/lib/budgets';
 import { useCurrency } from '@/lib/currency';
-import { getPeriodTotals, incomeTotalOf, listExpenses, listExpensesInRange, displayedTxAmount, formatTransactionTitle, spendTotalOf, transactionScreen } from '@/lib/expenses';
+import {
+  displayedTxAmount,
+  formatTransactionTitle,
+  getPeriodTotals,
+  incomeTotalOf,
+  listExpenses,
+  listExpensesInRange,
+  spendTotalOf,
+  transactionScreen,
+} from '@/lib/expenses';
+import { useLanguage } from '@/lib/i18n';
 import { getUnreadInboxCount, subscribeInbox } from '@/lib/notificationInbox';
 import { hydrateNotificationSchedules } from '@/lib/notifications';
-import { listPendingSync, subscribeOfflineSync, syncOfflineDrafts, getLastSyncError } from '@/lib/offline';
+import {
+  getLastSyncError,
+  listPendingSync,
+  subscribeOfflineSync,
+  syncOfflineDrafts,
+} from '@/lib/offline';
 import {
   authPictureUrl,
   ensureProfile,
@@ -38,17 +59,20 @@ import {
   resolveAvatarDisplayUrl,
 } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
-import type { Expense } from '@/types/expense';
+import { useFocusedStatusBar } from '@/lib/statusBar';
+import { listPendingCapture, subscribeCaptureQueue } from '@/lib/transactionCapture/store';
 import { showMessage } from '@/lib/uiFeedback';
-import { useLanguage } from '@/lib/i18n';
 import { useWeekStart } from '@/lib/weekStart';
+import type { Expense } from '@/types/expense';
 
-const HIDE_BALANCE_KEY = 'expense_tracker_hide_home_balance';
+const HIDE_BALANCE_KEY = 'wallex_hide_home_balance';
 const INK = '#1B2740';
-const MUTED = '#8B93A7';
+const MUTED = '#5C6378';
 const BRAND_ORANGE = '#FF5B3D';
-const INCOME_GREEN = '#22A35A';
-const EXPENSE_RED = '#E4564A';
+const INCOME_GREEN = '#15803D';
+const INCOME_GREEN_DARK = '#4ADE80';
+const EXPENSE_RED = '#DC2626';
+const EXPENSE_RED_DARK = '#F87171';
 const TRANSFER_PINK = '#EC4899';
 const LOAN_BLUE = '#4C7DFF';
 const WALLET_LOGO = require('../../assets/images/wallet-mark.webp');
@@ -60,6 +84,16 @@ function sortExpensesNewest(rows: Expense[]) {
   });
 }
 
+function safeFormatDate(iso: string) {
+  try {
+    const parsed = parseISO(iso);
+    if (Number.isNaN(parsed.getTime())) return iso;
+    return format(parsed, 'MMM d, yyyy');
+  } catch {
+    return iso;
+  }
+}
+
 function timeGreeting(
   now: Date,
   morning: string,
@@ -68,9 +102,9 @@ function timeGreeting(
   night: string
 ) {
   const hour = now.getHours();
-  if (hour < 12) return morning;
-  if (hour < 17) return afternoon;
-  if (hour < 21) return evening;
+  if (hour >= 5 && hour < 12) return morning;
+  if (hour >= 12 && hour < 17) return afternoon;
+  if (hour >= 17 && hour < 21) return evening;
   return night;
 }
 
@@ -110,7 +144,6 @@ function DayPartMark({ night }: { night: boolean }) {
   );
 }
 
-/** Soft Catmull-Rom → cubic path so sparklines look wavy, not pointy. */
 function smoothLinePath(coords: { x: number; y: number }[]) {
   if (coords.length < 2) return '';
   let d = `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
@@ -139,13 +172,29 @@ function SparkArea({
   width?: number;
   height?: number;
 }) {
-  const hasSignal = points.some((v) => v > 0);
-  const values = hasSignal ? points : [0.25, 0.55, 0.38, 0.72, 0.48, 0.82, 0.6];
-  const max = Math.max(...values);
-  const min = Math.min(...values);
+  const safe = points.map((v) => (Number.isFinite(v) && v >= 0 ? v : 0));
+  const hasSignal = safe.some((v) => v > 0);
+  if (!hasSignal || safe.length < 2) {
+    const y = (height - 6).toFixed(2);
+    return (
+      <Svg width={width} height={height}>
+        <Path
+          d={`M 0 ${y} L ${width.toFixed(2)} ${y}`}
+          fill="none"
+          stroke={color}
+          strokeWidth={1.6}
+          strokeOpacity={0.35}
+          strokeDasharray="4 4"
+          strokeLinecap="round"
+        />
+      </Svg>
+    );
+  }
+  const max = Math.max(...safe);
+  const min = Math.min(...safe);
   const range = max - min || 1;
-  const step = width / (values.length - 1);
-  const coords = values.map((v, i) => ({
+  const step = width / (safe.length - 1);
+  const coords = safe.map((v, i) => ({
     x: i * step,
     y: 3 + (1 - (v - min) / range) * (height - 8),
   }));
@@ -168,8 +217,10 @@ function SparkArea({
 
 export default function HomeScreen() {
   const scheme = useColorScheme();
-  const colors = Colors[scheme];
   const isLight = scheme === 'light';
+  useFocusedStatusBar(isLight ? 'dark' : 'light');
+
+  const colors = Colors[scheme];
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, isGuest } = useAuth();
@@ -206,8 +257,11 @@ export default function HomeScreen() {
   const [recurringWarning, setRecurringWarning] = useState<string | null>(null);
   const [hideBalance, setHideBalance] = useState(false);
   const [hasUnread, setHasUnread] = useState(false);
+  const [pendingCaptureCount, setPendingCaptureCount] = useState(0);
   const [accountNames, setAccountNames] = useState<Record<string, string>>({});
+
   const hasLoadedOnce = useRef(hasSnapshot);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     void AsyncStorage.getItem(HIDE_BALANCE_KEY).then((raw) => {
@@ -223,26 +277,42 @@ export default function HomeScreen() {
     return subscribeInbox(refresh);
   }, []);
 
+  useEffect(() => {
+    if (!user || isGuest) {
+      setPendingCaptureCount(0);
+      return;
+    }
+    const refreshCapture = () => {
+      void listPendingCapture(user.id)
+        .then((rows) => setPendingCaptureCount(rows.length))
+        .catch(() => setPendingCaptureCount(0));
+    };
+    refreshCapture();
+    return subscribeCaptureQueue(refreshCapture);
+  }, [user, isGuest]);
+
   const load = useCallback(
     async (opts?: { soft?: boolean; skipSync?: boolean }) => {
       if (!user) return;
+      const seq = ++loadSeqRef.current;
       const soft = opts?.soft || hasLoadedOnce.current;
       const skipSync = Boolean(opts?.skipSync);
       try {
         setError(null);
         if (!soft) setLoading(true);
 
-        const now = new Date();
-        const rangeStart = format(startOfMonth(subMonths(now, 1)), 'yyyy-MM-dd');
-        const rangeEnd = format(endOfMonth(now), 'yyyy-MM-dd');
+        const currentNow = new Date();
+        const rStart = format(startOfMonth(subMonths(currentNow, 1)), 'yyyy-MM-dd');
+        const rEnd = format(endOfMonth(currentNow), 'yyyy-MM-dd');
 
         const [rangeRows, profile, accounts, drafts, latestRows] = await Promise.all([
-          listExpensesInRange(rangeStart, rangeEnd),
+          listExpensesInRange(rStart, rEnd),
           ensureProfile(user.id).catch(() => null),
           listAccounts(true),
           listPendingSync().catch(() => []),
           listExpenses(24).catch(() => [] as Expense[]),
         ]);
+        if (seq !== loadSeqRef.current) return;
 
         const sorted = sortExpensesNewest(rangeRows);
 
@@ -257,8 +327,7 @@ export default function HomeScreen() {
         setRefreshing(false);
         const avatarPath = profile?.avatar_path ?? null;
         const oauthPic = authPictureUrl(user.user_metadata as Record<string, unknown>);
-        const instant =
-          (avatarPath ? peekCachedAvatarUrl(avatarPath) : null) || oauthPic;
+        const instant = (avatarPath ? peekCachedAvatarUrl(avatarPath) : null) || oauthPic;
         if (instant) setAvatarUrl(instant);
         void resolveAvatarDisplayUrl({
           avatarPath,
@@ -266,6 +335,7 @@ export default function HomeScreen() {
           userId: user.id,
         })
           .then((signed) => {
+            if (seq !== loadSeqRef.current) return;
             if (signed) setAvatarUrl(signed);
             else if (!avatarPath && !oauthPic) setAvatarUrl(null);
           })
@@ -276,55 +346,58 @@ export default function HomeScreen() {
         if (!isGuest) {
           void processRecurringForCurrentMonth(user.id)
             .then(async ({ posted, skipped }) => {
+              if (seq !== loadSeqRef.current) return;
               setRecurringWarning(skipped.length ? skipped[0] : null);
               if (posted < 1) return;
-              const fresh = await listAccounts(true);
+              const [fresh, rangeRows2, latest2] = await Promise.all([
+                listAccounts(true),
+                listExpensesInRange(rStart, rEnd),
+                listExpenses(24).catch(() => [] as Expense[]),
+              ]);
+              if (seq !== loadSeqRef.current) return;
               setWallet(splitWallet(fresh));
-              const rangeRows2 = await listExpensesInRange(rangeStart, rangeEnd);
               setExpenses(sortExpensesNewest(rangeRows2));
-              const latest2 = await listExpenses(24).catch(() => [] as Expense[]);
               setLatest(sortExpensesNewest(latest2));
             })
             .catch(() => undefined);
-          void ensureProfile(user.id)
-            .then((profile) =>
-              hydrateNotificationSchedules(user.id, {
-                dailyEnabled: Boolean(profile?.notify_daily),
-              })
-            )
-            .catch(() =>
-              hydrateNotificationSchedules(user.id, { dailyEnabled: false })
-            );
-          // Never start another sync from a sync-driven refresh — that was looping
-          // thousands of Supabase calls until the browser hit ERR_INSUFFICIENT_RESOURCES.
+
+          void hydrateNotificationSchedules(user.id, {
+            dailyEnabled: Boolean(profile?.notify_daily),
+          }).catch(() => undefined);
+
           if (!skipSync) {
             void syncOfflineDrafts(user.id)
               .then(async (synced) => {
                 const left = await listPendingSync(user.id).catch(() => []);
+                if (seq !== loadSeqRef.current) return;
                 setPendingDrafts(left.length);
                 if (synced < 1) return;
-                const [freshRows, freshAccounts] = await Promise.all([
-                  listExpensesInRange(rangeStart, rangeEnd),
+                const [freshRows, freshAccounts, freshLatest] = await Promise.all([
+                  listExpensesInRange(rStart, rEnd),
                   listAccounts(true).catch(() => null),
+                  listExpenses(24).catch(() => null),
                 ]);
+                if (seq !== loadSeqRef.current) return;
                 setExpenses(sortExpensesNewest(freshRows));
                 if (freshAccounts) setWallet(splitWallet(freshAccounts));
+                if (freshLatest) setLatest(sortExpensesNewest(freshLatest));
               })
               .catch(() => undefined);
           }
         }
       } catch (err) {
-        setError(friendlyDbError(err));
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === loadSeqRef.current) {
+          setError(friendlyDbError(err));
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [user, isGuest, weekStartsOn]
+    [user, isGuest]
   );
 
+  // Only reset painted balances on real identity switches (not weekStartsOn or load ref changes).
   useEffect(() => {
-    // Clear painted numbers immediately on guest ↔ account switch so the prior
-    // mode's balances never flash in the new mode.
     setExpenses([]);
     setWallet({ total: 0, available: 0, savings: 0, hasSavings: false });
     setLatest([]);
@@ -332,11 +405,12 @@ export default function HomeScreen() {
     setError(null);
     hasLoadedOnce.current = false;
     if (user) void load({ soft: false });
-  }, [user?.id, isGuest, user, load]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, isGuest]);
 
   useFocusEffect(
     useCallback(() => {
-      load({ soft: true });
+      void load({ soft: true });
     }, [load])
   );
 
@@ -347,7 +421,10 @@ export default function HomeScreen() {
     });
   }, [user, isGuest, load]);
 
-  const totals = getPeriodTotals(expenses, new Date(), weekStartsOn);
+  const totals = useMemo(
+    () => getPeriodTotals(expenses, new Date(), weekStartsOn),
+    [expenses, weekStartsOn]
+  );
   const monthNet = totals.monthBalance;
   const monthKeyStr = format(new Date(), 'yyyy-MM');
   const prevMonthKey = format(subMonths(new Date(), 1), 'yyyy-MM');
@@ -381,10 +458,13 @@ export default function HomeScreen() {
     };
   }, [expenses, monthKeyStr, prevMonthKey, totals.monthIncome, totals.month]);
 
-  const recent = (latest.length ? latest : expenses).slice(0, 30);
+  const recent = useMemo(() => {
+    const src = latest.length ? latest : expenses;
+    return src.filter((row) => !isAccountLifecycleCategory(row.category)).slice(0, 25);
+  }, [latest, expenses]);
 
   async function onRetryDrafts() {
-    if (!user) return;
+    if (!user || syncingDrafts) return;
     setSyncingDrafts(true);
     try {
       const synced = await syncOfflineDrafts(user.id, { force: true });
@@ -417,6 +497,8 @@ export default function HomeScreen() {
 
   const ink = isLight ? INK : colors.text;
   const sub = isLight ? MUTED : colors.textMuted;
+  const incomeColor = isLight ? INCOME_GREEN : INCOME_GREEN_DARK;
+  const expenseColor = isLight ? EXPENSE_RED : EXPENSE_RED_DARK;
 
   const greetingName =
     displayName || user?.email?.split('@')[0] || t('home.greeting.fallbackName');
@@ -444,7 +526,7 @@ export default function HomeScreen() {
       key: 'income',
       label: t('home.addIncome'),
       icon: 'arrow-up',
-      color: INCOME_GREEN,
+      color: '#22A35A',
       onPress: () => router.push({ pathname: '/expense-form', params: { type: 'income' } }),
     },
     {
@@ -459,7 +541,7 @@ export default function HomeScreen() {
       label: t('home.addLoan'),
       icon: 'handshake-o',
       color: LOAN_BLUE,
-      onPress: () => router.push('/loan-form'),
+      onPress: () => router.push(isGuest ? '/(tabs)/loans' : '/loan-form'),
     },
   ];
 
@@ -471,6 +553,8 @@ export default function HomeScreen() {
   const incomeCardBg = isLight ? '#E7F6EC' : '#16291E';
   const expenseCardBg = isLight ? '#FCECEA' : '#331E1C';
   const openWallet = () => router.push('/(tabs)/accounts');
+  const hourNow = now.getHours();
+  const isNight = hourNow >= 19 || hourNow < 6;
 
   return (
     <View style={[styles.container, { backgroundColor: screenBg }]}>
@@ -500,7 +584,7 @@ export default function HomeScreen() {
             refreshing={refreshing}
             onRefresh={() => {
               setRefreshing(true);
-              load({ soft: true });
+              void load({ soft: true });
             }}
             tintColor={BRAND_ORANGE}
           />
@@ -517,7 +601,7 @@ export default function HomeScreen() {
                   t('home.greeting.night')
                 )}
               </Text>
-              <DayPartMark night={now.getHours() >= 17} />
+              <DayPartMark night={isNight} />
             </View>
             <Text style={[styles.greetName, { color: ink }]} numberOfLines={2}>
               {greeting}
@@ -541,7 +625,10 @@ export default function HomeScreen() {
               hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel="Open profile"
-              style={[styles.avatarBtn, { backgroundColor: colors.primarySoft, borderColor: isLight ? '#fff' : colors.border }]}>
+              style={[
+                styles.avatarBtn,
+                { backgroundColor: colors.primarySoft, borderColor: isLight ? '#fff' : colors.border },
+              ]}>
               {avatarUrl ? (
                 <Image
                   source={{ uri: avatarUrl }}
@@ -597,10 +684,12 @@ export default function HomeScreen() {
             </Pressable>
             <View style={styles.balanceActions}>
               <Pressable
-                onPress={toggleHideBalance}
+                onPress={() => void toggleHideBalance()}
                 hitSlop={8}
                 accessibilityRole="button"
-                accessibilityLabel={hideBalance ? t('home.a11y.showBalances') : t('home.a11y.hideBalances')}
+                accessibilityLabel={
+                  hideBalance ? t('home.a11y.showBalances') : t('home.a11y.hideBalances')
+                }
                 style={styles.balanceActionBtn}>
                 <FontAwesome name={hideBalance ? 'eye-slash' : 'eye'} size={15} color="#fff" />
               </Pressable>
@@ -619,32 +708,32 @@ export default function HomeScreen() {
         <View style={styles.statsRow}>
           <View style={[styles.statCard, { backgroundColor: incomeCardBg }]}>
             <View style={styles.sparkWrap} pointerEvents="none">
-              <SparkArea points={incomeSeries} color={INCOME_GREEN} />
+              <SparkArea points={incomeSeries} color={incomeColor} />
             </View>
             <View style={styles.statHead}>
-              <View style={[styles.statBadge, { backgroundColor: INCOME_GREEN }]}>
+              <View style={[styles.statBadge, { backgroundColor: '#22A35A' }]}>
                 <FontAwesome name="arrow-up" size={11} color="#fff" />
               </View>
-              <Text style={[styles.statLabel, { color: INCOME_GREEN }]}>{t('home.income')}</Text>
+              <Text style={[styles.statLabel, { color: incomeColor }]}>{t('home.income')}</Text>
             </View>
             <MoneyFigure amount={totals.monthIncome} symbol={symbol} color={ink} size={18} />
-            <Text style={[styles.statPct, { color: INCOME_GREEN }]}>
+            <Text style={[styles.statPct, { color: incomeColor }]}>
               {incomePct == null ? ' ' : `${incomePct >= 0 ? '+' : ''}${incomePct}%`}
             </Text>
           </View>
 
           <View style={[styles.statCard, { backgroundColor: expenseCardBg }]}>
             <View style={styles.sparkWrap} pointerEvents="none">
-              <SparkArea points={spendSeries} color={EXPENSE_RED} />
+              <SparkArea points={spendSeries} color={expenseColor} />
             </View>
             <View style={styles.statHead}>
-              <View style={[styles.statBadge, { backgroundColor: EXPENSE_RED }]}>
+              <View style={[styles.statBadge, { backgroundColor: '#E4564A' }]}>
                 <FontAwesome name="arrow-down" size={11} color="#fff" />
               </View>
-              <Text style={[styles.statLabel, { color: EXPENSE_RED }]}>{t('home.expenses')}</Text>
+              <Text style={[styles.statLabel, { color: expenseColor }]}>{t('home.expenses')}</Text>
             </View>
             <MoneyFigure amount={totals.month} symbol={symbol} color={ink} size={18} />
-            <Text style={[styles.statPct, { color: EXPENSE_RED }]}>
+            <Text style={[styles.statPct, { color: expenseColor }]}>
               {spendPct == null ? ' ' : `${spendPct >= 0 ? '+' : ''}${spendPct}%`}
             </Text>
           </View>
@@ -653,19 +742,41 @@ export default function HomeScreen() {
         {isGuest ? (
           <Pressable
             onPress={() => router.push('/(auth)/signup')}
-            style={[styles.draftBanner, { backgroundColor: colors.primarySoft, borderColor: BRAND_ORANGE }]}>
+            style={[
+              styles.draftBanner,
+              { backgroundColor: colors.primarySoft, borderColor: BRAND_ORANGE },
+            ]}>
             <Text style={{ color: colors.primaryDark, fontWeight: '700', flex: 1 }}>
               {t('home.guestBanner')}
             </Text>
           </Pressable>
         ) : null}
 
+        {pendingCaptureCount > 0 && !isGuest ? (
+          <Pressable
+            onPress={() => router.push('/balance-checks' as Href)}
+            style={[
+              styles.draftBanner,
+              { backgroundColor: colors.primarySoft, borderColor: BRAND_ORANGE },
+            ]}>
+            <Text style={{ color: colors.primaryDark, fontWeight: '700', flex: 1 }}>
+              {pendingCaptureCount} bank alert{pendingCaptureCount === 1 ? '' : 's'} waiting to
+              confirm
+            </Text>
+            <Text style={{ color: BRAND_ORANGE, fontWeight: '800' }}>Review ›</Text>
+          </Pressable>
+        ) : null}
+
         {pendingDrafts > 0 && !isGuest ? (
-          <View style={[styles.draftBanner, { backgroundColor: colors.primarySoft, borderColor: BRAND_ORANGE }]}>
+          <View
+            style={[
+              styles.draftBanner,
+              { backgroundColor: colors.primarySoft, borderColor: BRAND_ORANGE },
+            ]}>
             <Text style={{ color: colors.primaryDark, fontWeight: '700', flex: 1 }}>
               {t('home.pendingDrafts', undefined, { n: pendingDrafts })}
             </Text>
-            <Pressable onPress={onRetryDrafts} disabled={syncingDrafts} hitSlop={8}>
+            <Pressable onPress={() => void onRetryDrafts()} disabled={syncingDrafts} hitSlop={8}>
               <Text style={{ color: BRAND_ORANGE, fontWeight: '800' }}>
                 {syncingDrafts ? '…' : t('home.sync')}
               </Text>
@@ -674,8 +785,12 @@ export default function HomeScreen() {
         ) : null}
 
         {recurringWarning ? (
-          <View style={[styles.draftBanner, { backgroundColor: colors.primarySoft, borderColor: EXPENSE_RED }]}>
-            <Text style={{ color: EXPENSE_RED, fontWeight: '700', flex: 1 }}>
+          <View
+            style={[
+              styles.draftBanner,
+              { backgroundColor: colors.primarySoft, borderColor: expenseColor },
+            ]}>
+            <Text style={{ color: expenseColor, fontWeight: '700', flex: 1 }}>
               Recurring skipped: {recurringWarning}
             </Text>
           </View>
@@ -724,7 +839,7 @@ export default function HomeScreen() {
               const loanIn = isLoanMoneyInCategory(expense.category);
               const moneyIn = isIncome || loanIn;
               const catColor = getCategoryColor(expense.category);
-              const amountColor = moneyIn ? INCOME_GREEN : isTransfer ? sub : EXPENSE_RED;
+              const amountColor = moneyIn ? incomeColor : isTransfer ? sub : expenseColor;
               const amountPrefix = moneyIn ? '+ ' : isTransfer ? '↔ ' : isLoan ? '− ' : '- ';
               const open = transactionScreen(expense);
               const title = formatTransactionTitle(expense, accountNames);
@@ -735,7 +850,10 @@ export default function HomeScreen() {
                   style={({ pressed }) => [
                     styles.txRow,
                     { opacity: pressed ? 0.85 : 1 },
-                    index < recent.length - 1 && styles.txDivider,
+                    index < recent.length - 1 && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: isLight ? '#E8E6E1' : colors.border,
+                    },
                   ]}>
                   <View style={[styles.txIcon, { backgroundColor: catColor }]}>
                     <FontAwesome name={getCategoryIcon(expense.category)} size={15} color="#fff" />
@@ -745,10 +863,16 @@ export default function HomeScreen() {
                       {title}
                     </Text>
                     <Text style={{ color: sub, fontSize: 12, marginTop: 2 }}>
-                      {format(new Date(expense.spent_at + 'T12:00:00'), 'MMM d, yyyy')}
+                      {safeFormatDate(expense.spent_at)}
                     </Text>
                   </View>
-                  <Text style={{ color: amountColor, fontWeight: '700', fontSize: 14, letterSpacing: 0.2 }}>
+                  <Text
+                    style={{
+                      color: amountColor,
+                      fontWeight: '700',
+                      fontSize: 14,
+                      letterSpacing: 0.2,
+                    }}>
                     {amountPrefix}
                     {formatMoney(displayedTxAmount(expense))}
                   </Text>
@@ -783,7 +907,6 @@ const styles = StyleSheet.create({
     top: 40,
     left: -70,
   },
-  // First dark design: warmer peach wash (same placement idea as light; no drop-shadow).
   washBlobADark: {
     backgroundColor: 'rgba(255, 150, 110, 0.26)',
   },
@@ -906,7 +1029,14 @@ const styles = StyleSheet.create({
     marginTop: 10,
     marginBottom: 2,
   },
-  balanceActions: { alignItems: 'center', justifyContent: 'space-between', gap: 18, paddingLeft: 6, alignSelf: 'stretch', paddingVertical: 4 },
+  balanceActions: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 18,
+    paddingLeft: 6,
+    alignSelf: 'stretch',
+    paddingVertical: 4,
+  },
   balanceActionBtn: { padding: 4 },
   statsRow: { flexDirection: 'row', gap: 12, marginTop: 14 },
   statCard: {
@@ -981,10 +1111,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 14,
     gap: 12,
-  },
-  txDivider: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#E8E6E1',
   },
   txIcon: {
     width: 42,

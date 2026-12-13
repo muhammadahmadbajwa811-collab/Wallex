@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
-import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
   Extrapolation,
@@ -27,11 +27,12 @@ type Props = {
 };
 
 const SPRING = { damping: 22, stiffness: 260, mass: 0.72, overshootClamping: false };
-const SNAP_MS = 240;
+const SNAP_MS = 220;
 
 /**
  * Deck stack: front card slightly tilted, next cards peek behind.
- * Swipes animate off-screen before the index commits for a smooth handoff.
+ * Uses the root GestureHandlerRootView (no nested root view) and waits for React
+ * to commit the next activeIndex before resetting dragX so there is zero 1-frame snap-back flicker.
  */
 export function AccountCardStack({
   accounts,
@@ -50,83 +51,92 @@ export function AccountCardStack({
   const count = accounts.length;
   const threshold = Math.min(72, cardWidth * 0.22);
 
+  // Reset shared values right AFTER React commits the new activeIndex (eliminates 1-frame flicker).
   useEffect(() => {
-    // Sync without fighting an in-flight swipe commit.
-    if (locking.value === 1) return;
     dragX.value = 0;
+    locking.value = 0;
   }, [activeIndex, count, dragX, locking]);
 
-  function commitIndex(next: number) {
-    const clamped = Math.max(0, Math.min(count - 1, next));
-    onIndexChange(clamped);
-  }
+  const commitIndex = useCallback(
+    (next: number) => {
+      const clamped = Math.max(0, Math.min(count - 1, next));
+      onIndexChange(clamped);
+    },
+    [count, onIndexChange]
+  );
 
-  const pan = Gesture.Pan()
-    .activeOffsetX([-12, 12])
-    .failOffsetY([-28, 28])
-    .onUpdate((e) => {
-      if (locking.value === 1) return;
-      const atStart = activeIndex <= 0;
-      const atEnd = activeIndex >= count - 1;
-      let x = e.translationX;
-      // Soft rubber-band at ends
-      if ((atStart && x > 0) || (atEnd && x < 0)) {
-        x *= 0.28;
-      }
-      dragX.value = x;
-    })
-    .onEnd((e) => {
-      if (locking.value === 1) return;
-      const dx = e.translationX;
-      const vx = e.velocityX;
-      const goNext = (dx < -threshold || vx < -650) && activeIndex < count - 1;
-      const goPrev = (dx > threshold || vx > 650) && activeIndex > 0;
-
-      if (goNext) {
-        locking.value = 1;
-        const target = -cardWidth * 1.15;
-        dragX.value = withTiming(
-          target,
-          { duration: SNAP_MS, easing: Easing.out(Easing.cubic) },
-          (finished) => {
-            if (!finished) {
-              locking.value = 0;
-              return;
-            }
-            runOnJS(commitIndex)(activeIndex + 1);
-            dragX.value = 0;
-            locking.value = 0;
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-12, 12])
+        .failOffsetY([-28, 28])
+        .onUpdate((e) => {
+          if (locking.value === 1) return;
+          const atStart = activeIndex <= 0;
+          const atEnd = activeIndex >= count - 1;
+          let x = e.translationX;
+          if ((atStart && x > 0) || (atEnd && x < 0)) {
+            x *= 0.28;
           }
-        );
-        return;
-      }
+          dragX.value = x;
+        })
+        .onEnd((e) => {
+          if (locking.value === 1) return;
+          const dx = e.translationX;
+          const vx = e.velocityX;
+          const goNext = (dx < -threshold || vx < -650) && activeIndex < count - 1;
+          const goPrev = (dx > threshold || vx > 650) && activeIndex > 0;
 
-      if (goPrev) {
-        locking.value = 1;
-        const target = cardWidth * 1.15;
-        dragX.value = withTiming(
-          target,
-          { duration: SNAP_MS, easing: Easing.out(Easing.cubic) },
-          (finished) => {
-            if (!finished) {
-              locking.value = 0;
-              return;
-            }
-            runOnJS(commitIndex)(activeIndex - 1);
-            dragX.value = 0;
-            locking.value = 0;
+          if (goNext) {
+            locking.value = 1;
+            const target = -cardWidth * 1.15;
+            dragX.value = withTiming(
+              target,
+              { duration: SNAP_MS, easing: Easing.out(Easing.cubic) },
+              (finished) => {
+                if (!finished) {
+                  locking.value = 0;
+                  dragX.value = 0;
+                  return;
+                }
+                runOnJS(commitIndex)(activeIndex + 1);
+              }
+            );
+            return;
           }
-        );
-        return;
-      }
 
-      dragX.value = withSpring(0, SPRING);
-    });
+          if (goPrev) {
+            locking.value = 1;
+            const target = cardWidth * 1.15;
+            dragX.value = withTiming(
+              target,
+              { duration: SNAP_MS, easing: Easing.out(Easing.cubic) },
+              (finished) => {
+                if (!finished) {
+                  locking.value = 0;
+                  dragX.value = 0;
+                  return;
+                }
+                runOnJS(commitIndex)(activeIndex - 1);
+              }
+            );
+            return;
+          }
+
+          dragX.value = withSpring(0, SPRING);
+        })
+        .onFinalize((_e, success) => {
+          if (!success && locking.value === 0) {
+            dragX.value = withSpring(0, SPRING);
+          }
+        }),
+    [activeIndex, count, cardWidth, threshold, dragX, locking, commitIndex]
+  );
 
   const depthOrder = [2, 1, 0].filter((depth) => activeIndex + depth < count);
 
   return (
-    <GestureHandlerRootView style={styles.root}>
+    <View style={styles.root}>
       <GestureDetector gesture={pan}>
         <View style={[styles.wrap, { height: cardHeight + 36 }]}>
           {depthOrder.map((depth) => {
@@ -153,7 +163,7 @@ export function AccountCardStack({
           })}
         </View>
       </GestureDetector>
-    </GestureHandlerRootView>
+    </View>
   );
 }
 

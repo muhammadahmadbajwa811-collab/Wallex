@@ -1,41 +1,36 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppState } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
+import { AppState, Platform } from 'react-native';
 
 import type { Account } from '@/constants/Banks';
 import {
   applyDeviceExpenseDeltas,
   deleteDeviceAccount,
-  deleteDeviceBudget,
   deleteDeviceExpense,
-  deleteDeviceGoal,
-  deleteDeviceLoan,
-  deleteDevicePayment,
-  deleteDeviceRecurring,
-  deleteDeviceTask,
   getDeviceExpense,
   listDeviceAccounts,
   listDeviceBudgets,
   listDeviceExpenses,
-  listDeviceGoals,
-  listDeviceLoans,
-  listDevicePayments,
-  listDeviceRecurring,
-  listDeviceTasks,
   loadLegacySnapshots,
-  markDeviceLedgerSeeded,
   mergeById,
+  mutateDeviceLedger,
   peekDeviceLedger,
-  replaceDeviceLedger,
   seedDeviceLedger,
-  setDeviceProfile,
   upsertDeviceAccount,
   upsertDeviceExpense,
+  type LegacyFinancialTask,
 } from '@/lib/deviceLedger';
-import { getLastOnline, ensureOnline, startConnectivityWatcher, subscribeConnectivity } from '@/lib/connectivity';
-import { GUEST_USER_ID, isGuest, isGuestUserId } from '@/lib/guest';
+import {
+  ensureOnline,
+  getLastOnline,
+  startConnectivityWatcher,
+  subscribeConnectivity,
+} from '@/lib/connectivity';
+import type { Goal } from '@/lib/goals';
+import { isGuest, isGuestUserId } from '@/lib/guest';
 import { isLocalExpenseId, isUuid, newUuid } from '@/lib/ids';
 import { applyDeltasToAccounts, newDeviceId } from '@/lib/localLedger';
-import { isNetworkError } from '@/lib/network';
+import { isTransientSyncError } from '@/lib/network';
 import { cloudReceiptPath, isLocalReceiptPath, receiptDisplayUri } from '@/lib/receipts';
 import { getSessionCacheUser } from '@/lib/sessionCache';
 import {
@@ -45,17 +40,24 @@ import {
   type StorageMode,
 } from '@/lib/storageMode';
 import { supabase } from '@/lib/supabase';
-import type { Budget, Expense, ExpenseInsert, Loan, LoanPayment, Profile, RecurringRule } from '@/types/expense';
-import type { Goal } from '@/lib/goals';
-import type { FinancialTask } from '@/lib/tasks';
+import type {
+  Budget,
+  Expense,
+  ExpenseInsert,
+  Loan,
+  LoanPayment,
+  Profile,
+  RecurringRule,
+} from '@/types/expense';
 
 export { isLocalExpenseId };
 
-const LEGACY_DRAFTS_KEY = 'expense_tracker_offline_drafts';
-const OUTBOX_KEY = (userId: string) => `expense_tracker_outbox:${userId}`;
-const SNAP_ACCOUNTS_KEY = (userId: string) => `expense_tracker_snap_accounts:${userId}`;
-const SNAP_EXPENSES_KEY = (userId: string) => `expense_tracker_snap_expenses:${userId}`;
-const SNAP_BUDGETS_KEY = (userId: string) => `expense_tracker_snap_budgets:${userId}`;
+const LEGACY_DRAFTS_KEY = 'wallex_offline_drafts';
+const OUTBOX_KEY = (userId: string) => `wallex_outbox:${userId}`;
+const QUARANTINE_KEY = (userId: string) => `wallex_outbox_quarantine:${userId}`;
+const SNAP_ACCOUNTS_KEY = (userId: string) => `wallex_snap_accounts:${userId}`;
+const SNAP_EXPENSES_KEY = (userId: string) => `wallex_snap_expenses:${userId}`;
+const SNAP_BUDGETS_KEY = (userId: string) => `wallex_snap_budgets:${userId}`;
 
 export type SyncCollection =
   | 'accounts'
@@ -77,6 +79,14 @@ export type OutboxItem = {
   rowId: string;
   row?: Record<string, unknown>;
   localUri?: string;
+  /** True only when the row was created locally and has never reached the cloud. */
+  isNew?: boolean;
+};
+
+export type QuarantinedOutboxItem = {
+  item: OutboxItem;
+  error: string;
+  quarantinedAt: string;
 };
 
 export type OfflineDraft = {
@@ -89,23 +99,58 @@ export type OfflineDraft = {
 
 type LegacyDraft = ExpenseInsert & { id: string; createdAt: string; op?: string; expense?: Expense };
 
+const PUT_ORDER: Record<SyncCollection, number> = {
+  profiles: 0,
+  accounts: 1,
+  loans: 2,
+  expenses: 3,
+  loan_payments: 4,
+  budgets: 5,
+  goals: 6,
+  financial_tasks: 7,
+  recurring_rules: 8,
+  receipts: 9,
+};
+
+const DELETE_ORDER: Record<SyncCollection, number> = {
+  receipts: 0,
+  recurring_rules: 1,
+  financial_tasks: 2,
+  goals: 3,
+  budgets: 4,
+  loan_payments: 5,
+  expenses: 6,
+  loans: 7,
+  accounts: 8,
+  profiles: 9,
+};
+
 const syncListeners = new Set<() => void>();
 let syncing = false;
 let syncStarted = false;
 let syncUserId: string | null = null;
 let lastSyncError: string | null = null;
 let hydratedUsers = new Set<string>();
-/** Prevent read-triggered sync storms (home load fires several list* → requestSync). */
+const inFlightHydration = new Map<string, Promise<void>>();
+/** Per-user promise chain serializing all outbox read-modify-write operations. */
+const outboxChains = new Map<string, Promise<void>>();
+/** Prevent read-triggered sync storms (home load fires several list* -> requestSync). */
 let lastSyncAttemptAt = 0;
 let lastSyncFailAt = 0;
 const SYNC_MIN_GAP_MS = 4_000;
 const SYNC_FAIL_COOLDOWN_MS = 12_000;
-/** Drop / skip rows that keep failing with non-network errors so one poison item can't block the queue. */
+/** Quarantine rows that keep failing with permanent non-transient errors so one poison item can't block the queue. */
 const itemFailCounts = new Map<string, number>();
 const POISON_DROP_AFTER = 4;
 
 function notifySync() {
-  syncListeners.forEach((listener) => listener());
+  syncListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  });
 }
 
 export function subscribeOfflineSync(listener: () => void) {
@@ -122,6 +167,19 @@ export function setOfflineSyncUser(userId: string | null) {
 /** Drop hydration markers so the next account session reloads its own ledger. */
 export function clearOfflineHydration() {
   hydratedUsers = new Set();
+  inFlightHydration.clear();
+}
+
+/** Full in-memory reset on sign-out or cross-account switch. */
+export function resetOfflineRuntimeState() {
+  syncUserId = null;
+  lastSyncError = null;
+  lastSyncAttemptAt = 0;
+  lastSyncFailAt = 0;
+  hydratedUsers = new Set();
+  inFlightHydration.clear();
+  itemFailCounts.clear();
+  notifySync();
 }
 
 function ownerId(): string | null {
@@ -195,10 +253,11 @@ function draftsToOutbox(drafts: OfflineDraft[]): OutboxItem[] {
     op: draft.op === 'delete' ? 'delete' : 'put',
     rowId: draft.expense.id,
     row: draft.op === 'delete' ? undefined : asRecord(draft.expense),
+    isNew: draft.op === 'create' ? true : undefined,
   }));
 }
 
-async function readOutbox(userId: string): Promise<OutboxItem[]> {
+async function readOutboxUnlocked(userId: string): Promise<OutboxItem[]> {
   const parse = async (key: string): Promise<unknown[]> => {
     try {
       const raw = await AsyncStorage.getItem(key);
@@ -230,14 +289,75 @@ async function readOutbox(userId: string): Promise<OutboxItem[]> {
   return migrated;
 }
 
-async function writeOutbox(userId: string, items: OutboxItem[]) {
+async function writeOutboxUnlocked(userId: string, items: OutboxItem[]) {
+  if (!items.length) {
+    await AsyncStorage.removeItem(OUTBOX_KEY(userId));
+    return;
+  }
   await AsyncStorage.setItem(OUTBOX_KEY(userId), JSON.stringify(items));
+}
+
+function mutateOutbox<T>(
+  userId: string,
+  fn: (items: OutboxItem[]) => Promise<{ next?: OutboxItem[]; result: T }> | { next?: OutboxItem[]; result: T }
+): Promise<T> {
+  const prev = outboxChains.get(userId) ?? Promise.resolve();
+  const run = prev.then(async () => {
+    const items = await readOutboxUnlocked(userId);
+    const out = await fn(items);
+    if (out.next !== undefined) {
+      await writeOutboxUnlocked(userId, out.next);
+    }
+    return out.result;
+  });
+  outboxChains.set(
+    userId,
+    run.then(
+      () => undefined,
+      () => undefined
+    )
+  );
+  return run;
+}
+
+async function readOutbox(userId: string): Promise<OutboxItem[]> {
+  return mutateOutbox(userId, (items) => ({ result: items }));
+}
+
+async function quarantineItem(userId: string, item: OutboxItem, error: string): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(QUARANTINE_KEY(userId));
+    const list: QuarantinedOutboxItem[] = raw ? JSON.parse(raw) : [];
+    const safeList = Array.isArray(list) ? list : [];
+    safeList.push({
+      item,
+      error: error.slice(0, 400),
+      quarantinedAt: new Date().toISOString(),
+    });
+    await AsyncStorage.setItem(QUARANTINE_KEY(userId), JSON.stringify(safeList.slice(-50)));
+  } catch {
+    // ignore quarantine persistence failures
+  }
 }
 
 export async function listPendingSync(userId?: string): Promise<OutboxItem[]> {
   const id = userId ?? ownerId();
   if (!id || isGuestUserId(id)) return [];
   return readOutbox(id);
+}
+
+export async function hasPendingOutbox(
+  userId: string,
+  collection?: SyncCollection,
+  rowId?: string
+): Promise<boolean> {
+  if (!userId || isGuestUserId(userId)) return false;
+  const items = await readOutbox(userId);
+  return items.some((item) => {
+    if (collection && item.collection !== collection) return false;
+    if (rowId && item.rowId !== rowId) return false;
+    return true;
+  });
 }
 
 export async function listOfflineDrafts(userId?: string): Promise<OfflineDraft[]> {
@@ -258,7 +378,7 @@ export async function clearOfflineDrafts(userId?: string): Promise<void> {
     await AsyncStorage.removeItem(LEGACY_DRAFTS_KEY);
     return;
   }
-  await AsyncStorage.removeItem(OUTBOX_KEY(id));
+  await mutateOutbox(id, () => ({ next: [], result: undefined }));
   await AsyncStorage.removeItem(LEGACY_DRAFTS_KEY);
   notifySync();
 }
@@ -274,24 +394,43 @@ export function pendingRowIds(items: OutboxItem[], collection?: SyncCollection):
 
 function coalesceOutbox(items: OutboxItem[], next: OutboxItem): OutboxItem[] {
   const same = (item: OutboxItem) => item.collection === next.collection && item.rowId === next.rowId;
+  const matching = items.filter(same);
+  const rest = items.filter((item) => !same(item));
+
   if (next.op === 'delete') {
-    const hadUnsyncedPut = items.some((item) => same(item) && item.op === 'put');
-    const rest = items.filter((item) => !same(item));
-    if (hadUnsyncedPut && !items.some((item) => same(item) && item.op === 'delete')) {
-      // Drop create+delete that never left the phone.
-      const putOnly = items.filter(same).every((item) => item.op === 'put');
-      if (putOnly) return rest;
+    // Only drop without sending a cloud delete when the row was created locally and NEVER synced.
+    const onlyUnsyncedCreate =
+      matching.length > 0 && matching.every((item) => item.op === 'put' && item.isNew === true);
+    if (onlyUnsyncedCreate) {
+      return rest;
     }
     return [...rest, next];
   }
-  const rest = items.filter((item) => !(same(item) && item.op === 'put'));
-  return [...rest, next];
+
+  // Put: preserve isNew if replacing an unsynced local creation, and supersede any queued delete.
+  const wasUnsyncedCreate =
+    matching.length > 0 && matching.every((item) => item.op === 'put' && item.isNew === true);
+  const merged: OutboxItem = wasUnsyncedCreate ? { ...next, isNew: true } : next;
+  return [...rest, merged];
+}
+
+function sortOutboxForPush(items: OutboxItem[]): OutboxItem[] {
+  return [...items].sort((a, b) => {
+    if (a.op !== b.op) return a.op === 'put' ? -1 : 1;
+    const order =
+      a.op === 'put'
+        ? (PUT_ORDER[a.collection] ?? 50) - (PUT_ORDER[b.collection] ?? 50)
+        : (DELETE_ORDER[a.collection] ?? 50) - (DELETE_ORDER[b.collection] ?? 50);
+    if (order !== 0) return order;
+    return a.createdAt.localeCompare(b.createdAt);
+  });
 }
 
 export async function enqueuePut(
   collection: SyncCollection,
   row: object,
-  userId?: string
+  userId?: string,
+  opts?: { isNew?: boolean }
 ): Promise<void> {
   const id = userId ?? ownerId();
   if (!id || isGuestUserId(id)) return;
@@ -300,15 +439,18 @@ export async function enqueuePut(
   const record = asRecord(row);
   const rowId = String(record.id ?? record.user_id ?? '');
   if (!rowId) return;
-  const items = coalesceOutbox(await readOutbox(id), {
-    id: newUuid(),
-    createdAt: new Date().toISOString(),
-    collection,
-    op: 'put',
-    rowId,
-    row: record,
-  });
-  await writeOutbox(id, items);
+  await mutateOutbox(id, (items) => ({
+    next: coalesceOutbox(items, {
+      id: newUuid(),
+      createdAt: new Date().toISOString(),
+      collection,
+      op: 'put',
+      rowId,
+      row: record,
+      isNew: opts?.isNew,
+    }),
+    result: undefined,
+  }));
   notifySync();
 }
 
@@ -321,14 +463,16 @@ export async function enqueueDelete(
   if (!id || isGuestUserId(id) || !rowId) return;
   const mode = await getStorageMode(id);
   if (!cloudSyncEnabled(mode)) return;
-  const items = coalesceOutbox(await readOutbox(id), {
-    id: newUuid(),
-    createdAt: new Date().toISOString(),
-    collection,
-    op: 'delete',
-    rowId,
-  });
-  await writeOutbox(id, items);
+  await mutateOutbox(id, (items) => ({
+    next: coalesceOutbox(items, {
+      id: newUuid(),
+      createdAt: new Date().toISOString(),
+      collection,
+      op: 'delete',
+      rowId,
+    }),
+    result: undefined,
+  }));
   notifySync();
 }
 
@@ -337,34 +481,68 @@ export async function enqueueReceipt(expenseId: string, localUri: string, userId
   if (!id || isGuestUserId(id) || !localUri) return;
   const mode = await getStorageMode(id);
   if (!cloudSyncEnabled(mode)) return;
-  const items = coalesceOutbox(await readOutbox(id), {
-    id: newUuid(),
-    createdAt: new Date().toISOString(),
-    collection: 'receipts',
-    op: 'put',
-    rowId: expenseId,
-    localUri,
-  });
-  await writeOutbox(id, items);
+  await mutateOutbox(id, (items) => ({
+    next: coalesceOutbox(items, {
+      id: newUuid(),
+      createdAt: new Date().toISOString(),
+      collection: 'receipts',
+      op: 'put',
+      rowId: expenseId,
+      localUri,
+    }),
+    result: undefined,
+  }));
   notifySync();
 }
 
 export async function enqueueFullBackup(userId: string): Promise<void> {
+  if (!userId || isGuestUserId(userId)) return;
+  const mode = await getStorageMode(userId);
+  if (!cloudSyncEnabled(mode)) return;
   const ledger = await peekDeviceLedger(userId);
-  for (const row of ledger.accounts) await enqueuePut('accounts', row, userId);
-  for (const row of ledger.expenses) {
-    await enqueuePut('expenses', row, userId);
-    if (isLocalReceiptPath(row.receipt_path)) {
-      await enqueueReceipt(row.id, row.receipt_path!, userId);
+  const now = new Date().toISOString();
+
+  await mutateOutbox(userId, (existing) => {
+    let items = existing;
+    const addPut = (collection: SyncCollection, row: object) => {
+      const record = asRecord(row);
+      const rowId = String(record.id ?? record.user_id ?? '');
+      if (!rowId) return;
+      items = coalesceOutbox(items, {
+        id: newUuid(),
+        createdAt: now,
+        collection,
+        op: 'put',
+        rowId,
+        row: record,
+      });
+    };
+
+    if (ledger.profile) addPut('profiles', ledger.profile);
+    for (const row of ledger.accounts) addPut('accounts', row);
+    for (const row of ledger.loans) addPut('loans', row);
+    for (const row of ledger.expenses) {
+      addPut('expenses', row);
+      if (isLocalReceiptPath(row.receipt_path) && row.receipt_path) {
+        items = coalesceOutbox(items, {
+          id: newUuid(),
+          createdAt: now,
+          collection: 'receipts',
+          op: 'put',
+          rowId: row.id,
+          localUri: row.receipt_path,
+        });
+      }
     }
-  }
-  for (const row of ledger.budgets) await enqueuePut('budgets', row, userId);
-  for (const row of ledger.loans) await enqueuePut('loans', row, userId);
-  for (const row of ledger.payments) await enqueuePut('loan_payments', row, userId);
-  for (const row of ledger.goals) await enqueuePut('goals', row, userId);
-  for (const row of ledger.tasks) await enqueuePut('financial_tasks', row, userId);
-  for (const row of ledger.recurring) await enqueuePut('recurring_rules', row, userId);
-  if (ledger.profile) await enqueuePut('profiles', ledger.profile, userId);
+    for (const row of ledger.payments) addPut('loan_payments', row);
+    for (const row of ledger.budgets) addPut('budgets', row);
+    for (const row of ledger.goals) addPut('goals', row);
+    for (const row of ledger.tasks) addPut('financial_tasks', row);
+    for (const row of ledger.recurring) addPut('recurring_rules', row);
+    return { next: items, result: undefined };
+  });
+
+  notifySync();
 }
 
 export async function onStorageModeChanged(
@@ -372,10 +550,16 @@ export async function onStorageModeChanged(
   next: StorageMode,
   previous: StorageMode
 ): Promise<void> {
+  if (!cloudSyncEnabled(next)) {
+    // Switching to phone-only: drop pending cloud uploads so stale items never fire unexpectedly later.
+    await clearOfflineDrafts(userId);
+    lastSyncError = null;
+    return;
+  }
   if (cloudSyncEnabled(next) && !cloudSyncEnabled(previous)) {
     await enqueueFullBackup(userId);
   }
-  if (cloudSyncEnabled(next)) void requestSync(userId);
+  if (cloudSyncEnabled(next)) void requestSync(userId, { force: true });
 }
 
 export async function persistAccountSnapshot(accounts: Account[], userId?: string) {
@@ -406,7 +590,7 @@ export async function persistBudgetSnapshot(rows: unknown[], userId?: string) {
 export async function loadAccountSnapshot(userId?: string): Promise<Account[]> {
   const id = userId ?? ownerId();
   if (!id) return [];
-  const local = id && !isGuestUserId(id) ? await listDeviceAccounts(id, true).catch(() => []) : [];
+  const local = !isGuestUserId(id) ? await listDeviceAccounts(id, true).catch(() => []) : [];
   if (local.length) return local;
   try {
     const raw = await AsyncStorage.getItem(SNAP_ACCOUNTS_KEY(id));
@@ -518,7 +702,7 @@ export async function enqueueCreateExpense(userId: string, input: ExpenseInsert)
     await upsertDeviceExpense(userId, expense);
     await applyDeviceExpenseDeltas(userId, expense).catch(() => undefined);
   }
-  await enqueuePut('expenses', expense, userId);
+  await enqueuePut('expenses', expense, userId, { isNew: true });
   const accountIds = [expense.account_id, expense.to_account_id].filter(Boolean) as string[];
   const accounts = await listDeviceAccounts(userId, true);
   for (const account of accounts.filter((a) => accountIds.includes(a.id))) {
@@ -549,25 +733,43 @@ export async function ensureLocalHydrated(userId?: string | null): Promise<void>
   const id = userId ?? ownerId();
   if (!id || isGuestUserId(id) || isGuest()) return;
   if (hydratedUsers.has(id)) return;
-  const ledger = await peekDeviceLedger(id);
-  if (ledger.seeded && (ledger.accounts.length || ledger.expenses.length || ledger.profile)) {
+  const inflight = inFlightHydration.get(id);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    const ledger = await peekDeviceLedger(id);
+    if (ledger.seeded && (ledger.accounts.length || ledger.expenses.length || ledger.profile)) {
+      hydratedUsers.add(id);
+      return;
+    }
+    const snaps = await loadLegacySnapshots(id);
+    const drafts = await listOfflineDrafts(id);
+    if (
+      snaps.accounts.length ||
+      snaps.expenses.length ||
+      snaps.budgets.length ||
+      drafts.length ||
+      !ledger.seeded
+    ) {
+      await seedDeviceLedger(id, {
+        accounts: drafts.length ? applyOutboxToAccounts(snaps.accounts, drafts) : snaps.accounts,
+        expenses: drafts.length ? mergeOutboxIntoExpenses(snaps.expenses, drafts) : snaps.expenses,
+        budgets: snaps.budgets,
+        profile: ledger.profile,
+        loans: ledger.loans,
+        payments: ledger.payments,
+        goals: ledger.goals,
+        tasks: ledger.tasks,
+        recurring: ledger.recurring,
+      });
+    }
     hydratedUsers.add(id);
-    return;
-  }
-  const snaps = await loadLegacySnapshots(id);
-  const drafts = await listOfflineDrafts(id);
-  await seedDeviceLedger(id, {
-    accounts: drafts.length ? applyOutboxToAccounts(snaps.accounts, drafts) : snaps.accounts,
-    expenses: drafts.length ? mergeOutboxIntoExpenses(snaps.expenses, drafts) : snaps.expenses,
-    budgets: snaps.budgets,
-    profile: ledger.profile,
-    loans: ledger.loans,
-    payments: ledger.payments,
-    goals: ledger.goals,
-    tasks: ledger.tasks,
-    recurring: ledger.recurring,
+  })().finally(() => {
+    inFlightHydration.delete(id);
   });
-  hydratedUsers.add(id);
+
+  inFlightHydration.set(id, task);
+  return task;
 }
 
 async function fetchTable<T>(table: string, map: (row: Record<string, unknown>) => T): Promise<T[]> {
@@ -575,8 +777,17 @@ async function fetchTable<T>(table: string, map: (row: Record<string, unknown>) 
   const all: T[] = [];
   let from = 0;
   while (true) {
-    const { data, error } = await supabase.from(table).select('*').range(from, from + pageSize - 1);
-    if (error) throw new Error(error.message);
+    const { data, error } = await supabase
+      .from(table)
+      .select('*')
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) {
+      if (/does not exist|schema cache|relation/i.test(error.message)) {
+        return all;
+      }
+      throw new Error(error.message);
+    }
     const rows = (data ?? []) as Record<string, unknown>[];
     all.push(...rows.map(map));
     if (rows.length < pageSize) break;
@@ -591,7 +802,7 @@ function mapAccount(row: Record<string, unknown>): Account {
     user_id: String(row.user_id),
     name: String(row.name),
     kind: row.kind as Account['kind'],
-    balance: Number(row.balance),
+    balance: Number(row.balance ?? 0),
     is_archived: Boolean(row.is_archived),
     holder_name: row.holder_name == null ? null : String(row.holder_name),
     is_savings: Boolean(row.is_savings),
@@ -604,7 +815,7 @@ function mapExpense(row: Record<string, unknown>): Expense {
   return expenseFromInsert(
     String(row.user_id),
     {
-      amount: Number(row.amount),
+      amount: Number(row.amount ?? 0),
       category: String(row.category),
       note: row.note == null ? null : String(row.note),
       spent_at: String(row.spent_at),
@@ -624,6 +835,112 @@ function mapExpense(row: Record<string, unknown>): Expense {
   );
 }
 
+function mapLoan(row: Record<string, unknown>): Loan {
+  const rateRaw = row.interest_rate;
+  const rawOrigin = row.originated_at ?? row.created_at;
+  const originStr =
+    typeof rawOrigin === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawOrigin)
+      ? rawOrigin.slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+  return {
+    id: String(row.id),
+    user_id: String(row.user_id),
+    direction: row.direction === 'borrowed' ? 'borrowed' : 'lent',
+    person_name: String(row.person_name ?? ''),
+    amount: Number(row.amount ?? 0),
+    remaining: Number(row.remaining ?? 0),
+    account_id: row.account_id == null ? null : String(row.account_id),
+    due_date: row.due_date == null ? null : String(row.due_date),
+    note: row.note == null ? null : String(row.note),
+    originated_at: originStr,
+    status: row.status === 'paid' || row.status === 'partial' ? row.status : 'open',
+    created_at: String(row.created_at),
+    written_off: Boolean(row.written_off),
+    written_off_principal: Number(row.written_off_principal ?? 0),
+    written_off_interest: Number(row.written_off_interest ?? 0),
+    interest_rate: rateRaw == null ? null : Number(rateRaw),
+    interest_period:
+      row.interest_period === 'monthly' || row.interest_period === 'yearly'
+        ? row.interest_period
+        : null,
+    interest_grace_days: Number(row.interest_grace_days ?? 0),
+    accrued_interest: Number(row.accrued_interest ?? 0),
+    last_interest_calc: row.last_interest_calc == null ? null : String(row.last_interest_calc),
+    interest_cap_pct: row.interest_cap_pct == null ? null : Number(row.interest_cap_pct),
+    interest_frozen: Boolean(row.interest_frozen),
+    interest_paid_total: Number(row.interest_paid_total ?? 0),
+  };
+}
+
+function mapLoanPayment(row: Record<string, unknown>): LoanPayment {
+  const amount = Number(row.amount ?? 0);
+  const interestAmount = Number(row.interest_amount ?? 0);
+  const rawPrincipal = row.principal_amount;
+  const parsedPrincipal = rawPrincipal == null || rawPrincipal === '' ? NaN : Number(rawPrincipal);
+  const principalAmount =
+    !Number.isFinite(parsedPrincipal) || (parsedPrincipal === 0 && amount > interestAmount + 0.001)
+      ? Math.max(0, amount - interestAmount)
+      : parsedPrincipal;
+  return {
+    id: String(row.id),
+    loan_id: String(row.loan_id),
+    user_id: String(row.user_id),
+    amount,
+    interest_amount: interestAmount,
+    principal_amount: principalAmount,
+    account_id: row.account_id == null ? null : String(row.account_id),
+    paid_at: String(row.paid_at),
+    note: row.note == null ? null : String(row.note),
+    created_at: String(row.created_at),
+    fee_amount: Number(row.fee_amount ?? 0),
+  };
+}
+
+function mapGoal(row: Record<string, unknown>): Goal {
+  const target = Number(row.target_amount ?? 0);
+  const saved = Number(row.saved_amount ?? 0);
+  return {
+    id: String(row.id),
+    user_id: String(row.user_id),
+    title: String(row.title ?? ''),
+    target_amount: target,
+    saved_amount: saved,
+    deadline: row.deadline == null ? null : String(row.deadline),
+    note: row.note == null ? null : String(row.note),
+    status: row.status === 'done' || (target > 0 && saved >= target) ? 'done' : 'open',
+    created_at: String(row.created_at),
+  };
+}
+
+function mapRecurring(row: Record<string, unknown>): RecurringRule {
+  return {
+    id: String(row.id),
+    user_id: String(row.user_id),
+    title: String(row.title ?? ''),
+    amount: Number(row.amount ?? 0),
+    category: String(row.category ?? 'Other'),
+    type: row.type === 'income' ? 'income' : 'expense',
+    account_id: row.account_id == null ? null : String(row.account_id),
+    day_of_month: Number(row.day_of_month ?? 1),
+    active: row.active !== false,
+    is_subscription: Boolean(row.is_subscription),
+    last_generated_month:
+      row.last_generated_month == null ? null : String(row.last_generated_month),
+  };
+}
+
+function mapLegacyTask(row: Record<string, unknown>): LegacyFinancialTask {
+  return {
+    id: String(row.id),
+    user_id: String(row.user_id),
+    title: String(row.title ?? ''),
+    due_date: row.due_date == null ? null : String(row.due_date),
+    amount: row.amount == null ? null : Number(row.amount),
+    is_done: Boolean(row.is_done),
+    created_at: String(row.created_at),
+  };
+}
+
 export async function pullFromCloud(userId: string): Promise<void> {
   if (isGuestUserId(userId) || isGuest()) return;
   const mode = await getStorageMode(userId);
@@ -631,9 +948,14 @@ export async function pullFromCloud(userId: string): Promise<void> {
   const online = await ensureOnline({ force: getLastOnline() !== true });
   if (!online) return;
 
-  const items = await readOutbox(userId);
-  const drop = preferCloudCanonical(mode) && items.length === 0;
-  const pending = pendingRowIds(items);
+  // Guard: verify live authenticated session matches userId before pulling (prevents expired JWT
+  // causing RLS to return empty tables and wiping local data in 'cloud' mode).
+  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  if (sessionErr || !sessionData.session || sessionData.session.user?.id !== userId) {
+    return;
+  }
+
+  const itemsBefore = await readOutbox(userId);
 
   const [accounts, expenses, budgets, loans, payments, goals, tasks, recurring, profileRes] =
     await Promise.all([
@@ -643,47 +965,111 @@ export async function pullFromCloud(userId: string): Promise<void> {
         id: String(row.id),
         user_id: String(row.user_id),
         month_key: String(row.month_key),
-        amount: Number(row.amount),
+        amount: Number(row.amount ?? 0),
         category: row.category == null ? null : String(row.category),
       })),
-      fetchTable('loans', (row) => row as unknown as Loan),
-      fetchTable('loan_payments', (row) => row as unknown as LoanPayment),
-      fetchTable('goals', (row) => row as unknown as Goal),
-      fetchTable('financial_tasks', (row) => row as unknown as FinancialTask),
-      fetchTable('recurring_rules', (row) => row as unknown as RecurringRule),
+      fetchTable('loans', mapLoan),
+      fetchTable('loan_payments', mapLoanPayment),
+      fetchTable('goals', mapGoal),
+      fetchTable('financial_tasks', mapLegacyTask),
+      fetchTable('recurring_rules', mapRecurring),
       supabase.from('profiles').select('*').eq('user_id', userId).maybeSingle(),
     ]);
 
-  const current = await peekDeviceLedger(userId);
-  const profile = profileRes.data
-    ? ({
-        user_id: String(profileRes.data.user_id),
-        display_name: profileRes.data.display_name ?? null,
-        theme: profileRes.data.theme || 'light',
-        currency: profileRes.data.currency || 'PKR',
-        onboarding_done: Boolean(profileRes.data.onboarding_done),
-        notify_daily: Boolean(profileRes.data.notify_daily),
-        notify_budget: profileRes.data.notify_budget !== false,
-        avatar_path: profileRes.data.avatar_path ?? null,
-        phone: profileRes.data.phone ?? null,
-        age: profileRes.data.age == null ? null : Number(profileRes.data.age),
-      } as Profile)
-    : current.profile;
+  if (profileRes.error && !/does not exist|schema cache|relation/i.test(profileRes.error.message)) {
+    throw new Error(profileRes.error.message);
+  }
 
-  await replaceDeviceLedger(userId, {
-    seeded: true,
-    accounts: mergeById(current.accounts, accounts, pendingRowIds(items, 'accounts'), drop),
-    expenses: mergeById(current.expenses, expenses, pendingRowIds(items, 'expenses'), drop),
-    budgets: mergeById(current.budgets, budgets as Budget[], pendingRowIds(items, 'budgets'), drop),
-    loans: mergeById(current.loans, loans, pendingRowIds(items, 'loans'), drop),
-    payments: mergeById(current.payments, payments, pendingRowIds(items, 'loan_payments'), drop),
-    goals: mergeById(current.goals, goals, pendingRowIds(items, 'goals'), drop),
-    tasks: mergeById(current.tasks, tasks, pendingRowIds(items, 'financial_tasks'), drop),
-    recurring: mergeById(current.recurring, recurring, pendingRowIds(items, 'recurring_rules'), drop),
-    profile: pending.has(userId) ? current.profile : profile,
+  // Merge atomically inside the ledger write lock using a fresh outbox snapshot so any local
+  // writes performed while cloud tables were downloading are never clobbered.
+  await mutateDeviceLedger(userId, async (current) => {
+    const latestItems = await readOutbox(userId);
+    const drop = preferCloudCanonical(mode) && itemsBefore.length === 0 && latestItems.length === 0;
+    const pendingProfile = latestItems.some((item) => item.collection === 'profiles');
+    const profile: Profile | null = profileRes.data
+      ? {
+          user_id: String(profileRes.data.user_id),
+          display_name: profileRes.data.display_name ?? null,
+          theme: profileRes.data.theme || 'light',
+          currency: profileRes.data.currency || 'PKR',
+          onboarding_done: Boolean(profileRes.data.onboarding_done),
+          notify_daily: Boolean(profileRes.data.notify_daily),
+          notify_budget: profileRes.data.notify_budget !== false,
+          avatar_path: profileRes.data.avatar_path ?? null,
+          phone: profileRes.data.phone ?? null,
+          age: profileRes.data.age == null ? null : Number(profileRes.data.age),
+        }
+      : current.profile;
+
+    return {
+      seeded: true,
+      accounts: mergeById(current.accounts, accounts, pendingRowIds(latestItems, 'accounts'), drop),
+      expenses: mergeById(current.expenses, expenses, pendingRowIds(latestItems, 'expenses'), drop),
+      budgets: mergeById(
+        current.budgets,
+        budgets as Budget[],
+        pendingRowIds(latestItems, 'budgets'),
+        drop
+      ),
+      loans: mergeById(current.loans, loans, pendingRowIds(latestItems, 'loans'), drop),
+      payments: mergeById(
+        current.payments,
+        payments,
+        pendingRowIds(latestItems, 'loan_payments'),
+        drop
+      ),
+      goals: mergeById(current.goals, goals, pendingRowIds(latestItems, 'goals'), drop),
+      tasks: mergeById(
+        current.tasks,
+        tasks,
+        pendingRowIds(latestItems, 'financial_tasks'),
+        drop
+      ),
+      recurring: mergeById(
+        current.recurring,
+        recurring,
+        pendingRowIds(latestItems, 'recurring_rules'),
+        drop
+      ),
+      profile: pendingProfile ? current.profile : profile,
+    };
   });
+
   notifySync();
 }
+
+const DROPPABLE_CLOUD_COLUMNS = [
+  'loan_id',
+  'fee_amount',
+  'count_in_budget',
+  'spent_time',
+  'counterparty_name',
+  'counterparty_bank',
+  'holder_name',
+  'is_savings',
+  'icon_path',
+  'written_off',
+  'originated_at',
+  'interest_rate',
+  'interest_period',
+  'interest_grace_days',
+  'accrued_interest',
+  'last_interest_calc',
+  'interest_cap_pct',
+  'interest_frozen',
+  'interest_paid_total',
+  'written_off_principal',
+  'written_off_interest',
+  'principal_amount',
+  'interest_amount',
+  'is_subscription',
+  'avatar_path',
+  'phone',
+  'age',
+  'notify_budget',
+  'notify_daily',
+  'custom_categories',
+] as const;
 
 async function upsertCloud(table: string, row: Record<string, unknown>) {
   const payload: Record<string, unknown> = {};
@@ -692,56 +1078,38 @@ async function upsertCloud(table: string, row: Record<string, unknown>) {
   }
   // profiles PK is user_id (no id column) — selecting id breaks profile sync.
   const selectCol = table === 'profiles' ? 'user_id' : 'id';
-  const upsertOpts = table === 'profiles' ? { onConflict: 'user_id' } : undefined;
+  const upsertOpts =
+    table === 'profiles'
+      ? { onConflict: 'user_id' }
+      : table === 'budgets'
+        ? { onConflict: 'user_id,month_key,category' }
+        : undefined;
+
   let result = await supabase
     .from(table)
     .upsert(payload, upsertOpts)
     .select(selectCol)
     .maybeSingle();
-  let message = result.error?.message ?? '';
-  const droppable = [
-    'loan_id',
-    'fee_amount',
-    'count_in_budget',
-    'spent_time',
-    'counterparty_name',
-    'counterparty_bank',
-    'holder_name',
-    'is_savings',
-    'icon_path',
-    'written_off',
-    'originated_at',
-    'interest_rate',
-    'interest_period',
-    'interest_grace_days',
-    'accrued_interest',
-    'last_interest_calc',
-    'interest_cap_pct',
-    'interest_frozen',
-    'interest_paid_total',
-    'written_off_principal',
-    'written_off_interest',
-    'principal_amount',
-    'interest_amount',
-    'is_subscription',
-    'avatar_path',
-    'phone',
-    'age',
-    'notify_budget',
-    'notify_daily',
-    'custom_categories',
-  ];
-  while (result.error && droppable.some((col) => new RegExp(col, 'i').test(message))) {
-    for (const col of droppable) {
-      if (new RegExp(col, 'i').test(message)) delete payload[col];
+
+  for (let attempt = 0; attempt < 12 && result.error; attempt += 1) {
+    const message = result.error.message ?? '';
+    // Only drop columns when Postgres/PostgREST complains about an unknown/missing column.
+    if (!/column|schema cache|could not find/i.test(message)) break;
+    let droppedAny = false;
+    for (const col of DROPPABLE_CLOUD_COLUMNS) {
+      if (col in payload && new RegExp(`\\b${col}\\b`, 'i').test(message)) {
+        delete payload[col];
+        droppedAny = true;
+      }
     }
+    if (!droppedAny) break;
     result = await supabase
       .from(table)
       .upsert(payload, upsertOpts)
       .select(selectCol)
       .maybeSingle();
-    message = result.error?.message ?? '';
   }
+
   if (result.error) throw new Error(result.error.message);
 }
 
@@ -784,6 +1152,10 @@ async function pushItem(userId: string, item: OutboxItem) {
     const localPath = item.localUri || expense?.receipt_path || '';
     const uri = receiptDisplayUri(localPath) ?? localPath;
     if (!uri || !expense) return;
+    if (Platform.OS !== 'web' && uri.startsWith('file://')) {
+      const info = await FileSystem.getInfoAsync(uri).catch(() => ({ exists: false }));
+      if (!info.exists) return;
+    }
     const response = await fetch(uri);
     const blob = await response.blob();
     const path = cloudReceiptPath(userId, expense.id, uri);
@@ -811,11 +1183,15 @@ async function pushItem(userId: string, item: OutboxItem) {
             : item.collection;
 
   if (item.op === 'delete') {
-    const { error } =
-      table === 'profiles'
-        ? await supabase.from('profiles').delete().eq('user_id', userId)
-        : await supabase.from(table).delete().eq('id', item.rowId);
-    if (error) throw new Error(error.message);
+    // Safety belt: never delete profiles row via generic outbox (could cascade-delete auth on legacy schemas).
+    if (table === 'profiles') return;
+    // Skip legacy non-UUID local IDs — they never existed in Postgres UUID columns.
+    if (!isUuid(item.rowId)) return;
+    const { error } = await supabase.from(table).delete().eq('id', item.rowId);
+    if (error) {
+      if (/does not exist|schema cache|relation/i.test(error.message)) return;
+      throw new Error(error.message);
+    }
     return;
   }
 
@@ -869,15 +1245,23 @@ export async function syncOfflineDrafts(userId: string, opts?: { force?: boolean
     return 0;
   }
 
+  // Verify live session belongs to userId before attempting cloud pushes.
+  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  if (sessionErr || !sessionData.session || sessionData.session.user?.id !== userId) {
+    lastSyncError = 'Session expired. Please sign in again to sync.';
+    lastSyncFailAt = Date.now();
+    return 0;
+  }
+
   lastSyncAttemptAt = Date.now();
-  const items = await readOutbox(userId);
-  if (!items.length) {
+  const snapshot = sortOutboxForPush(await readOutbox(userId));
+  if (!snapshot.length) {
     syncing = true;
     try {
       await pullFromCloud(userId);
       lastSyncError = null;
     } catch (err) {
-      if (!isNetworkError(err)) {
+      if (!isTransientSyncError(err)) {
         lastSyncError = err instanceof Error ? err.message : String(err);
         lastSyncFailAt = Date.now();
       }
@@ -889,22 +1273,23 @@ export async function syncOfflineDrafts(userId: string, opts?: { force?: boolean
   }
 
   syncing = true;
-  const remaining: OutboxItem[] = [];
+  const completedIds = new Set<string>();
   let synced = 0;
   try {
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const item = snapshot[i];
       const failKey = `${item.collection}:${item.rowId}:${item.op}`;
       try {
         await pushItem(userId, item);
+        completedIds.add(item.id);
         synced += 1;
         lastSyncError = null;
         lastSyncFailAt = 0;
         itemFailCounts.delete(failKey);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (isNetworkError(err)) {
-          remaining.push(item, ...items.slice(i + 1));
+        // Transient network / 5xx / 429 / Abort / JWT errors MUST NEVER drop or quarantine rows.
+        if (isTransientSyncError(err)) {
           lastSyncError = message;
           lastSyncFailAt = Date.now();
           break;
@@ -913,18 +1298,23 @@ export async function syncOfflineDrafts(userId: string, opts?: { force?: boolean
         itemFailCounts.set(failKey, fails);
         lastSyncError = message;
         lastSyncFailAt = Date.now();
-        // One bad row must not freeze the whole outbox — keep trying others.
-        if (fails < POISON_DROP_AFTER) {
-          remaining.push(item);
-        } else {
+        // Quarantine permanent 4xx poison items after repeated failures instead of silently losing them.
+        if (fails >= POISON_DROP_AFTER) {
           itemFailCounts.delete(failKey);
-          // Drop poison after repeated non-network failures so the banner can clear.
+          await quarantineItem(userId, item, message);
+          completedIds.add(item.id);
           lastSyncError = `Skipped a change that could not upload (${item.collection}).`;
         }
       }
     }
-    await writeOutbox(userId, remaining);
-    if (remaining.length === 0) {
+
+    // Remove ONLY the exact item IDs processed in this pass so concurrent user edits stay intact!
+    const remainingCount = await mutateOutbox(userId, (latest) => {
+      const next = latest.filter((item) => !completedIds.has(item.id));
+      return { next, result: next.length };
+    });
+
+    if (remainingCount === 0) {
       try {
         await pullFromCloud(userId);
       } catch {

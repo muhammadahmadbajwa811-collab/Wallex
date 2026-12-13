@@ -1,27 +1,8 @@
-import { FlatList, SectionList, ScrollView } from 'react-native';
-
-type WithDefaults = {
-  defaultProps?: Record<string, unknown>;
-};
-
-let patched = false;
-
 /**
- * App-wide: keep the keyboard open while scrolling / tapping form chrome.
- * Fixes the “first drag dismisses keyboard, second drag scrolls” feel.
+ * No-op retained for boot import compatibility.
+ * React 19 ignores `defaultProps` on function components; keyboard scrolling behavior
+ * is configured explicitly on `KeyboardScreen` and form `ScrollView`s.
  */
 export function applyKeyboardScrollDefaults() {
-  if (patched) return;
-  patched = true;
-
-  for (const Comp of [ScrollView, FlatList, SectionList] as WithDefaults[]) {
-    Comp.defaultProps = {
-      ...Comp.defaultProps,
-      keyboardShouldPersistTaps: 'always',
-      keyboardDismissMode: 'none',
-      nestedScrollEnabled: true,
-    };
-  }
+  // Handled explicitly in KeyboardScreen.
 }
-
-applyKeyboardScrollDefaults();

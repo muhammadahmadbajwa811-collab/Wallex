@@ -1,17 +1,18 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useFonts } from 'expo-font';
-import { Stack } from 'expo-router';
+import { Stack, useRouter, type Href } from 'expo-router';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect, useState } from 'react';
-import { Platform, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { useEffect, useState } from 'react';
+import { AppState, Platform, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
 
-import { AuthGate } from '@/components/AuthGate';
 import { AppLockGate } from '@/components/AppLockGate';
-import { LaunchSplash } from '@/components/LaunchSplash';
+import { AuthGate } from '@/components/AuthGate';
 import { ConfirmDialogHost } from '@/components/ConfirmDialogHost';
+import { LaunchSplash } from '@/components/LaunchSplash';
 import { ModalHeaderBack } from '@/components/ModalHeaderBack';
 import { ToastHost } from '@/components/ToastHost';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -19,16 +20,18 @@ import Colors from '@/constants/Colors';
 import { resolveAppTextStyle } from '@/constants/Typography';
 import { applyAppFont } from '@/lib/applyAppFont';
 import { applyKeyboardScrollDefaults } from '@/lib/applyKeyboardScrollDefaults';
-import { AuthProvider } from '@/lib/auth';
+import { AuthProvider, useAuth } from '@/lib/auth';
 import { CurrencyProvider } from '@/lib/currency';
 import { LanguageProvider, languageWantsRtl, useLanguage } from '@/lib/i18n';
-import { consumeLaunchSplash } from '@/lib/launchSplash';
+import { shouldPlayLaunchSplash } from '@/lib/launchSplash';
+import { subscribeNotificationNavigation } from '@/lib/notifications';
+import { applySystemStatusBarStyle } from '@/lib/statusBar';
+import { ensureStorageMigrated } from '@/lib/storageMigration';
 import { ThemeModeProvider } from '@/lib/theme';
 import { WeekStartProvider } from '@/lib/weekStart';
 
 export { ErrorBoundary } from 'expo-router';
 
-// Keep a second call for safety if entry ever bypasses index.js.
 applyAppFont();
 applyKeyboardScrollDefaults();
 
@@ -41,44 +44,54 @@ export default function RootLayout() {
     ...FontAwesome.font,
     Pacifico: require('../assets/fonts/Pacifico-Regular.ttf'),
   });
-  const [showLaunch, setShowLaunch] = useState(() => consumeLaunchSplash());
+  const [storageReady, setStorageReady] = useState(false);
+  const [showLaunch, setShowLaunch] = useState(() => shouldPlayLaunchSplash());
 
   useEffect(() => {
-    if (error) {
-      // Font timeouts are common on slow web preview — app still runs with fallbacks.
-      if (__DEV__) {
-        console.warn('Font load warning:', error.message || error);
-      }
+    let active = true;
+    void ensureStorageMigrated().finally(() => {
+      if (active) setStorageReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (error && __DEV__) {
+      console.warn('Font load warning:', error.message || error);
     }
   }, [error]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
-    if (!(loaded || error)) return;
+    if (!(loaded || error) || !storageReady) return;
     if (!showLaunch) {
       SplashScreen.hideAsync().catch(() => undefined);
     }
-  }, [loaded, error, showLaunch]);
+  }, [loaded, error, showLaunch, storageReady]);
 
-  const ready = Platform.OS === 'web' || loaded || Boolean(error);
+  const ready = storageReady && (Platform.OS === 'web' || loaded || Boolean(error));
 
   if (!ready) {
     return null;
   }
 
   return (
-    <AuthProvider>
-      <LanguageProvider>
-        <ThemeModeProvider>
-          <WeekStartProvider>
-            <CurrencyProvider>
-              <RootLayoutNav launchActive={showLaunch} />
-              {showLaunch ? <LaunchSplash onDone={() => setShowLaunch(false)} /> : null}
-            </CurrencyProvider>
-          </WeekStartProvider>
-        </ThemeModeProvider>
-      </LanguageProvider>
-    </AuthProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <AuthProvider>
+        <LanguageProvider>
+          <ThemeModeProvider>
+            <WeekStartProvider>
+              <CurrencyProvider>
+                <RootLayoutNav launchActive={showLaunch} />
+                {showLaunch ? <LaunchSplash onDone={() => setShowLaunch(false)} /> : null}
+              </CurrencyProvider>
+            </WeekStartProvider>
+          </ThemeModeProvider>
+        </LanguageProvider>
+      </AuthProvider>
+    </GestureHandlerRootView>
   );
 }
 
@@ -94,21 +107,14 @@ const modalScreens: ModalScreen[] = [
   { name: 'search', titleKey: 'screens.search', titleFallback: 'Search' },
   { name: 'search-results', titleKey: 'screens.search', titleFallback: 'Results' },
   { name: 'notifications', titleKey: 'screens.notifications', titleFallback: 'Notifications' },
-  { name: 'budget-form', titleKey: 'screens.goals', titleFallback: 'Budget' },
-  { name: 'recurring-form', titleKey: 'screens.recurring', titleFallback: 'Recurring' },
   { name: 'goals', titleKey: 'screens.goals', titleFallback: 'Goals' },
   { name: 'goal-form', titleKey: 'screens.goals', titleFallback: 'New goal' },
-  { name: 'tasks', titleKey: 'screens.tasks', titleFallback: 'Tasks' },
-  { name: 'task-form', titleKey: 'screens.tasks', titleFallback: 'New task' },
-  { name: 'subscriptions', titleKey: 'screens.subscriptions', titleFallback: 'Subscriptions' },
-  { name: 'categories', titleKey: 'screens.categories', titleFallback: 'Categories' },
+  { name: 'subscriptions', titleKey: 'screens.subscriptions', titleFallback: 'Subscriptions & Recurring' },
   { name: 'profile', titleKey: 'screens.profile', titleFallback: 'Profile' },
-  { name: 'profile-name', titleKey: 'screens.profile', titleFallback: 'Update name' },
   { name: 'app-lock', titleKey: 'screens.appLock', titleFallback: 'App lock' },
   { name: 'change-password', titleKey: 'screens.changePassword', titleFallback: 'Change password' },
   { name: 'account-activity', titleKey: 'wallet.activity', titleFallback: 'Activity' },
   { name: 'transactions', titleKey: 'stats.transactions', titleFallback: 'Transactions' },
-  { name: 'welcome', titleKey: 'screens.welcome', titleFallback: 'Welcome' },
   { name: 'transaction-capture', titleKey: 'capture.title', titleFallback: 'Transaction capture' },
   { name: 'balance-checks', titleKey: 'balance.title', titleFallback: 'Balance checks' },
   { name: 'blocked-keywords', titleKey: 'settings.blockedKeywords', titleFallback: 'Blocked keywords' },
@@ -123,7 +129,6 @@ const modalScreens: ModalScreen[] = [
 
 const HERO_BACK_SCREENS = new Set([
   'goals',
-  'tasks',
   'subscriptions',
   'transaction-capture',
   'transaction-detail',
@@ -145,7 +150,27 @@ function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme];
   const { t, code } = useLanguage();
+  const { user, isGuest, loading: authLoading } = useAuth();
+  const router = useRouter();
   const rtl = languageWantsRtl(code);
+  const defaultBarStyle = launchActive ? 'light' : colorScheme === 'dark' ? 'light' : 'dark';
+
+  useEffect(() => {
+    applySystemStatusBarStyle(defaultBarStyle, false);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        applySystemStatusBarStyle(defaultBarStyle, false);
+      }
+    });
+    return () => sub.remove();
+  }, [defaultBarStyle]);
+
+  useEffect(() => {
+    if (launchActive || authLoading || isGuest || !user?.id) return;
+    return subscribeNotificationNavigation(user.id, (href) => {
+      router.push(href as Href);
+    });
+  }, [launchActive, authLoading, isGuest, user?.id, router]);
 
   const navTheme =
     colorScheme === 'dark'
@@ -174,11 +199,11 @@ function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
 
   return (
     <ThemeProvider value={navTheme}>
-      <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
-      {/* Remount + CSS direction so LTR/RTL can't stick after language flips (esp. web). */}
-      <View key={`dir-${rtl ? 'rtl' : 'ltr'}-${code}`} style={{ flex: 1, direction: rtl ? 'rtl' : 'ltr' }}>
-        <AuthGate>
-          <AppLockGate deferPrompt={launchActive}>
+      <StatusBar style={defaultBarStyle} />
+      {/* Keep AppLockGate outside directional remount so changing language doesn't re-lock. */}
+      <AuthGate>
+        <AppLockGate deferPrompt={launchActive}>
+          <View key={`dir-${rtl ? 'rtl' : 'ltr'}-${code}`} style={{ flex: 1, direction: rtl ? 'rtl' : 'ltr' }}>
             <Stack
               screenOptions={{
                 headerShown: false,
@@ -189,27 +214,26 @@ function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
                   fontWeight: '500',
                 }),
               }}>
-            <Stack.Screen name="index" />
-            <Stack.Screen name="(auth)" />
-            <Stack.Screen name="(tabs)" />
-            <Stack.Screen name="auth" options={{ headerShown: false }} />
-            {modalScreens.map((screen) => {
+              <Stack.Screen name="index" />
+              <Stack.Screen name="(auth)" />
+              <Stack.Screen name="(tabs)" />
+              <Stack.Screen name="auth" options={{ headerShown: false }} />
+              {modalScreens.map((screen) => {
                 const useHeroBack = HERO_BACK_SCREENS.has(screen.name);
                 const isOnboarding = screen.name === 'onboarding';
-                const isWelcome = screen.name === 'welcome';
                 return (
                   <Stack.Screen
                     key={screen.name}
                     name={screen.name}
                     options={{
-                      presentation: isOnboarding || isWelcome ? 'fullScreenModal' : 'modal',
-                      headerShown: !useHeroBack && !isOnboarding && !isWelcome,
+                      presentation: isOnboarding ? 'fullScreenModal' : 'modal',
+                      headerShown: !useHeroBack && !isOnboarding,
                       title: t(screen.titleKey, screen.titleFallback),
                       headerBackTitle: '',
                       headerBackVisible: false,
                       headerTitleAlign: 'center',
                       headerTintColor: colors.text,
-                      headerLeft: useHeroBack || isOnboarding || isWelcome ? undefined : () => <ModalHeaderBack />,
+                      headerLeft: useHeroBack || isOnboarding ? undefined : () => <ModalHeaderBack />,
                     }}
                   />
                 );
@@ -217,9 +241,9 @@ function RootLayoutNav({ launchActive }: { launchActive: boolean }) {
             </Stack>
             <ToastHost />
             <ConfirmDialogHost />
-          </AppLockGate>
-        </AuthGate>
-      </View>
+          </View>
+        </AppLockGate>
+      </AuthGate>
     </ThemeProvider>
   );
 }

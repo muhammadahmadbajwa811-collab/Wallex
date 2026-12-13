@@ -1,52 +1,80 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { formatDistanceToNow, parseISO } from 'date-fns';
-import { Stack, useRouter } from 'expo-router';
+import { format, parseISO } from 'date-fns';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
 
 import { MoneyFigure } from '@/components/MoneyFigure';
-import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { ScreenHero } from '@/components/ScreenHero';
-import { getCategoryColor, getCategoryIcon, isLoanMoneyInCategory } from '@/constants/Categories';
+import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
+import { useColorScheme } from '@/components/useColorScheme';
+import {
+  getCategoryColor,
+  getCategoryIcon,
+  isLoanMoneyInCategory,
+} from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { APP_FONT_FAMILY } from '@/constants/Typography';
-import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts, savingsFlagMap } from '@/lib/accounts';
 import { useCurrency } from '@/lib/currency';
 import {
   displayedTxAmount,
   formatTransactionDescription,
   formatTransactionTitle,
+  isLoanLedgerTx,
   listExpenses,
+  listExpensesInRange,
+  matchesAccount,
   transactionScreen,
 } from '@/lib/expenses';
 import { useLanguage } from '@/lib/i18n';
 import { friendlyDbError } from '@/lib/profiles';
+import { useFocusedStatusBar } from '@/lib/statusBar';
+import { paramString } from '@/lib/uiFeedback';
 import type { Expense } from '@/types/expense';
+
+function formatClock12(hhmm?: string | null) {
+  if (!hhmm) return '';
+  const [hRaw, mRaw] = hhmm.slice(0, 5).split(':');
+  const h = Number(hRaw);
+  if (!Number.isFinite(h)) return hhmm.slice(0, 5);
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${mRaw ?? '00'} ${ampm}`;
+}
 
 function whenLabel(tx: Expense) {
   try {
-    const iso = tx.created_at || `${tx.spent_at}T12:00:00`;
-    return formatDistanceToNow(parseISO(iso), { addSuffix: true })
-      .replace('about ', '')
-      .replace(' minutes', 'm')
-      .replace(' minute', 'm')
-      .replace(' hours', 'h')
-      .replace(' hour', 'h')
-      .replace(' days', 'd')
-      .replace(' day', 'd');
+    const parsed = parseISO(tx.spent_at);
+    const datePart = Number.isNaN(parsed.getTime()) ? tx.spent_at : format(parsed, 'MMM d, yyyy');
+    const timePart = formatClock12(tx.spent_time);
+    return timePart ? `${datePart} · ${timePart}` : datePart;
   } catch {
     return tx.spent_at;
   }
 }
 
-/** Full transaction list (Home / Stats “View all”), same pattern as Wallet activity. */
+/** Full transaction list (Home / Stats "View all"), honoring optional Stats filters. */
 export default function TransactionsScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const { symbol } = useCurrency();
   const { t } = useLanguage();
+  const params = useLocalSearchParams<{
+    startDate?: string | string[];
+    endDate?: string | string[];
+    accountId?: string | string[];
+    category?: string | string[];
+    periodLabel?: string | string[];
+  }>();
+
+  const startDate = paramString(params.startDate);
+  const endDate = paramString(params.endDate);
+  const accountId = paramString(params.accountId);
+  const category = paramString(params.category);
+  const periodLabel = paramString(params.periodLabel);
+
+  useFocusedStatusBar('light');
 
   const [rows, setRows] = useState<Expense[]>([]);
   const [accountNames, setAccountNames] = useState<Record<string, string>>({});
@@ -58,8 +86,14 @@ export default function TransactionsScreen() {
   const load = useCallback(async () => {
     try {
       setError(null);
-      const [tx, accounts] = await Promise.all([listExpenses(250), listAccounts(true)]);
-      setRows(tx);
+      const [rawTx, accounts] = await Promise.all([
+        startDate && endDate ? listExpensesInRange(startDate, endDate) : listExpenses(500),
+        listAccounts(true),
+      ]);
+      let filtered = rawTx;
+      if (accountId) filtered = filtered.filter((tx) => matchesAccount(tx, accountId));
+      if (category) filtered = filtered.filter((tx) => tx.category === category);
+      setRows(filtered);
       setAccountNames(Object.fromEntries(accounts.map((a) => [a.id, a.name])));
       setSavingsIds(savingsFlagMap(accounts));
     } catch (err) {
@@ -68,7 +102,7 @@ export default function TransactionsScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [startDate, endDate, accountId, category]);
 
   useFocusEffect(
     useCallback(() => {
@@ -77,6 +111,10 @@ export default function TransactionsScreen() {
   );
 
   if (loading) return <LoadingView />;
+
+  const heroSub = [periodLabel, category, accountId ? accountNames[accountId] : null]
+    .filter(Boolean)
+    .join(' · ') || t('stats.subtitle');
 
   return (
     <>
@@ -95,7 +133,7 @@ export default function TransactionsScreen() {
         }>
         <ScreenHero
           title={t('stats.transactions')}
-          subtitle={t('stats.subtitle')}
+          subtitle={heroSub}
           compact
           showBack
           right={
@@ -120,7 +158,7 @@ export default function TransactionsScreen() {
             rows.map((tx, index) => {
               const isIncome = tx.type === 'income';
               const isTransfer = tx.type === 'transfer';
-              const moneyIn = isIncome || isLoanMoneyInCategory(tx.category);
+              const moneyIn = isIncome || (isLoanLedgerTx(tx) && isLoanMoneyInCategory(tx.category));
               const catColor = getCategoryColor(tx.category);
               return (
                 <Pressable
@@ -168,7 +206,7 @@ export default function TransactionsScreen() {
                     symbol={symbol}
                     color={moneyIn ? colors.success : isTransfer ? colors.textMuted : colors.danger}
                     size={14}
-                    prefix={isTransfer ? '' : moneyIn ? '+ ' : '- '}
+                    prefix={isTransfer ? '↔ ' : moneyIn ? '+ ' : '- '}
                   />
                 </Pressable>
               );

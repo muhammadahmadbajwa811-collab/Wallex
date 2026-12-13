@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -93,11 +95,23 @@ export function BankPickerModal({
   }
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={handleClose}>
-      <Pressable style={styles.backdrop} onPress={handleClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={handleClose}
+      statusBarTranslucent
+      navigationBarTranslucent>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.backdrop}>
         <Pressable
-          style={[styles.sheet, { backgroundColor: colors.card }]}
-          onPress={() => undefined}>
+          style={StyleSheet.absoluteFill}
+          onPress={handleClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close bank picker"
+        />
+        <View style={[styles.sheet, { backgroundColor: colors.card }]}>
           <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
           <Text style={[styles.subtitle, { color: colors.textMuted }]}>
             {selected ? `Selected: ${selected}` : 'Optional — tap to choose'}
@@ -253,8 +267,8 @@ export function BankPickerModal({
           <Pressable onPress={handleClose} style={styles.closeBtn}>
             <Text style={{ color: colors.textMuted, fontWeight: '700' }}>Close</Text>
           </Pressable>
-        </Pressable>
-      </Pressable>
+        </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -271,7 +285,11 @@ const styles = StyleSheet.create({
     paddingTop: 18,
     paddingHorizontal: 16,
     paddingBottom: 12,
-    maxHeight: '78%',
+    maxHeight: '80%',
+    maxWidth: 420,
+    width: '100%',
+    alignSelf: 'center',
+    elevation: 14,
   },
   title: {
     fontSize: 20,
@@ -301,7 +319,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   list: {
-    maxHeight: 360,
+    maxHeight: 340,
   },
   listContent: {
     paddingBottom: 8,

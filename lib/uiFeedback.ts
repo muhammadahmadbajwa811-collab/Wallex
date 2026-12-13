@@ -12,31 +12,26 @@ export function paramString(value: string | string[] | undefined): string | unde
   return undefined;
 }
 
-function looksLikeError(title: string) {
-  const t = title.toLowerCase();
-  return (
-    t.includes('error') ||
-    t.includes('needed') ||
-    t.includes('invalid') ||
-    t.includes('could not') ||
-    t.includes('failed') ||
-    t.includes('required')
-  );
-}
-
-/** Non-blocking toast. Success also lands in the account inbox (never guest). */
-export function showMessage(title: string, message?: string) {
+/**
+ * Non-blocking in-app toast.
+ * Routine toasts ("Saved", "Backed up") stay transient and do NOT clutter the
+ * Notifications inbox unless the caller explicitly passes `{ persist: true }`.
+ */
+export function showMessage(
+  title: string,
+  message?: string,
+  opts?: { persist?: boolean; kind?: string }
+) {
   emitToast(title, message);
-  if (isGuest()) return;
-  if (!looksLikeError(title)) {
-    const owner = getInboxOwner();
-    void addInboxNotification({
-      title,
-      body: message ?? '',
-      kind: 'app',
-      userId: owner ?? undefined,
-    });
-  }
+  if (!opts?.persist || isGuest()) return;
+  const owner = getInboxOwner();
+  if (!owner) return;
+  void addInboxNotification({
+    title,
+    body: message ?? '',
+    kind: opts.kind ?? 'reminder',
+    userId: owner,
+  });
 }
 
 export function confirmAction(

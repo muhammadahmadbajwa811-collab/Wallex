@@ -3,8 +3,8 @@ import type { User } from '@supabase/supabase-js';
 
 import type { Account, AccountKind } from '@/constants/Banks';
 
-const FLAG_KEY = 'expense_tracker_guest_mode';
-const NAME_KEY = 'expense_tracker_guest_display_name';
+const FLAG_KEY = 'wallex_guest_mode';
+const NAME_KEY = 'wallex_guest_display_name';
 
 export const GUEST_USER_ID = 'guest-local';
 export const GUEST_MAX_TRANSACTIONS = 60;
@@ -44,10 +44,17 @@ export function guestAccountKindError(kind: AccountKind, accounts: Account[]): s
 
 let guest = false;
 let guestDisplayName: string | null = null;
+let guestGeneration = 0;
 const listeners = new Set<(value: boolean) => void>();
 
 function notify() {
-  listeners.forEach((listener) => listener(guest));
+  listeners.forEach((listener) => {
+    try {
+      listener(guest);
+    } catch {
+      // ignore subscriber errors
+    }
+  });
 }
 
 export function isGuest(): boolean {
@@ -91,17 +98,25 @@ export async function setGuestDisplayName(name: string | null): Promise<void> {
 }
 
 export async function loadGuestFlag(): Promise<boolean> {
+  const gen = guestGeneration;
+  let loaded = false;
   try {
-    guest = (await AsyncStorage.getItem(FLAG_KEY)) === '1';
+    loaded = (await AsyncStorage.getItem(FLAG_KEY)) === '1';
   } catch {
-    guest = false;
+    loaded = false;
   }
+  if (gen !== guestGeneration) {
+    // A newer explicit setGuestMode() won the race — do not overwrite it.
+    return guest;
+  }
+  guest = loaded;
   await loadGuestDisplayName();
   notify();
   return guest;
 }
 
 export async function setGuestMode(value: boolean): Promise<void> {
+  guestGeneration += 1;
   guest = value;
   try {
     if (value) await AsyncStorage.setItem(FLAG_KEY, '1');

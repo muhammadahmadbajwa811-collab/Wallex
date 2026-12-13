@@ -84,7 +84,7 @@ export const en: Dict = {
   'settings.allCaughtUp': 'All caught up',
 
   'storage.title': 'Where to save',
-  'storage.subtitle': 'Choose how Expense Tracker keeps your data',
+  'storage.subtitle': 'Choose how Wallex keeps your data',
   'storage.guestHint': 'Guest mode stays on this phone. Create an account to choose cloud backup.',
   'storage.body':
     'The app always works without internet. Phone-only data can still come back after reinstall if your phone’s Google Backup is on. Our cloud backup is optional and works across devices when you sign in.',
@@ -110,7 +110,7 @@ export const en: Dict = {
   'capture.accessOff': 'Notification access off',
   'capture.openSettings': 'Open Android settings',
   'capture.linkedApps': 'Linked apps',
-  'capture.backgroundTitle': 'Let Expense Tracker run in the background',
+  'capture.backgroundTitle': 'Let Wallex run in the background',
   'capture.backgroundBody':
     'Phone makers (Samsung, Xiaomi, Vivo, Realme, Infinix, and others) often sleep apps. Keep capture awake with the buttons below.',
   'capture.battery': 'Battery settings',
@@ -119,19 +119,19 @@ export const en: Dict = {
   'capture.oem.generic':
     'In App info → Battery, choose Unrestricted / No restrictions. Also allow Autostart or “run in background” if your phone shows that option.',
   'capture.oem.samsung':
-    'Samsung: Device care → Battery → Never sleeping apps → add Expense Tracker. Also turn off “Put app to sleep” / “Deep sleeping apps”.',
+    'Samsung: Device care → Battery → Never sleeping apps → add Wallex. Also turn off “Put app to sleep” / “Deep sleeping apps”.',
   'capture.oem.xiaomi':
-    'Xiaomi / Redmi / POCO: Autostart → allow Expense Tracker. Battery saver → No restrictions. Lock the app in Recents so MIUI/HyperOS does not kill it.',
+    'Xiaomi / Redmi / POCO: Autostart → allow Wallex. Battery saver → No restrictions. Lock the app in Recents so MIUI/HyperOS does not kill it.',
   'capture.oem.vivo':
-    'Vivo / iQOO: Autostart / high background power → allow Expense Tracker. Battery → unrestricted. Keep it unlocked from “freeze” lists.',
+    'Vivo / iQOO: Autostart / high background power → allow Wallex. Battery → unrestricted. Keep it unlocked from “freeze” lists.',
   'capture.oem.oppo':
-    'Oppo / Realme / OnePlus: Startup manager → allow Expense Tracker. Battery optimization → Don’t optimize. Allow background activity.',
+    'Oppo / Realme / OnePlus: Startup manager → allow Wallex. Battery optimization → Don’t optimize. Allow background activity.',
   'capture.oem.huawei':
     'Huawei / Honor: App launch → manage manually → allow Auto-launch, Secondary launch, and Run in background.',
   'capture.oem.transsion':
-    'Infinix / Tecno / itel: Phone Master / Auto-start → allow Expense Tracker. Battery → no restriction. Lock the app in recent apps.',
+    'Infinix / Tecno / itel: Phone Master / Auto-start → allow Wallex. Battery → no restriction. Lock the app in recent apps.',
   'capture.oem.google':
-    'Pixel / stock Android: App battery usage → Unrestricted. Notification access stays on for Expense Tracker.',
+    'Pixel / stock Android: App battery usage → Unrestricted. Notification access stays on for Wallex.',
   'capture.modeReview': 'Always review (balance check)',
   'capture.modeAuto': 'Auto-save when confident',
 
@@ -258,7 +258,7 @@ export const en: Dict = {
   'stats.to': 'To',
   'stats.allAccounts': 'All accounts',
 
-  'auth.brand': 'Expense Tracker',
+  'auth.brand': 'Wallex',
   'auth.hero': 'Track money on this phone — spending, wallets, and loans in one place.',
   'auth.entry.title': 'Start in seconds',
   'auth.entry.subtitle': 'Try it here, or sync to the cloud with an account.',
@@ -489,7 +489,7 @@ export const ur: Dict = {
   'capture.oem.generic':
     'ایپ انفو → بیٹری میں Unrestricted / بغیر پابندی منتخب کریں۔ اگر آٹو اسٹارٹ یا پس منظر میں چلنے کا آپشن ہو تو اسے بھی آن کریں۔',
   'capture.oem.samsung':
-    'سام سنگ: Device care → Battery → Never sleeping apps میں Expense Tracker شامل کریں۔ Put app to sleep / Deep sleeping بند رکھیں۔',
+    'سام سنگ: Device care → Battery → Never sleeping apps میں Wallex شامل کریں۔ Put app to sleep / Deep sleeping بند رکھیں۔',
   'capture.oem.xiaomi':
     'شیاومی / ریڈمی / پوکو: Autostart اجازت دیں۔ Battery saver → No restrictions۔ Recents میں ایپ لاک کریں تاکہ MIUI/HyperOS اسے بند نہ کرے۔',
   'capture.oem.vivo':
@@ -628,7 +628,7 @@ export const ur: Dict = {
   'stats.to': 'تک',
   'stats.allAccounts': 'تمام اکاؤنٹس',
 
-  'auth.brand': 'ایکسپینس ٹریکر',
+  'auth.brand': 'Wallex',
   'auth.hero': 'اس فون پر پیسے ٹریک کریں — خرچ، والٹ اور قرضے ایک جگہ۔',
   'auth.entry.title': 'سیکنڈوں میں شروع کریں',
   'auth.entry.subtitle': 'یہاں آزمائیں، یا اکاؤنٹ سے کلاؤڈ سنک کریں۔',
@@ -835,13 +835,13 @@ export const hi: Dict = {
   'capture.accessOff': "सूचना पहुँच बंद",
   'capture.openSettings': "Android सेटिंग्स खोलें",
   'capture.linkedApps': "जुड़ी ऐप्स",
-  'capture.backgroundTitle': "Expense Tracker को पृष्ठभूमि में चलने दें",
+  'capture.backgroundTitle': "Wallex को पृष्ठभूमि में चलने दें",
   'capture.backgroundBody': "फ़ोन कंपनियाँ (सैमसंग, शाओमी, वीवो, रियल्मी, इन्फिनिक्स आदि) अक्सर ऐप सुला देती हैं। नीचे बटन से कैप्चर जगाए रखें।",
   'capture.battery': "बैटरी सेटिंग्स",
   'capture.autostart': "ऑटोस्टार्ट सेटिंग्स",
   'capture.oemDetected': "पहचाना गया फ़ोन",
   'capture.oem.generic': "ऐप जानकारी → बैटरी में Unrestricted / बिना रोक चुनें। ऑटोस्टार्ट या पृष्ठभूमि में चलने का विकल्प हो तो चालू करें।",
-  'capture.oem.samsung': "सैमसंग: Device care → Battery → Never sleeping apps में Expense Tracker जोड़ें। Put app to sleep / Deep sleeping बंद रखें।",
+  'capture.oem.samsung': "सैमसंग: Device care → Battery → Never sleeping apps में Wallex जोड़ें। Put app to sleep / Deep sleeping बंद रखें।",
   'capture.oem.xiaomi': "शाओमी / रेडमी / POCO: Autostart अनुमति दें। Battery saver → No restrictions। Recents में ऐप लॉक करें ताकि MIUI/HyperOS बंद न करे।",
   'capture.oem.vivo': "वीवो / iQOO: Autostart / high background power अनुमति दें। Battery unrestricted रखें और freeze सूची से बाहर रखें।",
   'capture.oem.oppo': "ओप्पो / रियल्मी / OnePlus: Startup manager में अनुमति दें। Battery optimization बंद करें और पृष्ठभूमि गतिविधि चालू रखें।",
@@ -960,7 +960,7 @@ export const hi: Dict = {
   'stats.from': "से",
   'stats.to': "तक",
   'stats.allAccounts': "सभी खाते",
-  'auth.brand': "एक्सपेंस ट्रैकर",
+  'auth.brand': "Wallex",
   'auth.hero': "इस फ़ोन पर पैसे ट्रैक करें — खर्च, वॉलेट और कर्ज़ एक जगह।",
   'auth.entry.title': "सेकंडों में शुरू करें",
   'auth.entry.subtitle': "यहाँ आज़माएँ, या खाते से क्लाउड सिंक करें।",

@@ -1,4 +1,4 @@
-import { Dimensions, StyleSheet, View } from 'react-native';
+import { StyleSheet, View, useWindowDimensions } from 'react-native';
 import Svg, {
   Defs,
   Ellipse,
@@ -8,11 +8,10 @@ import Svg, {
   Stop,
 } from 'react-native-svg';
 
-const SCREEN_W = Dimensions.get('window').width;
-
 /** Soft orange wisps — identical in light and dark (only the page fill changes). */
 export function WalletDarkAtmosphere({ height = 720 }: { height?: number }) {
-  const w = SCREEN_W;
+  const { width } = useWindowDimensions();
+  const w = Math.max(320, width);
   return (
     <View pointerEvents="none" style={[styles.atmosphere, { height }]}>
       <Svg width={w} height={height}>
@@ -79,7 +78,8 @@ type HeroShellProps = {
  * Amplitude uses fixed px so it still reads on wide web viewports.
  */
 export function WalletHeroShell({ height, waveStartY }: HeroShellProps) {
-  const w = SCREEN_W;
+  const { width } = useWindowDimensions();
+  const w = Math.max(320, width);
   const amp = 78;
 
   const bottom = [

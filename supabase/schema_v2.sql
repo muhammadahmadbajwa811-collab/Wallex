@@ -1,4 +1,4 @@
--- Expense Tracker V2 schema
+-- Wallex V2 schema
 -- Run this in Supabase SQL Editor (after schema.sql, or on a fresh project).
 
 create extension if not exists "pgcrypto";

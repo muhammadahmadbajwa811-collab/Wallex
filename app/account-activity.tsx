@@ -1,38 +1,50 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { formatDistanceToNow, parseISO } from 'date-fns';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { format, parseISO } from 'date-fns';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
 
 import { MoneyFigure } from '@/components/MoneyFigure';
-import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { ScreenHero } from '@/components/ScreenHero';
-import { getCategoryColor, getCategoryIcon, isLoanMoneyInCategory } from '@/constants/Categories';
-import Colors from '@/constants/Colors';
+import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
-import { listAccounts, savingsFlagMap } from '@/lib/accounts';
+import {
+  getCategoryColor,
+  getCategoryIcon,
+  isLoanMoneyInCategory,
+} from '@/constants/Categories';
+import Colors from '@/constants/Colors';
+import { listAccounts, roundMoney, savingsFlagMap } from '@/lib/accounts';
 import { useCurrency } from '@/lib/currency';
 import {
   displayedTxAmount,
+  feeAmountOf,
   formatTransactionDescription,
+  isLoanLedgerTx,
   listExpensesForAccount,
   transactionScreen,
 } from '@/lib/expenses';
 import { friendlyDbError } from '@/lib/profiles';
+import { useFocusedStatusBar } from '@/lib/statusBar';
+import { paramString } from '@/lib/uiFeedback';
 import type { Expense } from '@/types/expense';
+
+function formatClock12(hhmm?: string | null) {
+  if (!hhmm) return '';
+  const [hRaw, mRaw] = hhmm.slice(0, 5).split(':');
+  const h = Number(hRaw);
+  if (!Number.isFinite(h)) return hhmm.slice(0, 5);
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${mRaw ?? '00'} ${ampm}`;
+}
 
 function whenLabel(tx: Expense) {
   try {
-    const iso = tx.created_at || `${tx.spent_at}T12:00:00`;
-    return formatDistanceToNow(parseISO(iso), { addSuffix: true })
-      .replace('about ', '')
-      .replace(' minutes', 'm')
-      .replace(' minute', 'm')
-      .replace(' hours', 'h')
-      .replace(' hour', 'h')
-      .replace(' days', 'd')
-      .replace(' day', 'd');
+    const parsed = parseISO(tx.spent_at);
+    const datePart = Number.isNaN(parsed.getTime()) ? tx.spent_at : format(parsed, 'MMM d, yyyy');
+    const timePart = formatClock12(tx.spent_time);
+    return timePart ? `${datePart} · ${timePart}` : datePart;
   } catch {
     return tx.spent_at;
   }
@@ -43,9 +55,14 @@ export default function AccountActivityScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const { symbol } = useCurrency();
-  const params = useLocalSearchParams<{ accountId?: string; name?: string }>();
-  const accountId = Array.isArray(params.accountId) ? params.accountId[0] : params.accountId;
-  const titleName = Array.isArray(params.name) ? params.name[0] : params.name;
+  const params = useLocalSearchParams<{
+    accountId?: string | string[];
+    name?: string | string[];
+  }>();
+  const accountId = paramString(params.accountId);
+  const titleName = paramString(params.name);
+
+  useFocusedStatusBar('light');
 
   const [rows, setRows] = useState<Expense[]>([]);
   const [accountNames, setAccountNames] = useState<Record<string, string>>({});
@@ -87,7 +104,7 @@ export default function AccountActivityScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: 'Activity' }} />
+      <Stack.Screen options={{ title: 'Activity', headerShown: false }} />
       <ScrollView
         style={[styles.container, { backgroundColor: colors.background }]}
         refreshControl={
@@ -127,7 +144,29 @@ export default function AccountActivityScreen() {
             rows.map((tx, index) => {
               const isIncome = tx.type === 'income';
               const isTransfer = tx.type === 'transfer';
-              const moneyIn = isIncome || isLoanMoneyInCategory(tx.category);
+              const transferIn = isTransfer && tx.to_account_id === accountId;
+              const transferOut = isTransfer && tx.account_id === accountId && Boolean(tx.to_account_id);
+              const moneyIn =
+                isIncome ||
+                transferIn ||
+                (isLoanLedgerTx(tx) && isLoanMoneyInCategory(tx.category));
+              const displayAmt = transferOut
+                ? roundMoney(Number(tx.amount) + feeAmountOf(tx))
+                : displayedTxAmount(tx);
+              const prefix = transferIn
+                ? '+ '
+                : transferOut
+                  ? '- '
+                  : isTransfer
+                    ? ''
+                    : moneyIn
+                      ? '+ '
+                      : '- ';
+              const amountColor = moneyIn
+                ? colors.success
+                : transferOut || !isTransfer
+                  ? colors.danger
+                  : colors.textMuted;
               const catColor = getCategoryColor(tx.category);
               return (
                 <Pressable
@@ -153,11 +192,11 @@ export default function AccountActivityScreen() {
                     </Text>
                   </View>
                   <MoneyFigure
-                    amount={displayedTxAmount(tx)}
+                    amount={displayAmt}
                     symbol={symbol}
-                    color={moneyIn ? colors.success : isTransfer ? colors.textMuted : colors.danger}
+                    color={amountColor}
                     size={14}
-                    prefix={isTransfer ? '' : moneyIn ? '+ ' : '- '}
+                    prefix={prefix}
                   />
                 </Pressable>
               );

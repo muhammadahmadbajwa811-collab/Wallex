@@ -1,4 +1,4 @@
-# Expense Tracker — setup (free)
+# Wallex — setup (free)
 
 ## 1. Supabase (free)
 1. Create an account at https://supabase.com
@@ -35,5 +35,5 @@ Security: RLS keeps each user's data private. Never put the service_role key in 
    npx eas-cli build -p android --profile preview
 5. When the build finishes, open the link Expo prints, download the APK on your phone, and install it (allow "Install unknown apps" if asked).
 
-The app will appear on your home screen as "Expense Tracker" with its own icon — no Expo Go needed.
+The app will appear on your home screen as "Wallex" with its own icon — no Expo Go needed.
 

@@ -1,9 +1,8 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { formatDistanceToNow, parseISO } from 'date-fns';
-import { StatusBar } from 'expo-status-bar';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image,
   Modal,
@@ -20,20 +19,33 @@ import { AccountCardStack } from '@/components/AccountCardStack';
 import { AccountIcon } from '@/components/AccountIcon';
 import { MoneyFigure } from '@/components/MoneyFigure';
 import { ErrorText, LoadingView, PrimaryButton } from '@/components/ui';
-import {
-  WalletDarkAtmosphere,
-  WalletHeroShell,
-} from '@/components/WalletBackdrop';
-import { getCategoryColor, getCategoryIcon, isLoanMoneyInCategory } from '@/constants/Categories';
+import { useColorScheme } from '@/components/useColorScheme';
+import { WalletDarkAtmosphere, WalletHeroShell } from '@/components/WalletBackdrop';
 import type { Account } from '@/constants/Banks';
+import { getCategoryColor, getCategoryIcon, isLoanMoneyInCategory } from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { APP_FONT_FAMILY, SCRIPT_FONT_FAMILY } from '@/constants/Typography';
-import { useColorScheme } from '@/components/useColorScheme';
-import { accountHasFunds, archiveAccount, deleteAccount, listAccounts, savingsFlagMap, splitWallet, unarchiveAccount } from '@/lib/accounts';
+import {
+  accountHasFunds,
+  archiveAccount,
+  deleteAccount,
+  listAccounts,
+  savingsFlagMap,
+  splitWallet,
+  unarchiveAccount,
+} from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
-import { guestAccountSlots } from '@/lib/guest';
 import { useCurrency } from '@/lib/currency';
-import { formatTransactionDescription, formatTransactionTitle, displayedTxAmount, listExpensesForAccount, transactionScreen } from '@/lib/expenses';
+import {
+  displayedTxAmount,
+  formatTransactionDescription,
+  formatTransactionTitle,
+  listExpensesForAccount,
+  transactionScreen,
+} from '@/lib/expenses';
+import { guestAccountSlots } from '@/lib/guest';
+import { useLanguage } from '@/lib/i18n';
+import { getUnreadInboxCount, subscribeInbox } from '@/lib/notificationInbox';
 import {
   authPictureUrl,
   ensureProfile,
@@ -42,9 +54,9 @@ import {
   resolveAvatarDisplayUrl,
 } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
-import type { Expense } from '@/types/expense';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
-import { useLanguage } from '@/lib/i18n';
+import type { Expense } from '@/types/expense';
 
 const PAGE_BG_DARK = '#0C0D11';
 const PAGE_BG_LIGHT = '#FFFFFF';
@@ -53,7 +65,7 @@ const PANEL_BG_LIGHT = '#F4F5F7';
 const CHIP_IDLE_DARK = '#2A2F3A';
 const CHIP_IDLE_LIGHT = '#E5E7EB';
 const ACCENT = '#FF5B3D';
-const HIDE_BALANCE_KEY = 'expense_tracker_hide_wallet_balance';
+const HIDE_BALANCE_KEY = 'wallex_hide_wallet_balance';
 
 const SUMMARY_ICON: Record<string, string> = {
   bank: '#E53935',
@@ -79,7 +91,9 @@ function formatHolderName(name: string) {
 function relativeShort(value: string) {
   try {
     const iso = value.includes('T') ? value : `${value}T12:00:00`;
-    const raw = formatDistanceToNow(parseISO(iso), { addSuffix: true });
+    const parsed = parseISO(iso);
+    if (Number.isNaN(parsed.getTime())) return value;
+    const raw = formatDistanceToNow(parsed, { addSuffix: true });
     return raw
       .replace(/^about /i, '')
       .replace(/^less than a minute ago$/i, 'just now')
@@ -103,6 +117,9 @@ type FilterKey = 'all' | Account['kind'] | 'savings' | 'archived';
 const FILTER_KEYS: FilterKey[] = ['all', 'bank', 'wallet', 'cash', 'custom', 'savings', 'archived'];
 
 export default function AccountsScreen() {
+  // Wallet hero is always vibrant coral orange -> crisp white status bar icons on focus.
+  useFocusedStatusBar('light');
+
   const scheme = useColorScheme();
   const colors = Colors[scheme];
   const isDark = scheme === 'dark';
@@ -121,7 +138,8 @@ export default function AccountsScreen() {
   const router = useRouter();
   const { user, isGuest } = useAuth();
   const { formatMoney, symbol } = useCurrency();
-  const cachedAccounts = cacheGet<Account[]>('accounts:true') ?? cacheGet<Account[]>('accounts:false');
+  const cachedAccounts =
+    cacheGet<Account[]>('accounts:true') ?? cacheGet<Account[]>('accounts:false');
   const [accounts, setAccounts] = useState<Account[]>(cachedAccounts ?? []);
   const [holderName, setHolderName] = useState('Card holder');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -135,23 +153,27 @@ export default function AccountsScreen() {
   const [activeIndex, setActiveIndex] = useState(0);
   const [activity, setActivity] = useState<Expense[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
+  const [activityTick, setActivityTick] = useState(0);
   const [hideBalance, setHideBalance] = useState(false);
+  const [hasUnread, setHasUnread] = useState(false);
+
+  const busyRef = useRef(false);
 
   const pageBg = isDark ? PAGE_BG_DARK : PAGE_BG_LIGHT;
   const panelBg = isDark ? PANEL_BG_DARK : PANEL_BG_LIGHT;
   const chipIdle = isDark ? CHIP_IDLE_DARK : CHIP_IDLE_LIGHT;
   const bodyInk = isDark ? '#F8FAFC' : '#1A1D26';
-  const bodyMuted = isDark ? '#94A3B8' : '#6B7280';
+  const bodyMuted = isDark ? '#94A3B8' : '#5C6378';
   const summaryCardBg = isDark ? PANEL_BG_DARK : '#FFFFFF';
   const summaryInk = isDark ? '#F8FAFC' : '#1A1D26';
-  const summaryMuted = isDark ? '#94A3B8' : '#8B90A0';
+  const summaryMuted = isDark ? '#94A3B8' : '#5C6378';
   const moveMoneyBg = isDark ? PANEL_BG_DARK : '#FFFFFF';
   const moveMoneyInk = isDark ? '#F8FAFC' : '#1A1D26';
   const filterIdleText = isDark ? '#FFFFFF' : '#1A1D26';
   const activityBorder = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
-  const incomeGreen = isDark ? '#4ADE80' : '#22A35A';
-  const expenseRed = isDark ? '#F87171' : '#E4564A';
-  const transferMuted = isDark ? '#94A3B8' : '#8B90A0';
+  const incomeGreen = isDark ? '#4ADE80' : '#15803D';
+  const expenseRed = isDark ? '#F87171' : '#DC2626';
+  const transferMuted = isDark ? '#94A3B8' : '#5C6378';
 
   const accountNames = useMemo(
     () => Object.fromEntries(accounts.map((a) => [a.id, a.name])),
@@ -165,6 +187,14 @@ export default function AccountsScreen() {
     });
   }, []);
 
+  useEffect(() => {
+    const refreshUnread = () => {
+      void getUnreadInboxCount().then((n) => setHasUnread(n > 0));
+    };
+    refreshUnread();
+    return subscribeInbox(refreshUnread);
+  }, []);
+
   const load = useCallback(async () => {
     try {
       setError(null);
@@ -173,6 +203,7 @@ export default function AccountsScreen() {
         user ? ensureProfile(user.id).catch(() => null) : Promise.resolve(null),
       ]);
       setAccounts(data);
+      setActivityTick((n) => n + 1);
       const raw =
         profile?.display_name?.trim() ||
         user?.user_metadata?.full_name?.trim?.() ||
@@ -182,8 +213,7 @@ export default function AccountsScreen() {
       setHolderName(formatHolderName(String(raw)));
       const avatarPath = profile?.avatar_path ?? null;
       const oauthPic = authPictureUrl(user?.user_metadata as Record<string, unknown>);
-      const instant =
-        (avatarPath ? peekCachedAvatarUrl(avatarPath) : null) || oauthPic;
+      const instant = (avatarPath ? peekCachedAvatarUrl(avatarPath) : null) || oauthPic;
       if (instant) setAvatarUrl(instant);
       void resolveAvatarDisplayUrl({
         avatarPath,
@@ -215,7 +245,7 @@ export default function AccountsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      void load();
     }, [load])
   );
 
@@ -248,31 +278,37 @@ export default function AccountsScreen() {
   }
 
   async function onArchive() {
-    if (!menuAccount) return;
+    if (!menuAccount || busyRef.current) return;
     if (accountHasFunds(menuAccount.balance)) {
       await promptTransferFundsFirst(menuAccount, 'archive');
       return;
     }
+    const target = menuAccount;
     const ok = await confirmAction(
       'Archive this account?',
-      'Archive hides an empty account from your active wallet. Transactions stay in history. You can restore it anytime from the Archived list on this screen.',
+      'Archive hides an empty account from your active wallet. Transactions stay in history. You can restore it anytime from the Archived filter.',
       { confirmLabel: 'Archive', cancelLabel: 'Cancel' }
     );
     if (!ok) return;
+    busyRef.current = true;
     setBusy(true);
     try {
-      await archiveAccount(menuAccount.id);
+      await archiveAccount(target.id);
       setMenuAccount(null);
       await load();
     } catch (err) {
-      setError(friendlyDbError(err));
+      const msg = friendlyDbError(err);
+      setError(msg);
+      showMessage('Could not archive', msg);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function onRestore() {
-    if (!menuAccount) return;
+    if (!menuAccount || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await unarchiveAccount(menuAccount.id);
@@ -280,18 +316,22 @@ export default function AccountsScreen() {
       setFilter('all');
       await load();
     } catch (err) {
-      setError(friendlyDbError(err));
+      const msg = friendlyDbError(err);
+      setError(msg);
+      showMessage('Could not restore', msg);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function onDelete() {
-    if (!menuAccount) return;
+    if (!menuAccount || busyRef.current) return;
     if (accountHasFunds(menuAccount.balance)) {
       await promptTransferFundsFirst(menuAccount, 'delete');
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     try {
       await deleteAccount(menuAccount.id, user?.id);
@@ -299,21 +339,18 @@ export default function AccountsScreen() {
       setMenuAccount(null);
       await load();
     } catch (err) {
-      setError(friendlyDbError(err));
+      const msg = friendlyDbError(err);
+      setError(msg);
+      showMessage('Could not delete', msg);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
-  const netWorth = splitWallet(accounts);
-  const archivedAccounts = useMemo(
-    () => accounts.filter((a) => a.is_archived),
-    [accounts]
-  );
-  const activeAccounts = useMemo(
-    () => accounts.filter((a) => !a.is_archived),
-    [accounts]
-  );
+  const netWorth = useMemo(() => splitWallet(accounts), [accounts]);
+  const archivedAccounts = useMemo(() => accounts.filter((a) => a.is_archived), [accounts]);
+  const activeAccounts = useMemo(() => accounts.filter((a) => !a.is_archived), [accounts]);
   const guestSlots = useMemo(
     () => (isGuest ? guestAccountSlots(activeAccounts) : null),
     [isGuest, activeAccounts]
@@ -335,11 +372,15 @@ export default function AccountsScreen() {
     [activeAccounts]
   );
 
+  // Reconcile summary buckets: include ALL active non-savings accounts (folding custom into Wallets)
+  // and surface Savings explicitly underneath when present so Total Balance always reconciles 100%.
   const kindTotals = useMemo(() => {
-    const map: Record<string, number> = { bank: 0, wallet: 0, cash: 0, custom: 0 };
+    const map = { bank: 0, wallet: 0, cash: 0 };
     for (const a of activeAccounts) {
       if (a.is_savings) continue;
-      map[a.kind] = (map[a.kind] ?? 0) + Number(a.balance);
+      if (a.kind === 'bank') map.bank += Number(a.balance) || 0;
+      else if (a.kind === 'cash') map.cash += Number(a.balance) || 0;
+      else map.wallet += Number(a.balance) || 0;
     }
     return map;
   }, [activeAccounts]);
@@ -381,7 +422,6 @@ export default function AccountsScreen() {
     }
   }, [filtered.length, activeIndex]);
 
-  // Load recent activity for the focused card
   useEffect(() => {
     if (!activeAccount) {
       setActivity([]);
@@ -408,7 +448,7 @@ export default function AccountsScreen() {
     return () => {
       alive = false;
     };
-  }, [activeAccount?.id]);
+  }, [activeAccount?.id, activityTick]);
 
   function onFilterChange(next: FilterKey) {
     setFilter(next);
@@ -422,16 +462,24 @@ export default function AccountsScreen() {
 
   if (loading) return <LoadingView />;
 
-  const kindColumns: { key: string; label: string; icon: 'university' | 'credit-card' | 'money'; value: number }[] = [
-    { key: 'bank', label: t('wallet.summary.banks'), icon: 'university', value: kindTotals.bank ?? 0 },
-    { key: 'wallet', label: t('wallet.summary.wallets'), icon: 'credit-card', value: kindTotals.wallet ?? 0 },
-    { key: 'cash', label: t('wallet.summary.cash'), icon: 'money', value: kindTotals.cash ?? 0 },
+  const kindColumns: {
+    key: string;
+    label: string;
+    icon: 'university' | 'credit-card' | 'money';
+    value: number;
+  }[] = [
+    { key: 'bank', label: t('wallet.summary.banks'), icon: 'university', value: kindTotals.bank },
+    {
+      key: 'wallet',
+      label: t('wallet.summary.wallets'),
+      icon: 'credit-card',
+      value: kindTotals.wallet,
+    },
+    { key: 'cash', label: t('wallet.summary.cash'), icon: 'money', value: kindTotals.cash },
   ];
 
   return (
     <View style={[styles.container, { backgroundColor: pageBg }]}>
-      <StatusBar style="light" />
-      {/* Orange translucent strips — same in light and dark */}
       <WalletDarkAtmosphere height={900} />
       <ScrollView
         style={styles.scroll}
@@ -441,7 +489,7 @@ export default function AccountsScreen() {
             refreshing={refreshing}
             onRefresh={() => {
               setRefreshing(true);
-              load();
+              void load();
             }}
             tintColor="#fff"
           />
@@ -462,6 +510,7 @@ export default function AccountsScreen() {
                   accessibilityLabel="Notifications"
                   style={styles.bellBtn}>
                   <FontAwesome name="bell-o" size={16} color="#fff" />
+                  {hasUnread ? <View style={styles.bellDot} /> : null}
                 </Pressable>
                 <Pressable
                   onPress={() => router.push('/profile')}
@@ -500,7 +549,7 @@ export default function AccountsScreen() {
                     hidden={hideBalance}
                   />
                   <Pressable
-                    onPress={toggleHideBalance}
+                    onPress={() => void toggleHideBalance()}
                     hitSlop={10}
                     accessibilityRole="button"
                     accessibilityLabel={
@@ -523,28 +572,62 @@ export default function AccountsScreen() {
         </View>
 
         <View style={styles.body}>
-          <View style={[styles.summaryCard, { backgroundColor: summaryCardBg }]}>
-            {kindColumns.map((col, index) => (
-              <View key={col.key} style={styles.summaryColWrap}>
-                {index > 0 ? (
-                  <View
-                    style={[
-                      styles.summarySep,
-                      { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)' },
-                    ]}
-                  />
-                ) : null}
-                <View style={styles.summaryInner}>
-                  <FontAwesome
-                    name={col.icon}
-                    size={16}
-                    color={SUMMARY_ICON[col.key] ?? ACCENT}
-                  />
-                  <Text style={[styles.summaryLabel, { color: summaryMuted }]}>{col.label}</Text>
-                  <MoneyFigure amount={col.value} symbol={symbol} color={summaryInk} size={15} />
+          <View style={[styles.summaryCardWrap, { backgroundColor: summaryCardBg }]}>
+            <View style={styles.summaryCard}>
+              {kindColumns.map((col, index) => (
+                <View key={col.key} style={styles.summaryColWrap}>
+                  {index > 0 ? (
+                    <View
+                      style={[
+                        styles.summarySep,
+                        {
+                          backgroundColor: isDark
+                            ? 'rgba(255,255,255,0.08)'
+                            : 'rgba(0,0,0,0.08)',
+                        },
+                      ]}
+                    />
+                  ) : null}
+                  <View style={styles.summaryInner}>
+                    <FontAwesome
+                      name={col.icon}
+                      size={16}
+                      color={SUMMARY_ICON[col.key] ?? ACCENT}
+                    />
+                    <Text style={[styles.summaryLabel, { color: summaryMuted }]}>{col.label}</Text>
+                    <MoneyFigure
+                      amount={col.value}
+                      symbol={symbol}
+                      color={summaryInk}
+                      size={15}
+                      hidden={hideBalance}
+                    />
+                  </View>
                 </View>
-              </View>
-            ))}
+              ))}
+            </View>
+            {netWorth.hasSavings ? (
+              <Pressable
+                onPress={() => onFilterChange('savings')}
+                style={[
+                  styles.savingsFoot,
+                  {
+                    borderTopColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)',
+                  },
+                ]}>
+                <FontAwesome name="shield" size={12} color={ACCENT} />
+                <Text style={{ color: summaryMuted, fontSize: 12, fontWeight: '600', flex: 1 }}>
+                  Savings accounts included in total
+                </Text>
+                <MoneyFigure
+                  amount={netWorth.savings}
+                  symbol={symbol}
+                  color={summaryInk}
+                  size={13}
+                  hidden={hideBalance}
+                />
+              </Pressable>
+            ) : null}
           </View>
 
           <View style={styles.actionRow}>
@@ -687,19 +770,20 @@ export default function AccountsScreen() {
                         activity.map((tx, index) => {
                           const isIncome = tx.type === 'income';
                           const isTransfer = tx.type === 'transfer';
-                          const moneyIn = isIncome || isLoanMoneyInCategory(tx.category);
+                          const transferIn =
+                            isTransfer && tx.to_account_id === activeAccount.id;
+                          const transferOut =
+                            isTransfer && tx.account_id === activeAccount.id;
+                          const moneyIn = isIncome || isLoanMoneyInCategory(tx.category) || transferIn;
                           const catColor = getCategoryColor(tx.category);
                           const open = transactionScreen(tx);
                           const when = relativeShort(tx.created_at || tx.spent_at);
                           const title = formatTransactionTitle(tx, accountNames, savingsIds);
-                          const fromName = tx.account_id ? accountNames[tx.account_id] : null;
-                          const toName = tx.to_account_id ? accountNames[tx.to_account_id] : null;
-                          const accountLabel =
-                            (activeAccount && accountNames[activeAccount.id]) ||
-                            activeAccount?.name ||
-                            fromName ||
-                            'Account';
                           const subtitle = formatTransactionDescription(tx, accountNames, savingsIds);
+                          const rowAmount =
+                            transferOut && (Number(tx.fee_amount) || 0) > 0
+                              ? (Number(tx.amount) || 0) + (Number(tx.fee_amount) || 0)
+                              : displayedTxAmount(tx);
                           return (
                             <Pressable
                               key={tx.id}
@@ -736,13 +820,23 @@ export default function AccountsScreen() {
                               </View>
                               <View style={styles.activityRight}>
                                 <MoneyFigure
-                                  amount={displayedTxAmount(tx)}
+                                  amount={rowAmount}
                                   symbol={symbol}
                                   color={
-                                    isTransfer ? transferMuted : moneyIn ? incomeGreen : expenseRed
+                                    isTransfer && !transferIn && !transferOut
+                                      ? transferMuted
+                                      : moneyIn
+                                        ? incomeGreen
+                                        : expenseRed
                                   }
                                   size={14}
-                                  prefix={isTransfer ? '' : moneyIn ? '+ ' : '- '}
+                                  prefix={
+                                    isTransfer && !transferIn && !transferOut
+                                      ? ''
+                                      : moneyIn
+                                        ? '+ '
+                                        : '- '
+                                  }
                                 />
                                 <Text style={[styles.activityWhen, { color: bodyMuted }]}>
                                   {when}
@@ -764,6 +858,8 @@ export default function AccountsScreen() {
       <Modal
         visible={menuAccount != null}
         transparent
+        statusBarTranslucent
+        navigationBarTranslucent
         animationType="slide"
         onRequestClose={() => {
           setConfirmDelete(false);
@@ -786,10 +882,20 @@ export default function AccountsScreen() {
                 paddingBottom: Math.max(insets.bottom, 16) + 8,
               },
             ]}>
-            <View style={styles.sheetHandle} />
+            <View
+              style={[
+                styles.sheetHandle,
+                { backgroundColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.16)' },
+              ]}
+            />
             {menuAccount ? (
               <View style={styles.sheetHeader}>
-                <AccountIcon name={menuAccount.name} kind={menuAccount.kind} size={48} iconPath={menuAccount.icon_path} />
+                <AccountIcon
+                  name={menuAccount.name}
+                  kind={menuAccount.kind}
+                  size={48}
+                  iconPath={menuAccount.icon_path}
+                />
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.sheetTitle, { color: colors.text }]} numberOfLines={1}>
                     {menuAccount.name}
@@ -838,15 +944,17 @@ export default function AccountsScreen() {
                 ) : null}
                 {menuAccount?.is_archived ? (
                   <Pressable
-                    onPress={onRestore}
+                    onPress={() => void onRestore()}
                     disabled={busy}
                     style={[styles.sheetRow, { borderColor: colors.border }]}>
                     <FontAwesome name="undo" size={16} color={colors.text} />
-                    <Text style={[styles.sheetRowText, { color: colors.text }]}>Restore account</Text>
+                    <Text style={[styles.sheetRowText, { color: colors.text }]}>
+                      Restore account
+                    </Text>
                   </Pressable>
                 ) : (
                   <Pressable
-                    onPress={onArchive}
+                    onPress={() => void onArchive()}
                     disabled={busy}
                     style={[styles.sheetRow, { borderColor: colors.border }]}>
                     <FontAwesome name="archive" size={16} color={colors.text} />
@@ -890,7 +998,7 @@ export default function AccountsScreen() {
                 <PrimaryButton
                   label={busy ? 'Deleting…' : 'Yes, delete'}
                   variant="danger"
-                  onPress={onDelete}
+                  onPress={() => void onDelete()}
                   loading={busy}
                 />
                 <View style={{ height: 10 }} />
@@ -944,6 +1052,17 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  bellDot: {
+    position: 'absolute',
+    top: 7,
+    right: 8,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: ACCENT,
   },
   avatarBtn: {
     width: 36,
@@ -1003,18 +1122,29 @@ const styles = StyleSheet.create({
     textAlign: 'right',
   },
   body: { marginTop: -44, paddingHorizontal: 16, zIndex: 3 },
-  summaryCard: {
+  summaryCardWrap: {
     borderRadius: 22,
-    paddingVertical: 18,
-    paddingHorizontal: 6,
-    flexDirection: 'row',
-    alignItems: 'stretch',
     marginBottom: 14,
+    overflow: 'hidden',
     elevation: 6,
     shadowColor: '#000',
     shadowOpacity: 0.2,
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 6 },
+  },
+  summaryCard: {
+    paddingVertical: 18,
+    paddingHorizontal: 6,
+    flexDirection: 'row',
+    alignItems: 'stretch',
+  },
+  savingsFoot: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   summaryColWrap: {
     flex: 1,
@@ -1192,7 +1322,6 @@ const styles = StyleSheet.create({
     width: 42,
     height: 4,
     borderRadius: 999,
-    backgroundColor: 'rgba(0,0,0,0.15)',
     marginBottom: 14,
   },
   sheetHeader: {

@@ -11,7 +11,14 @@ type Props = {
   prefix?: string;
 };
 
-/** Same money typeface + weight as Home (medium, not ultra-bold). */
+function formatCurrencyUnit(symbol: string): string {
+  const s = symbol.trim();
+  // Only append a period for the "Rs" abbreviation — never produce "$.", "€.", "£.", or "AED."
+  if (/^rs$/i.test(s)) return `${s}.`;
+  return s;
+}
+
+/** Same money typeface + weight as Home (medium, crisp tabular feel). */
 export function MoneyFigure({ amount, symbol, color, size, hidden, prefix = '' }: Props) {
   if (hidden) {
     return (
@@ -26,13 +33,15 @@ export function MoneyFigure({ amount, symbol, color, size, hidden, prefix = '' }
       </Text>
     );
   }
-  const value = Number.isFinite(amount) ? amount : 0;
+  const raw = Number.isFinite(amount) ? amount : 0;
+  // Normalize -0 / sub-cent negative zero so we never display "-Rs. 0".
+  const value = Math.abs(raw) < 0.005 ? 0 : raw;
   const formatted = Math.abs(value).toLocaleString(undefined, {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   });
   const sign = value < 0 ? '-' : '';
-  const unit = symbol.endsWith('.') ? symbol : `${symbol}.`;
+  const unit = formatCurrencyUnit(symbol);
   return (
     <Text
       style={resolveAppTextStyle({
@@ -41,7 +50,8 @@ export function MoneyFigure({ amount, symbol, color, size, hidden, prefix = '' }
         letterSpacing: 0.15,
       })}
       numberOfLines={1}
-      adjustsFontSizeToFit>
+      adjustsFontSizeToFit
+      minimumFontScale={0.65}>
       <Text
         style={resolveAppTextStyle({
           fontSize: size * 0.56,

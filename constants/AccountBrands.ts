@@ -16,8 +16,7 @@ export type AccountBrand = {
 };
 
 /**
- * Brand marks for Pakistani banks & wallets.
- * Official logos where the user supplied them; Cash Wallet uses an original mark.
+ * Brand marks for Pakistani banks & wallets + popular digital wallets.
  */
 export const ACCOUNT_BRANDS: AccountBrand[] = [
   {
@@ -28,6 +27,14 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     bg: '#FF6B5B',
     fg: '#FFFFFF',
     logo: require('../assets/images/banks/cash-wallet.webp'),
+  },
+  {
+    keys: ['cash app', 'cashapp'],
+    label: 'Cash App',
+    short: 'CA',
+    kind: 'wallet',
+    bg: '#00D632',
+    fg: '#FFFFFF',
   },
   {
     keys: ['jazzcash', 'jazz cash'],
@@ -66,6 +73,46 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     logo: require('../assets/images/banks/nayapay.webp'),
   },
   {
+    keys: ['zindigi'],
+    label: 'Zindigi',
+    short: 'ZN',
+    kind: 'wallet',
+    bg: '#0B5ED7',
+    fg: '#FFFFFF',
+  },
+  {
+    keys: ['konnect', 'konnect by hbl', 'hbl konnect'],
+    label: 'Konnect by HBL',
+    short: 'KN',
+    kind: 'wallet',
+    bg: '#00A58E',
+    fg: '#FFFFFF',
+  },
+  {
+    keys: ['upaisa', 'u paisa'],
+    label: 'UPaisa',
+    short: 'UP',
+    kind: 'wallet',
+    bg: '#F97316',
+    fg: '#FFFFFF',
+  },
+  {
+    keys: ['wise', 'transferwise'],
+    label: 'Wise',
+    short: 'WS',
+    kind: 'wallet',
+    bg: '#163300',
+    fg: '#9FE870',
+  },
+  {
+    keys: ['payoneer'],
+    label: 'Payoneer',
+    short: 'PY',
+    kind: 'wallet',
+    bg: '#FF4800',
+    fg: '#FFFFFF',
+  },
+  {
     keys: ['hbl', 'habib bank'],
     label: 'HBL',
     short: 'HBL',
@@ -84,7 +131,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     logo: require('../assets/images/banks/ubl.webp'),
   },
   {
-    keys: ['mcb'],
+    keys: ['mcb', 'mcb live'],
     label: 'MCB',
     short: 'MCB',
     kind: 'bank',
@@ -93,7 +140,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     logo: require('../assets/images/banks/mcb.webp'),
   },
   {
-    keys: ['allied bank', 'allied', 'abl'],
+    keys: ['allied bank', 'allied', 'abl', 'myabl'],
     label: 'Allied Bank',
     short: 'ABL',
     kind: 'bank',
@@ -111,7 +158,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     logo: require('../assets/images/banks/meezan.webp'),
   },
   {
-    keys: ['bank alfalah', 'alfalah'],
+    keys: ['bank alfalah', 'alfalah', 'alfa'],
     label: 'Bank Alfalah',
     short: 'BAFL',
     kind: 'bank',
@@ -129,7 +176,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     logo: require('../assets/images/banks/habibmetro.webp'),
   },
   {
-    keys: ['bank of punjab', 'bop'],
+    keys: ['bank of punjab', 'bop', 'digibop'],
     label: 'Bank of Punjab',
     short: 'BOP',
     kind: 'bank',
@@ -156,7 +203,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
     logo: require('../assets/images/banks/faysal.webp'),
   },
   {
-    keys: ['askari bank', 'askari'],
+    keys: ['askari bank', 'askari', 'akbl'],
     label: 'Askari Bank',
     short: 'AKBL',
     kind: 'bank',
@@ -239,7 +286,7 @@ export const ACCOUNT_BRANDS: AccountBrand[] = [
 ];
 
 const KIND_FALLBACK: Record<AccountKind, { bg: string; fg: string; short: string }> = {
-  cash: { bg: '#FF6B5B', fg: '#FFFFFF', short: '₹' },
+  cash: { bg: '#FF6B5B', fg: '#FFFFFF', short: 'CW' },
   wallet: { bg: '#2563EB', fg: '#FFFFFF', short: 'W' },
   bank: { bg: '#0F766E', fg: '#FFFFFF', short: 'B' },
   custom: { bg: '#64748B', fg: '#FFFFFF', short: '?' },
@@ -249,7 +296,7 @@ function normalize(name: string) {
   return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-/** Prefer exact / longer keys so "JazzCash" is not stolen by "cash", etc. */
+/** Prefer exact / longer keys so "Cash App" or "JazzCash" is never stolen by "cash". */
 function keyHits(normalizedName: string, key: string): boolean {
   if (normalizedName === key) return true;
   if (key.length >= 5 && normalizedName.includes(key)) return true;

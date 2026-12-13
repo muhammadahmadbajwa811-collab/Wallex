@@ -1,15 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <!--
-    Do NOT declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS here.
-    That permission + NotificationListener is a common Play Protect / malware signal
-    for sideloaded APKs. Battery settings are opened via the system settings UI instead.
+    Do NOT declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS or QUERY_ALL_PACKAGES here.
+    Both permissions combined with NotificationListener are common Play Protect signals
+    for sideloaded APKs. Battery/autostart screens and known banking packages are declared
+    via explicit <queries> entries instead.
   -->
 
-  <!--
-    Android 11+ package visibility: allow resolveActivity for OEM battery / autostart
-    screens without QUERY_ALL_PACKAGES (blocked for Play Protect hygiene).
-  -->
   <queries>
+    <!-- OEM battery & autostart settings screens -->
     <package android:name="com.miui.securitycenter" />
     <package android:name="com.miui.powerkeeper" />
     <package android:name="com.huawei.systemmanager" />
@@ -29,6 +27,72 @@
     <package android:name="com.transsion.phonemanager" />
     <package android:name="com.itel.safecenter" />
     <package android:name="com.asus.mobilemanager" />
+
+    <!-- Verified Pakistani banks & digital wallets (for installed-app detection) -->
+    <package android:name="com.techlogix.mobilinkcustomer" />
+    <package android:name="com.ibm.jazzcashbiz" />
+    <package android:name="com.techvista.jazzcash" />
+    <package android:name="pk.com.telenor.phoenix" />
+    <package android:name="pk.com.telenor.easypaisa" />
+    <package android:name="com.sadapay.app" />
+    <package android:name="com.sadapay.android" />
+    <package android:name="com.nayapay.app" />
+    <package android:name="com.jsbl.zindigi" />
+    <package android:name="com.hbl.konnect" />
+    <package android:name="com.hbl.konnect.agent" />
+    <package android:name="com.upaisa.android" />
+    <package android:name="pk.com.ufone.upaisa" />
+    <package android:name="pk.upaisa.com" />
+    <package android:name="com.hbl.android.hblmobilebanking" />
+    <package android:name="com.hbl.mobile" />
+    <package android:name="com.konasl.hblmobile" />
+    <package android:name="com.hbl.android.hblmobile" />
+    <package android:name="app.com.brd" />
+    <package android:name="com.ubl.digital" />
+    <package android:name="com.ubl.digital.app" />
+    <package android:name="com.mcb.mcblive" />
+    <package android:name="com.mcb.android" />
+    <package android:name="com.ofss.digx.mobile.android.allied" />
+    <package android:name="com.abl.myabl" />
+    <package android:name="com.abl.mobilebanking" />
+    <package android:name="com.ofss.fcdb.mobile.android.phone.meezan" />
+    <package android:name="com.ofss.fcdb.mobile.android.phone.meezan.launcher" />
+    <package android:name="com.meezanbank.app" />
+    <package android:name="com.meezan.mbanking" />
+    <package android:name="org.meezan.android" />
+    <package android:name="com.base.bankalfalah" />
+    <package android:name="com.bankalfalah.alfa" />
+    <package android:name="com.habibmetro.insta" />
+    <package android:name="com.habibmetro.mobile" />
+    <package android:name="com.bop.digibop" />
+    <package android:name="com.bop.mobile" />
+    <package android:name="com.paysys.nbpdigital" />
+    <package android:name="com.nbp.mobilebanking" />
+    <package android:name="com.nbp.mobile" />
+    <package android:name="com.avanza.ambitwizfbl" />
+    <package android:name="com.ibl.faysalbank" />
+    <package android:name="com.faysalbank.android" />
+    <package android:name="com.askari.gb.askariapp" />
+    <package android:name="com.akbl.digital" />
+    <package android:name="com.askaribank.mobile" />
+    <package android:name="com.sc.mobile.pk" />
+    <package android:name="com.scb.breezemobile" />
+    <package android:name="com.p3.soneridigital" />
+    <package android:name="com.soneri.digital" />
+    <package android:name="com.soneribank.mobile" />
+    <package android:name="com.jsbl.jsmobile" />
+    <package android:name="com.jsbl.mobile" />
+    <package android:name="com.dibp.mobilebanking" />
+    <package android:name="com.dib.mobilebanking" />
+    <package android:name="com.dibpak.mobile" />
+    <package android:name="com.bankislami.mobileapp" />
+    <package android:name="com.bankislami.mobile" />
+    <package android:name="com.bankmakramah.mobile" />
+    <package android:name="com.summitbank.mobile" />
+    <package android:name="com.fwbl.mobile" />
+    <package android:name="com.albaraka.pk.digital" />
+    <package android:name="com.albaraka.mobile" />
+
     <intent>
       <action android:name="android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS" />
     </intent>
@@ -48,17 +112,17 @@
     <service
       android:name="expo.modules.bankcapture.TransactionNotificationListener"
       android:exported="false"
-      android:label="Expense Tracker transaction capture"
+      android:label="Wallex transaction capture"
       android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
       <intent-filter>
         <action android:name="android.service.notification.NotificationListenerService" />
       </intent-filter>
       <meta-data
         android:name="android.service.notification.default_filter_types"
-        android:value="alerting|conversations" />
+        android:value="alerting|conversations|silent" />
       <meta-data
         android:name="android.service.notification.disabled_filter_types"
-        android:value="ongoing|silent" />
+        android:value="ongoing" />
     </service>
   </application>
 </manifest>

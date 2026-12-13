@@ -1,4 +1,4 @@
-# Expense Tracker
+# Wallex
 
 Cross-platform personal finance app built with **Expo (SDK 57)**, **Expo Router**, and **Supabase**.
 
@@ -62,7 +62,7 @@ npm install
 3. **Project Settings → API** → copy Project URL and anon key
 4. **Authentication → Attack Protection** → enable **Leaked password protection**
 4. Auth → Email: enable Email (for easy testing, turn off “Confirm email”)
-5. **Google sign-in (optional):** see `.env.example` — enable Google in Supabase Auth Providers, create a Google Cloud **Web** OAuth client, and add redirect URLs including `https://YOUR_PROJECT_REF.supabase.co/auth/v1/callback` and `expensetracker://auth/callback`
+5. **Google sign-in (optional):** see `.env.example` — enable Google in Supabase Auth Providers, create a Google Cloud **Web** OAuth client, and add redirect URLs including `https://YOUR_PROJECT_REF.supabase.co/auth/v1/callback` and `wallex://auth/callback`
 
 ### 3. Environment
 

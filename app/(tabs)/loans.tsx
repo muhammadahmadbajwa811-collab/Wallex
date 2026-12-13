@@ -2,7 +2,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { format } from 'date-fns';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image,
   Platform,
@@ -15,13 +15,13 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { EmptyState, ErrorText, LoadingView, PrimaryButton } from '@/components/ui';
 import { GuestLocked } from '@/components/GuestLocked';
 import { MoneyFigure } from '@/components/MoneyFigure';
 import { SlideUpView } from '@/components/Motion';
+import { EmptyState, ErrorText, LoadingView, PrimaryButton } from '@/components/ui';
+import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { APP_FONT_FAMILY } from '@/constants/Typography';
-import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
 import { useLanguage } from '@/lib/i18n';
@@ -36,6 +36,7 @@ import {
 } from '@/lib/loans';
 import { ensureProfile, friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import { showMessage } from '@/lib/uiFeedback';
 import type { Loan } from '@/types/expense';
 
@@ -44,7 +45,6 @@ const LOANS_HEADER_DARK = require('../../assets/images/loans-header-dark.webp');
 
 type Section = 'lent' | 'borrowed' | 'history';
 
-/** Exact tokens from the Loans mock */
 const C = {
   page: '#FFF9F5',
   title: '#E64A19',
@@ -52,7 +52,7 @@ const C = {
   brand: '#FF5B3D',
   brandDeep: '#FF4E3D',
   ink: '#1A1A1A',
-  muted: '#9A908C',
+  muted: '#5C6378',
   overdue: '#E53935',
   card: '#FFFFFF',
   split: '#FFF5F0',
@@ -64,7 +64,6 @@ const C = {
 };
 
 function fw(weight: '400' | '500' | '600' | '700' | '800') {
-  // Android often only distinguishes regular vs bold — keep numeric for iOS/web.
   if (Platform.OS === 'android' && (weight === '700' || weight === '800')) {
     return 'bold' as const;
   }
@@ -111,8 +110,10 @@ function loanMeta(
 
 export default function LoansScreen() {
   const scheme = useColorScheme();
-  const colors = Colors[scheme];
   const isLight = scheme === 'light';
+  useFocusedStatusBar(isLight ? 'dark' : 'light');
+
+  const colors = Colors[scheme];
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { formatMoney, currency, symbol } = useCurrency();
@@ -126,13 +127,15 @@ export default function LoansScreen() {
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
+  const exportingRef = useRef(false);
+
   const pageBg = isLight ? C.page : colors.background;
   const cardBg = isLight ? C.card : colors.card;
   const ink = isLight ? C.ink : colors.text;
   const muted = isLight ? C.muted : colors.textMuted;
 
   const load = useCallback(async () => {
-    if (isGuest) {
+    if (isGuest || !user) {
       setLoading(false);
       setRefreshing(false);
       return;
@@ -146,15 +149,22 @@ export default function LoansScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [isGuest]);
+  }, [isGuest, user]);
+
+  useEffect(() => {
+    setLoans([]);
+    setError(null);
+    setLoading(!isGuest);
+    if (user && !isGuest) void load();
+  }, [user?.id, isGuest]);
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      void load();
     }, [load])
   );
 
-  const totals = loanTotals(loans);
+  const totals = useMemo(() => loanTotals(loans), [loans]);
   const filtered = useMemo(() => {
     const rows =
       section === 'history'
@@ -172,7 +182,8 @@ export default function LoansScreen() {
   }
 
   async function onExportPdf() {
-    if (exporting) return;
+    if (exportingRef.current) return;
+    exportingRef.current = true;
     setExporting(true);
     try {
       const [profile, payments] = await Promise.all([
@@ -187,12 +198,13 @@ export default function LoansScreen() {
         email: user?.email,
         periodLabel: `${loans.length} loan${loans.length === 1 ? '' : 's'}`,
         currencyCode: currency,
-        filename: `Expense-Tracker-Loans-${format(new Date(), 'd-MMM-yyyy')}.pdf`,
+        filename: `Wallex-Loans-${format(new Date(), 'd-MMM-yyyy')}.pdf`,
         docTitle: 'Loans statement',
       });
     } catch (err) {
       showMessage('Could not export', friendlyDbError(err));
     } finally {
+      exportingRef.current = false;
       setExporting(false);
     }
   }
@@ -203,7 +215,6 @@ export default function LoansScreen() {
   if (loading) return <LoadingView />;
 
   const topPad = Math.max(insets.top, 10);
-  // Banner is a wide dune illustration — tall enough for status bar + title + dune peek under the card.
   const heroH = 188 + topPad;
   const subtitle =
     openCount === 0
@@ -220,12 +231,12 @@ export default function LoansScreen() {
             refreshing={refreshing}
             onRefresh={() => {
               setRefreshing(true);
-              load();
+              void load();
             }}
             tintColor={C.brand}
           />
         }>
-        {/* —— Header banner (provided WebP) —— */}
+        {/* —— Header banner —— */}
         <View style={{ height: heroH, overflow: 'hidden', backgroundColor: pageBg }}>
           <Image
             source={isLight ? LOANS_HEADER_LIGHT : LOANS_HEADER_DARK}
@@ -233,20 +244,27 @@ export default function LoansScreen() {
             resizeMode="cover"
           />
 
-          <View style={[styles.headerRow, { paddingTop: topPad + 4 }]}>
+          <View style={[styles.headerRow, { paddingTop: topPad + 6 }]}>
             <View style={{ flex: 1, paddingRight: 10 }}>
               <Text style={[styles.title, !isLight && { color: '#FF8A65' }]}>
                 {t('loans.title')}
               </Text>
-              <Text style={[styles.subtitle, !isLight && { color: 'rgba(255,200,180,0.75)' }]}>
+              <Text style={[styles.subtitle, !isLight && { color: 'rgba(255,210,192,0.82)' }]}>
                 {subtitle}
               </Text>
             </View>
             <Pressable
               onPress={() => void onExportPdf()}
+              disabled={exporting}
               accessibilityRole="button"
               accessibilityLabel="Download loans PDF"
-              style={styles.docBtn}>
+              style={[
+                styles.docBtn,
+                {
+                  backgroundColor: isLight ? '#FFFFFF' : 'rgba(26,30,46,0.92)',
+                  borderColor: isLight ? 'rgba(230,74,25,0.12)' : 'rgba(255,255,255,0.12)',
+                },
+              ]}>
               <FontAwesome
                 name={exporting ? 'spinner' : 'file-text-o'}
                 size={16}
@@ -264,13 +282,17 @@ export default function LoansScreen() {
               <MoneyFigure
                 amount={totals.net}
                 symbol={symbol}
-                color={totals.net < 0 ? C.overdue : C.brand}
+                color={totals.net < 0 ? colors.danger : C.brand}
                 size={32}
               />
             </View>
 
             <View style={styles.splitRow}>
-              <View style={[styles.splitCard, { backgroundColor: isLight ? C.split : colors.backgroundAlt }]}>
+              <View
+                style={[
+                  styles.splitCard,
+                  { backgroundColor: isLight ? C.split : colors.backgroundAlt },
+                ]}>
                 <View style={styles.arrowCircle}>
                   <FontAwesome name="arrow-up" size={11} color="#FFFFFF" />
                 </View>
@@ -278,16 +300,15 @@ export default function LoansScreen() {
                   <Text style={[styles.splitLabel, { color: muted }]} numberOfLines={1}>
                     {t('loans.owedToMe')}
                   </Text>
-                  <MoneyFigure
-                    amount={totals.owedToMe}
-                    symbol={symbol}
-                    color={ink}
-                    size={15}
-                  />
+                  <MoneyFigure amount={totals.owedToMe} symbol={symbol} color={ink} size={15} />
                 </View>
               </View>
 
-              <View style={[styles.splitCard, { backgroundColor: isLight ? C.split : colors.backgroundAlt }]}>
+              <View
+                style={[
+                  styles.splitCard,
+                  { backgroundColor: isLight ? C.split : colors.backgroundAlt },
+                ]}>
                 <View style={styles.arrowCircle}>
                   <FontAwesome name="arrow-down" size={11} color="#FFFFFF" />
                 </View>
@@ -427,7 +448,7 @@ export default function LoansScreen() {
                               color={C.brand}
                               size={15}
                             />
-                            <Text style={styles.chevron}>›</Text>
+                            <Text style={[styles.chevron, { color: muted }]}>›</Text>
                           </View>
                         </View>
 
@@ -436,7 +457,9 @@ export default function LoansScreen() {
                           {meta.overdueText ? (
                             <>
                               {' | '}
-                              <Text style={styles.overdue}>{meta.overdueText}</Text>
+                              <Text style={[styles.overdue, { color: colors.danger }]}>
+                                {meta.overdueText}
+                              </Text>
                             </>
                           ) : null}
                         </Text>
@@ -453,7 +476,7 @@ export default function LoansScreen() {
                         <Text
                           style={[
                             styles.pillEdit,
-                            { color: isLight ? C.editText : muted },
+                            { color: isLight ? C.editText : colors.text },
                           ]}>
                           {section === 'history' ? 'View' : 'Edit'}
                         </Text>
@@ -461,8 +484,21 @@ export default function LoansScreen() {
                       {section !== 'history' ? (
                         <Pressable
                           onPress={() => onCollectOrPay(loan)}
-                          style={[styles.pill, { backgroundColor: C.receivedBg }]}>
-                          <Text style={styles.pillReceived}>
+                          style={[
+                            styles.pill,
+                            {
+                              backgroundColor: isLight
+                                ? C.receivedBg
+                                : 'rgba(255, 91, 61, 0.22)',
+                              borderWidth: isLight ? 0 : StyleSheet.hairlineWidth,
+                              borderColor: isLight ? 'transparent' : 'rgba(255, 138, 101, 0.4)',
+                            },
+                          ]}>
+                          <Text
+                            style={[
+                              styles.pillReceived,
+                              { color: isLight ? C.brand : '#FF9472' },
+                            ]}>
                             {loan.direction === 'lent' ? 'Received' : 'Pay'}
                           </Text>
                         </Pressable>
@@ -481,21 +517,17 @@ export default function LoansScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-
   headerBanner: {
     ...StyleSheet.absoluteFill,
     width: '100%',
     height: '100%',
   },
-
   headerRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     paddingHorizontal: 20,
     zIndex: 2,
   },
-
-  /** Mock: ~36–38 / ExtraBold deep orange */
   title: {
     fontFamily: APP_FONT_FAMILY,
     fontSize: 36,
@@ -504,7 +536,6 @@ const styles = StyleSheet.create({
     color: C.title,
     letterSpacing: -0.7,
   },
-  /** Mock: ~14 / Medium muted */
   subtitle: {
     fontFamily: APP_FONT_FAMILY,
     fontSize: 14,
@@ -513,16 +544,13 @@ const styles = StyleSheet.create({
     color: C.subtitle,
     marginTop: 2,
   },
-
   docBtn: {
     width: 40,
     height: 40,
     borderRadius: 12,
-    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(230,74,25,0.12)',
     ...Platform.select({
       ios: {
         shadowColor: '#E64A19',
@@ -533,12 +561,10 @@ const styles = StyleSheet.create({
       android: { elevation: 2 },
     }),
   },
-
   sheet: {
     paddingHorizontal: 16,
     marginTop: -56,
   },
-
   netCard: {
     borderRadius: 28,
     paddingHorizontal: 18,
@@ -554,14 +580,12 @@ const styles = StyleSheet.create({
       android: { elevation: 8 },
     }),
   },
-  /** Mock: ~13 / Medium grey */
   netLabel: {
     fontFamily: APP_FONT_FAMILY,
     fontSize: 13,
     lineHeight: 16,
     fontWeight: fw('500'),
   },
-
   splitRow: {
     flexDirection: 'row',
     gap: 10,
@@ -576,7 +600,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 10,
   },
-  /** Orange fill + white arrow (matches mock) */
   arrowCircle: {
     width: 28,
     height: 28,
@@ -585,14 +608,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  /** ~11 / Medium */
   splitLabel: {
     fontFamily: APP_FONT_FAMILY,
     fontSize: 11,
     lineHeight: 14,
     fontWeight: fw('500'),
   },
-
   addBtn: {
     height: 52,
     borderRadius: 999,
@@ -608,7 +629,6 @@ const styles = StyleSheet.create({
       android: { elevation: 5 },
     }),
   },
-  /** ~15–16 / Bold white */
   addBtnLabel: {
     fontFamily: APP_FONT_FAMILY,
     color: '#FFFFFF',
@@ -616,7 +636,6 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     fontWeight: fw('700'),
   },
-
   tabsRow: {
     flexDirection: 'row',
     gap: 8,
@@ -645,20 +664,17 @@ const styles = StyleSheet.create({
   tabOff: {
     borderWidth: 1,
   },
-  /** ~13 / SemiBold */
   tabLabel: {
     fontFamily: APP_FONT_FAMILY,
     fontSize: 13,
     lineHeight: 16,
     fontWeight: fw('700'),
   },
-
   empty: {
     borderRadius: 22,
     padding: 22,
     alignItems: 'center',
   },
-
   loanCard: {
     borderRadius: 20,
     paddingTop: 14,
@@ -687,7 +703,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  /** ~17 / Bold white */
   avatarLetter: {
     fontFamily: APP_FONT_FAMILY,
     color: '#FFFFFF',
@@ -701,7 +716,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
-  /** ~16 / Bold */
   person: {
     fontFamily: APP_FONT_FAMILY,
     fontSize: 16,
@@ -716,11 +730,9 @@ const styles = StyleSheet.create({
   },
   chevron: {
     fontSize: 18,
-    color: '#C4B8B2',
     fontWeight: fw('400'),
     marginTop: -1,
   },
-  /** ~12 / Regular */
   meta: {
     fontFamily: APP_FONT_FAMILY,
     fontSize: 12,
@@ -728,12 +740,9 @@ const styles = StyleSheet.create({
     fontWeight: fw('400'),
     marginTop: 3,
   },
-  /** ~12 / Bold red */
   overdue: {
-    color: C.overdue,
     fontWeight: fw('700'),
   },
-
   actions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
@@ -745,7 +754,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 8,
   },
-  /** ~12 / SemiBold */
   pillEdit: {
     fontFamily: APP_FONT_FAMILY,
     fontSize: 12,
@@ -757,6 +765,5 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 14,
     fontWeight: fw('700'),
-    color: C.brand,
   },
 });

@@ -18,9 +18,10 @@ export function ProgressRing({
   trackColor = '#E8EAF0',
   labelColor = '#1A1D26',
 }: Props) {
-  const radius = (size - stroke) / 2;
+  const radius = Math.max(1, (size - stroke) / 2);
   const circumference = 2 * Math.PI * radius;
-  const clamped = Math.max(0, Math.min(100, percent));
+  const safe = Number.isFinite(percent) ? percent : 0;
+  const clamped = Math.max(0, Math.min(100, safe));
   const offset = circumference - (clamped / 100) * circumference;
 
   return (

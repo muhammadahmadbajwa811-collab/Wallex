@@ -1,30 +1,38 @@
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Link, useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Keyboard, StyleSheet, Text, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { GoogleAuthButton } from '@/components/GoogleAuthButton';
 import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ErrorText, Field, Label, PrimaryButton, Subtitle, Title } from '@/components/ui';
-import { GoogleAuthButton } from '@/components/GoogleAuthButton';
-import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import Colors from '@/constants/Colors';
 import { useAuth } from '@/lib/auth';
-import { validatePassword } from '@/lib/password';
 import { useLanguage } from '@/lib/i18n';
+import { validatePassword } from '@/lib/password';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 
 export default function SignupScreen() {
-  const colors = Colors[useColorScheme()];
+  const scheme = useColorScheme();
+  useFocusedStatusBar(scheme === 'dark' ? 'light' : 'dark');
+  const colors = Colors[scheme];
   const { t } = useLanguage();
   const { signUp } = useAuth();
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const busyRef = useRef(false);
 
   async function onSubmit() {
+    if (busyRef.current) return;
     setError(null);
     if (!email.trim() || !password) {
       setError('Enter an email and password.');
@@ -41,24 +49,28 @@ export default function SignupScreen() {
     }
 
     Keyboard.dismiss();
+    busyRef.current = true;
     setLoading(true);
-    const result = await signUp(email, password);
-    setLoading(false);
+    try {
+      const result = await signUp(email, password);
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
 
-    if (result.error) {
-      setError(result.error);
-      return;
+      if (result.needsEmailConfirmation) {
+        router.replace({
+          pathname: '/(auth)/verify-email',
+          params: { email: email.trim() },
+        });
+        return;
+      }
+
+      router.replace('/onboarding');
+    } finally {
+      busyRef.current = false;
+      setLoading(false);
     }
-
-    if (result.needsEmailConfirmation) {
-      router.replace({
-        pathname: '/(auth)/verify-email',
-        params: { email: email.trim() },
-      });
-      return;
-    }
-
-    router.replace('/onboarding');
   }
 
   return (
@@ -90,27 +102,51 @@ export default function SignupScreen() {
           />
 
           <Label>{t('auth.password')}</Label>
-          <Field
-            secureTextEntry
-            autoComplete="new-password"
-            textContentType="newPassword"
-            value={password}
-            onChangeText={setPassword}
-            placeholder={t('auth.passwordHint')}
-            returnKeyType="next"
-          />
+          <View style={styles.pwWrap}>
+            <Field
+              secureTextEntry={!showPw}
+              autoComplete="new-password"
+              textContentType="newPassword"
+              value={password}
+              onChangeText={setPassword}
+              placeholder={t('auth.passwordHint')}
+              returnKeyType="next"
+              style={{ paddingRight: 46 }}
+            />
+            <Pressable
+              accessibilityLabel={showPw ? 'Hide password' : 'Show password'}
+              onPress={() => setShowPw((v) => !v)}
+              hitSlop={10}
+              style={styles.eyeBtn}>
+              <FontAwesome name={showPw ? 'eye-slash' : 'eye'} size={17} color={colors.textMuted} />
+            </Pressable>
+          </View>
 
           <Label>{t('auth.confirmPassword')}</Label>
-          <Field
-            secureTextEntry
-            autoComplete="new-password"
-            textContentType="newPassword"
-            value={confirm}
-            onChangeText={setConfirm}
-            placeholder={t('auth.repeatPassword')}
-            returnKeyType="done"
-            onSubmitEditing={onSubmit}
-          />
+          <View style={styles.pwWrap}>
+            <Field
+              secureTextEntry={!showConfirm}
+              autoComplete="new-password"
+              textContentType="newPassword"
+              value={confirm}
+              onChangeText={setConfirm}
+              placeholder={t('auth.repeatPassword')}
+              returnKeyType="done"
+              onSubmitEditing={onSubmit}
+              style={{ paddingRight: 46 }}
+            />
+            <Pressable
+              accessibilityLabel={showConfirm ? 'Hide confirm password' : 'Show confirm password'}
+              onPress={() => setShowConfirm((v) => !v)}
+              hitSlop={10}
+              style={styles.eyeBtn}>
+              <FontAwesome
+                name={showConfirm ? 'eye-slash' : 'eye'}
+                size={17}
+                color={colors.textMuted}
+              />
+            </Pressable>
+          </View>
 
           <ErrorText message={error} />
           <PrimaryButton label={t('auth.signUp')} onPress={onSubmit} loading={loading} gradient />
@@ -151,6 +187,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
     paddingTop: 32,
   },
+  pwWrap: { position: 'relative' },
+  eyeBtn: { position: 'absolute', right: 14, top: 16, padding: 4 },
   footer: {
     marginTop: 24,
     textAlign: 'center',

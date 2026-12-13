@@ -20,7 +20,9 @@ export function AccountIcon({ name, kind, size = 44, style, iconPath, imageUri }
   const brand = resolveAccountBrand(name, kind);
   const radius = size * 0.32;
   const [remoteUri, setRemoteUri] = useState<string | null>(null);
-  const photo = imageUri || remoteUri;
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+  const candidate = imageUri || remoteUri;
+  const photo = candidate && candidate !== failedUri ? candidate : null;
   const showLogo = !photo && Boolean(brand.logo);
 
   useEffect(() => {
@@ -41,6 +43,10 @@ export function AccountIcon({ name, kind, size = 44, style, iconPath, imageUri }
     };
   }, [iconPath, imageUri]);
 
+  useEffect(() => {
+    setFailedUri(null);
+  }, [candidate]);
+
   return (
     <View
       style={[
@@ -54,7 +60,12 @@ export function AccountIcon({ name, kind, size = 44, style, iconPath, imageUri }
         style,
       ]}>
       {photo ? (
-        <Image source={{ uri: photo }} style={{ width: size, height: size }} resizeMode="cover" />
+        <Image
+          source={{ uri: photo }}
+          style={{ width: size, height: size }}
+          resizeMode="cover"
+          onError={() => setFailedUri(photo)}
+        />
       ) : showLogo && brand.logo ? (
         <Image
           source={brand.logo}

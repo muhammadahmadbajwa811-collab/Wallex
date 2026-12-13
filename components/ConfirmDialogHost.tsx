@@ -1,6 +1,6 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { PopupOverlay } from '@/components/PopupOverlay';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -24,11 +24,13 @@ export function ConfirmDialogHost() {
   useEffect(() => subscribeConfirm(setActive), []);
 
   function onCancel() {
-    resolveConfirm(false);
+    if (!active) return;
+    resolveConfirm(false, active.id);
   }
 
   function onConfirm() {
-    resolveConfirm(true);
+    if (!active) return;
+    resolveConfirm(true, active.id);
   }
 
   return (
@@ -47,26 +49,32 @@ export function ConfirmDialogHost() {
             })}>
             {active.title}
           </Text>
-          <Text
-            style={resolveAppTextStyle({
-              marginTop: 10,
-              fontSize: 14,
-              lineHeight: 21,
-              fontWeight: '500',
-              color: colors.textMuted,
-            })}>
-            {active.message}
-          </Text>
+          <ScrollView style={styles.messageScroll} bounces={false}>
+            <Text
+              style={resolveAppTextStyle({
+                marginTop: 10,
+                fontSize: 14,
+                lineHeight: 21,
+                fontWeight: '500',
+                color: colors.textMuted,
+              })}>
+              {active.message}
+            </Text>
+          </ScrollView>
 
           <View style={styles.actions}>
             <Pressable
               onPress={onCancel}
               accessibilityRole="button"
               accessibilityLabel={active.cancelLabel}
-              style={[
+              style={({ pressed }) => [
                 styles.btn,
                 styles.btnGhost,
-                { borderColor: colors.border, backgroundColor: colors.backgroundAlt },
+                {
+                  borderColor: colors.border,
+                  backgroundColor: colors.backgroundAlt,
+                  opacity: pressed ? 0.8 : 1,
+                },
               ]}>
               <Text
                 style={resolveAppTextStyle({
@@ -84,13 +92,17 @@ export function ConfirmDialogHost() {
                 onPress={onConfirm}
                 accessibilityRole="button"
                 accessibilityLabel={active.confirmLabel}
-                style={[styles.btn, styles.btnDanger, { borderColor: colors.danger }]}>
+                style={({ pressed }) => [
+                  styles.btn,
+                  styles.btnDangerSolid,
+                  { opacity: pressed ? 0.85 : 1 },
+                ]}>
                 <Text
                   style={resolveAppTextStyle({
                     fontSize: 14,
                     fontWeight: '800',
                     textAlign: 'center',
-                    color: colors.danger,
+                    color: '#FFFFFF',
                   })}>
                   {active.confirmLabel}
                 </Text>
@@ -100,7 +112,8 @@ export function ConfirmDialogHost() {
                 onPress={onConfirm}
                 accessibilityRole="button"
                 accessibilityLabel={active.confirmLabel}
-                style={styles.btn}>
+                style={({ pressed }) => [styles.btn, { opacity: pressed ? 0.85 : 1 }]}>
+                {/* Explicit width + minHeight (NO flex: 1) prevents Fabric 0px height collapse. */}
                 <LinearGradient
                   colors={[colors.gradientFrom, colors.gradientTo]}
                   start={{ x: 0, y: 0 }}
@@ -108,7 +121,7 @@ export function ConfirmDialogHost() {
                   style={styles.btnGradient}>
                   <Text
                     style={resolveAppTextStyle({
-                      color: '#fff',
+                      color: '#FFFFFF',
                       fontSize: 14,
                       fontWeight: '800',
                       textAlign: 'center',
@@ -131,6 +144,9 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     paddingBottom: 6,
   },
+  messageScroll: {
+    maxHeight: 260,
+  },
   actions: {
     flexDirection: 'row',
     gap: 10,
@@ -146,19 +162,21 @@ const styles = StyleSheet.create({
   btnGhost: {
     borderWidth: 1.5,
     paddingHorizontal: 12,
+    paddingVertical: 12,
     alignItems: 'center',
   },
-  btnDanger: {
-    borderWidth: 1.5,
+  btnDangerSolid: {
+    backgroundColor: '#DC2626',
     paddingHorizontal: 12,
+    paddingVertical: 12,
     alignItems: 'center',
-    backgroundColor: 'transparent',
   },
   btnGradient: {
-    flex: 1,
+    width: '100%',
     minHeight: 48,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 12,
   },
 });

@@ -14,16 +14,19 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ErrorText, PrimaryButton, Subtitle, Title } from '@/components/ui';
-import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import Colors from '@/constants/Colors';
 import { useAuth } from '@/lib/auth';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import { paramString, showMessage } from '@/lib/uiFeedback';
 
 const OTP_LENGTH = 6;
 const RESEND_SECONDS = 60;
 
 export default function VerifyEmailScreen() {
-  const colors = Colors[useColorScheme()];
+  const scheme = useColorScheme();
+  useFocusedStatusBar(scheme === 'dark' ? 'light' : 'dark');
+  const colors = Colors[scheme];
   const { verifySignupOtp, resendSignupOtp } = useAuth();
   const router = useRouter();
   const params = useLocalSearchParams<{ email?: string | string[] }>();
@@ -61,7 +64,7 @@ export default function VerifyEmailScreen() {
   function updateDigit(index: number, value: string) {
     const cleaned = value.replace(/[^\d]/g, '');
 
-    // Paste / autofill of full code into one box
+    // Paste / autofill of full 6-digit code works into ANY box.
     if (cleaned.length > 1) {
       const next = cleaned.slice(0, OTP_LENGTH).split('');
       const filled = Array(OTP_LENGTH)
@@ -101,32 +104,38 @@ export default function VerifyEmailScreen() {
     setError(null);
     setLoading(true);
     Keyboard.dismiss();
-    const result = await verifySignupOtp(email, token);
-    setLoading(false);
-    submittingRef.current = false;
-    if (result.error) {
-      setError(result.error);
-      setDigits(Array(OTP_LENGTH).fill(''));
-      inputRefs.current[0]?.focus();
-      return;
+    try {
+      const result = await verifySignupOtp(email, token);
+      if (result.error) {
+        setError(result.error);
+        setDigits(Array(OTP_LENGTH).fill(''));
+        inputRefs.current[0]?.focus();
+        return;
+      }
+      router.replace('/onboarding');
+    } finally {
+      setLoading(false);
+      submittingRef.current = false;
     }
-    router.replace('/onboarding');
   }
 
   async function onResend() {
     if (!email || cooldown > 0 || resending) return;
     setError(null);
     setResending(true);
-    const result = await resendSignupOtp(email);
-    setResending(false);
-    if (result.error) {
-      setError(result.error);
-      return;
+    try {
+      const result = await resendSignupOtp(email);
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      setCooldown(RESEND_SECONDS);
+      setDigits(Array(OTP_LENGTH).fill(''));
+      inputRefs.current[0]?.focus();
+      showMessage('Code sent', 'Check your inbox and spam folder.');
+    } finally {
+      setResending(false);
     }
-    setCooldown(RESEND_SECONDS);
-    setDigits(Array(OTP_LENGTH).fill(''));
-    inputRefs.current[0]?.focus();
-    showMessage('Code sent', 'Check your inbox and spam folder.');
   }
 
   const timerLabel = `0:${String(cooldown).padStart(2, '0')}`;
@@ -166,7 +175,7 @@ export default function VerifyEmailScreen() {
                   keyboardType="number-pad"
                   textContentType={index === 0 ? 'oneTimeCode' : 'none'}
                   autoComplete={index === 0 ? 'one-time-code' : 'off'}
-                  maxLength={index === 0 ? OTP_LENGTH : 1}
+                  maxLength={OTP_LENGTH}
                   selectTextOnFocus
                   style={[
                     styles.otpBox,
@@ -184,7 +193,7 @@ export default function VerifyEmailScreen() {
           <ErrorText message={error} />
           <PrimaryButton
             label={loading ? 'Verifying…' : 'Confirm email'}
-            onPress={() => onVerify()}
+            onPress={() => void onVerify()}
             loading={loading}
             gradient
           />
@@ -202,7 +211,7 @@ export default function VerifyEmailScreen() {
                 </Text>
               </View>
             ) : (
-              <Pressable onPress={onResend} disabled={resending} style={styles.resend}>
+              <Pressable onPress={() => void onResend()} disabled={resending} style={styles.resend}>
                 <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 15 }}>
                   {resending ? 'Sending…' : 'Resend code'}
                 </Text>
@@ -211,7 +220,8 @@ export default function VerifyEmailScreen() {
           </View>
 
           <Text style={[styles.hint, { color: colors.textMuted }]}>
-            No email? Check spam, wait for the timer, then resend. Gmail SMTP can delay a minute.
+            Didn’t receive the email? Check your spam or promotions folder, wait for the timer, then
+            tap Resend code.
           </Text>
 
           <Pressable onPress={() => router.replace('/(auth)/login')} style={styles.back}>

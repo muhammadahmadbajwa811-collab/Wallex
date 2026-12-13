@@ -1,12 +1,15 @@
-import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { GuestLocked } from '@/components/GuestLocked';
 import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { ScreenHero } from '@/components/ScreenHero';
 import { Card, Field, Label, PrimaryButton } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
+import { useAuth } from '@/lib/auth';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import {
   addUserBlockedKeyword,
   getAlwaysBlockedKeywords,
@@ -16,15 +19,19 @@ import {
 import { showMessage } from '@/lib/uiFeedback';
 
 export default function BlockedKeywordsScreen() {
+  useFocusedStatusBar('light');
   const colors = Colors[useColorScheme()];
+  const { user, isGuest } = useAuth();
   const [userWords, setUserWords] = useState<string[]>([]);
   const [alwaysBlocked] = useState(() => getAlwaysBlockedKeywords());
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const busyRef = useRef(false);
 
   const load = useCallback(async () => {
-    setUserWords(await getUserBlockedKeywords());
-  }, []);
+    if (!user || isGuest) return;
+    setUserWords(await getUserBlockedKeywords(user.id));
+  }, [user, isGuest]);
 
   useFocusEffect(
     useCallback(() => {
@@ -33,20 +40,46 @@ export default function BlockedKeywordsScreen() {
   );
 
   async function onAdd() {
+    if (!user || busyRef.current) return;
     const word = draft.trim();
     if (!word) return;
+    busyRef.current = true;
     setSaving(true);
     try {
-      setUserWords(await addUserBlockedKeyword(word));
+      setUserWords(await addUserBlockedKeyword(word, user.id));
       setDraft('');
       showMessage('Added', 'Alerts with this word will be ignored.');
     } finally {
+      busyRef.current = false;
       setSaving(false);
     }
   }
 
   async function onRemove(word: string) {
-    setUserWords(await removeUserBlockedKeyword(word));
+    if (!user || busyRef.current) return;
+    busyRef.current = true;
+    try {
+      setUserWords(await removeUserBlockedKeyword(word, user.id));
+    } finally {
+      busyRef.current = false;
+    }
+  }
+
+  if (isGuest) {
+    return (
+      <View style={[styles.container, { backgroundColor: colors.background }]}>
+        <ScreenHero
+          title="Blocked keywords"
+          subtitle="Skip alerts that are not real spending"
+          compact
+          showBack
+        />
+        <GuestLocked
+          title="Blocked keywords need an account"
+          body="Create a Wallex account to customize transaction capture filters."
+        />
+      </View>
+    );
   }
 
   return (
@@ -84,7 +117,9 @@ export default function BlockedKeywordsScreen() {
                   styles.chip,
                   { backgroundColor: colors.primarySoft, borderColor: colors.primary },
                 ]}>
-                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>{word}</Text>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
+                  {word} ×
+                </Text>
               </Pressable>
             ))
           )}
@@ -104,7 +139,9 @@ export default function BlockedKeywordsScreen() {
                 styles.chip,
                 { backgroundColor: colors.backgroundAlt, borderColor: colors.border },
               ]}>
-              <Text style={{ color: colors.textMuted, fontWeight: '600', fontSize: 12 }}>{word}</Text>
+              <Text style={{ color: colors.textMuted, fontWeight: '600', fontSize: 12 }}>
+                {word}
+              </Text>
             </View>
           ))}
         </View>
@@ -114,6 +151,7 @@ export default function BlockedKeywordsScreen() {
 }
 
 const styles = StyleSheet.create({
+  container: { flex: 1 },
   content: { paddingBottom: 40 },
   section: {
     marginTop: 18,

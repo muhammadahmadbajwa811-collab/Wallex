@@ -1,6 +1,6 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { format, parseISO } from 'date-fns';
-import { Stack, useFocusEffect } from 'expo-router';
+import { Stack, useFocusEffect, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Modal,
@@ -11,12 +11,14 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Swipeable } from 'react-native-gesture-handler';
+import ReanimatedSwipeable, {
+  type SwipeableMethods,
+} from 'react-native-gesture-handler/ReanimatedSwipeable';
 
-import { EmptyState, ErrorText, LoadingView, PrimaryButton } from '@/components/ui';
 import { GuestLocked } from '@/components/GuestLocked';
-import Colors from '@/constants/Colors';
+import { EmptyState, ErrorText, LoadingView, PrimaryButton } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
+import Colors from '@/constants/Colors';
 import { useAuth } from '@/lib/auth';
 import {
   clearInbox,
@@ -26,8 +28,11 @@ import {
   removeInboxNotification,
   restoreInboxNotification,
   subscribeInbox,
+  toggleInboxRead,
   type InboxNotification,
 } from '@/lib/notificationInbox';
+import { resolveNotificationRoute } from '@/lib/notifications';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import { confirmAction } from '@/lib/uiFeedback';
 
 const UNDO_MS = 5000;
@@ -40,6 +45,23 @@ function formatWhen(iso: string) {
   }
 }
 
+function friendlyKind(kind?: string): string | null {
+  switch (kind) {
+    case 'loan':
+      return 'Loan';
+    case 'subscription':
+      return 'Subscription';
+    case 'bank':
+      return 'Bank alert';
+    case 'daily':
+      return 'Daily check-in';
+    case 'reminder':
+      return 'Reminder';
+    default:
+      return null;
+  }
+}
+
 type UndoState = {
   item: InboxNotification;
   expiresAt: number;
@@ -49,7 +71,7 @@ function NotificationRow({
   item,
   colors,
   onOpen,
-  onMarkRead,
+  onToggleRead,
   onDelete,
 }: {
   item: InboxNotification;
@@ -62,41 +84,52 @@ function NotificationRow({
     danger: string;
   };
   onOpen: () => void;
-  onMarkRead: () => void;
+  onToggleRead: () => void;
   onDelete: () => void;
 }) {
-  const swipeRef = useRef<Swipeable>(null);
-
-  const close = () => swipeRef.current?.close();
+  const swipeRef = useRef<SwipeableMethods | null>(null);
+  const kindLabel = friendlyKind(item.kind);
 
   return (
-    <Swipeable
+    <ReanimatedSwipeable
       ref={swipeRef}
       overshootLeft={false}
       overshootRight={false}
-      friction={2}
-      leftThreshold={56}
-      rightThreshold={56}
+      friction={1.8}
+      leftThreshold={48}
+      rightThreshold={48}
       onSwipeableOpen={(direction) => {
-        if (direction === 'left') {
-          onMarkRead();
-          close();
-        } else if (direction === 'right') {
+        // In ReanimatedSwipeable: 'right' = swiped left->right (left panel opened);
+        // 'left' = swiped right->left (right panel opened).
+        if (direction === 'right') {
+          onToggleRead();
+          swipeRef.current?.close();
+        } else if (direction === 'left') {
+          swipeRef.current?.close();
           onDelete();
-          close();
         }
       }}
       renderLeftActions={() => (
-        <View style={[styles.swipeAction, styles.swipeRead, { backgroundColor: colors.primary }]}>
-          <FontAwesome name="check" size={18} color="#fff" />
-          <Text style={styles.swipeLabel}>Read</Text>
-        </View>
+        <Pressable
+          onPress={() => {
+            onToggleRead();
+            swipeRef.current?.close();
+          }}
+          style={[styles.swipeAction, styles.swipeRead, { backgroundColor: '#0D9488' }]}>
+          <FontAwesome name={item.read ? 'envelope' : 'check'} size={17} color="#fff" />
+          <Text style={styles.swipeLabel}>{item.read ? 'Unread' : 'Read'}</Text>
+        </Pressable>
       )}
       renderRightActions={() => (
-        <View style={[styles.swipeAction, styles.swipeDelete, { backgroundColor: colors.danger }]}>
-          <FontAwesome name="trash" size={18} color="#fff" />
+        <Pressable
+          onPress={() => {
+            swipeRef.current?.close();
+            onDelete();
+          }}
+          style={[styles.swipeAction, styles.swipeDelete, { backgroundColor: '#DC2626' }]}>
+          <FontAwesome name="trash" size={17} color="#fff" />
           <Text style={styles.swipeLabel}>Delete</Text>
-        </View>
+        </Pressable>
       )}>
       <Pressable
         onPress={onOpen}
@@ -122,19 +155,27 @@ function NotificationRow({
           ) : null}
           <Text style={[styles.when, { color: colors.textMuted }]}>
             {formatWhen(item.createdAt)}
-            {item.kind ? ` · ${item.kind}` : ''}
+            {kindLabel ? ` · ${kindLabel}` : ''}
             {item.read ? '' : ' · Unread'}
           </Text>
         </View>
-        <FontAwesome name="chevron-right" size={12} color={colors.textMuted} style={{ marginTop: 4 }} />
+        <FontAwesome
+          name="chevron-right"
+          size={12}
+          color={colors.textMuted}
+          style={{ marginTop: 4 }}
+        />
       </Pressable>
-    </Swipeable>
+    </ReanimatedSwipeable>
   );
 }
 
 export default function NotificationsScreen() {
-  const colors = Colors[useColorScheme()];
-  const { isGuest } = useAuth();
+  const scheme = useColorScheme();
+  useFocusedStatusBar(scheme === 'dark' ? 'light' : 'dark');
+  const colors = Colors[scheme];
+  const router = useRouter();
+  const { user, isGuest } = useAuth();
   const [items, setItems] = useState<InboxNotification[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -201,17 +242,34 @@ export default function NotificationsScreen() {
   }
 
   async function onMarkRead(id: string) {
-    setItems((prev) => prev.map((row) => (row.id === id ? { ...row, read: true } : row)));
-    if (detail?.id === id) setDetail({ ...detail, read: true });
-    await markInboxRead(id);
+    try {
+      setItems((prev) => prev.map((row) => (row.id === id ? { ...row, read: true } : row)));
+      if (detail?.id === id) setDetail({ ...detail, read: true });
+      await markInboxRead(id);
+    } catch {
+      void load();
+    }
+  }
+
+  async function onToggleRead(id: string) {
+    try {
+      setItems((prev) => prev.map((row) => (row.id === id ? { ...row, read: !row.read } : row)));
+      await toggleInboxRead(id);
+    } catch {
+      void load();
+    }
   }
 
   async function onDelete(id: string) {
-    const removed = items.find((row) => row.id === id);
-    setItems((prev) => prev.filter((row) => row.id !== id));
-    if (detail?.id === id) setDetail(null);
-    const stored = (await removeInboxNotification(id)) ?? removed;
-    if (stored) scheduleUndo(stored);
+    try {
+      const removed = items.find((row) => row.id === id);
+      setItems((prev) => prev.filter((row) => row.id !== id));
+      if (detail?.id === id) setDetail(null);
+      const stored = (await removeInboxNotification(id)) ?? removed;
+      if (stored) scheduleUndo(stored);
+    } catch {
+      void load();
+    }
   }
 
   async function onUndoDelete() {
@@ -226,26 +284,41 @@ export default function NotificationsScreen() {
       if (prev.some((row) => row.id === item.id)) return prev;
       return [item, ...prev];
     });
-    await restoreInboxNotification(item);
+    try {
+      await restoreInboxNotification(item);
+    } catch {
+      void load();
+    }
   }
 
   async function onOpen(item: InboxNotification) {
-    setDetail(item);
     if (!item.read) await onMarkRead(item.id);
+    const directHref = item.actionData
+      ? resolveNotificationRoute(item.actionData, user?.id)
+      : null;
+    if (item.actionData?.action === 'create_account' && directHref) {
+      router.push(directHref as Href);
+      return;
+    }
+    setDetail({ ...item, read: true });
   }
 
   async function onClear() {
     const ok = await confirmAction(
       'Clear inbox?',
       'This removes saved notifications for this account on this phone.',
-      { confirmLabel: 'Clear' }
+      { confirmLabel: 'Clear', destructive: true }
     );
     if (!ok) return;
     if (undoTimer.current) clearTimeout(undoTimer.current);
     setUndo(null);
     setDetail(null);
-    await clearInbox();
-    await load();
+    try {
+      await clearInbox();
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not clear inbox.');
+    }
   }
 
   if (isGuest) {
@@ -254,7 +327,7 @@ export default function NotificationsScreen() {
         <Stack.Screen options={{ title: 'Notifications' }} />
         <GuestLocked
           title="Notifications need an account"
-          body="Reminders and alerts stay with your signed-in account. Guest mode does not share that inbox."
+          body="Reminders and bank alerts stay with your signed-in account. Guest mode does not share that inbox."
         />
       </>
     );
@@ -263,6 +336,10 @@ export default function NotificationsScreen() {
   if (loading) return <LoadingView />;
 
   const unread = items.filter((i) => !i.read).length;
+  const detailRoute = detail?.actionData
+    ? resolveNotificationRoute(detail.actionData, user?.id)
+    : null;
+  const detailKind = friendlyKind(detail?.kind);
 
   return (
     <>
@@ -283,18 +360,20 @@ export default function NotificationsScreen() {
           <View style={styles.toolbar}>
             <Text style={[styles.sub, { color: colors.textMuted }]}>
               {items.length === 0
-                ? 'Budget alerts, loan reminders, and daily check-ins appear here.'
+                ? 'Loan reminders, subscriptions, bank alerts, and daily check-ins appear here.'
                 : unread > 0
-                  ? `${unread} unread · swipe right to read, left to delete`
-                  : 'All caught up · swipe left to delete'}
+                  ? `${unread} unread · swipe right for read/unread, left to delete`
+                  : 'All caught up · swipe right for unread, left to delete'}
             </Text>
             <View style={styles.toolbarActions}>
               {unread > 0 ? (
                 <Pressable
                   onPress={() =>
-                    void markAllInboxRead().then(() => {
-                      setItems((prev) => prev.map((row) => ({ ...row, read: true })));
-                    })
+                    void markAllInboxRead()
+                      .then(() => {
+                        setItems((prev) => prev.map((row) => ({ ...row, read: true })));
+                      })
+                      .catch(() => void load())
                   }
                   hitSlop={8}>
                   <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 13 }}>
@@ -304,7 +383,9 @@ export default function NotificationsScreen() {
               ) : null}
               {items.length > 0 ? (
                 <Pressable onPress={() => void onClear()} hitSlop={8}>
-                  <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>Clear</Text>
+                  <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>
+                    Clear
+                  </Text>
                 </Pressable>
               ) : null}
             </View>
@@ -313,13 +394,17 @@ export default function NotificationsScreen() {
           <ErrorText message={error} />
 
           {items.length === 0 ? (
-            <View style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <View
+              style={[
+                styles.emptyCard,
+                { backgroundColor: colors.card, borderColor: colors.border },
+              ]}>
               <View style={[styles.emptyIcon, { backgroundColor: colors.primarySoft }]}>
                 <FontAwesome name="bell" size={26} color={colors.primary} />
               </View>
               <EmptyState
                 title="No notifications yet"
-                body="When a reminder or alert arrives, you’ll see it listed here — including ones you already opened."
+                body="When a reminder or bank alert arrives, you’ll see it listed here — including ones you already opened."
               />
               <PrimaryButton
                 label="Refresh"
@@ -335,7 +420,7 @@ export default function NotificationsScreen() {
                   item={item}
                   colors={colors}
                   onOpen={() => void onOpen(item)}
-                  onMarkRead={() => void onMarkRead(item.id)}
+                  onToggleRead={() => void onToggleRead(item.id)}
                   onDelete={() => void onDelete(item.id)}
                 />
               </View>
@@ -363,16 +448,21 @@ export default function NotificationsScreen() {
         visible={Boolean(detail)}
         animationType="slide"
         transparent
+        statusBarTranslucent
+        navigationBarTranslucent
         onRequestClose={() => setDetail(null)}>
         <Pressable style={styles.modalBackdrop} onPress={() => setDetail(null)}>
           <Pressable
-            style={[styles.modalSheet, { backgroundColor: colors.card, borderColor: colors.border }]}
+            style={[
+              styles.modalSheet,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
             onPress={(e) => e.stopPropagation()}>
             <View style={styles.modalHandle} />
             <Text style={[styles.modalTitle, { color: colors.text }]}>{detail?.title}</Text>
             <Text style={[styles.modalWhen, { color: colors.textMuted }]}>
               {detail ? formatWhen(detail.createdAt) : ''}
-              {detail?.kind ? ` · ${detail.kind}` : ''}
+              {detailKind ? ` · ${detailKind}` : ''}
             </Text>
             <ScrollView style={styles.modalBodyScroll} bounces={false}>
               <Text style={[styles.modalBody, { color: colors.text }]}>
@@ -380,17 +470,21 @@ export default function NotificationsScreen() {
               </Text>
             </ScrollView>
             <View style={styles.modalActions}>
-              {detail && !detail.read ? (
+              {detailRoute ? (
                 <PrimaryButton
-                  label="Mark read"
-                  onPress={() => detail && void onMarkRead(detail.id)}
-                  variant="ghost"
+                  label="Open"
+                  onPress={() => {
+                    setDetail(null);
+                    router.push(detailRoute as Href);
+                  }}
+                  gradient
                   style={{ flex: 1 }}
                 />
               ) : null}
               <PrimaryButton
                 label="Close"
                 onPress={() => setDetail(null)}
+                variant={detailRoute ? 'ghost' : 'primary'}
                 style={{ flex: 1 }}
               />
             </View>
@@ -402,8 +496,10 @@ export default function NotificationsScreen() {
                   void onDelete(id);
                 }}
                 hitSlop={8}
-                style={{ alignSelf: 'center', marginTop: 8 }}>
-                <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>Delete</Text>
+                style={{ alignSelf: 'center', marginTop: 10, paddingVertical: 6 }}>
+                <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>
+                  Delete
+                </Text>
               </Pressable>
             ) : null}
           </Pressable>

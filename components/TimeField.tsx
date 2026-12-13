@@ -27,7 +27,7 @@ export function formatTimeDisplay(value: string): string {
 }
 
 function parseTime(value: string): { hours24: number; minutes: number } {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  const match = /^(\d{1,2}):(\d{2})$/.exec((value || '').trim());
   if (!match) {
     const now = new Date();
     return { hours24: now.getHours(), minutes: now.getMinutes() };
@@ -54,11 +54,13 @@ export function TimeField({
 }) {
   const colors = Colors[useColorScheme()];
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value);
   const [mode, setMode] = useState<ClockMode>('hour');
   const [size, setSize] = useState(240);
   const [dragAngle, setDragAngle] = useState<number | null>(null);
 
-  const { hours24, minutes } = useMemo(() => parseTime(value), [value]);
+  const activeValue = open ? draft : value;
+  const { hours24, minutes } = useMemo(() => parseTime(activeValue), [activeValue]);
   const isPm = hours24 >= 12;
   const hour12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
 
@@ -69,7 +71,7 @@ export function TimeField({
   const minutesRef = useRef(minutes);
   const isPmRef = useRef(isPm);
   const sizeRef = useRef(size);
-  const onChangeRef = useRef(onChange);
+  const setDraftRef = useRef(setDraft);
   const setModeRef = useRef(setMode);
   const setDragAngleRef = useRef(setDragAngle);
   modeRef.current = mode;
@@ -77,20 +79,39 @@ export function TimeField({
   minutesRef.current = minutes;
   isPmRef.current = isPm;
   sizeRef.current = size;
-  onChangeRef.current = onChange;
+  setDraftRef.current = setDraft;
   setModeRef.current = setMode;
   setDragAngleRef.current = setDragAngle;
 
+  function openPicker() {
+    setDraft(value);
+    setMode('hour');
+    setDragAngle(null);
+    originRef.current.ready = false;
+    setOpen(true);
+  }
+
+  function closeCancel() {
+    setDragAngle(null);
+    setOpen(false);
+  }
+
+  function commitDone() {
+    setDragAngle(null);
+    onChange(draft);
+    setOpen(false);
+  }
+
   function setHour12(nextHour12: number, nextIsPm = isPmRef.current) {
     const hour = nextHour12 === 12 ? (nextIsPm ? 12 : 0) : nextIsPm ? nextHour12 + 12 : nextHour12;
-    onChangeRef.current(toValue(hour, minutesRef.current));
+    setDraftRef.current(toValue(hour, minutesRef.current));
   }
 
   function setAmPm(nextIsPm: boolean) {
     if (nextIsPm === isPm) return;
     const display = hour12;
     const hour = display === 12 ? (nextIsPm ? 12 : 0) : nextIsPm ? display + 12 : display;
-    onChange(toValue(hour, minutes));
+    setDraft(toValue(hour, minutes));
   }
 
   function onClockLayout(e: LayoutChangeEvent) {
@@ -109,6 +130,7 @@ export function TimeField({
     const dx = x - cx;
     const dy = y - cy;
     let deg = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
+    if (!Number.isFinite(deg)) return;
     if (deg < 0) deg += 360;
     setDragAngleRef.current(deg);
 
@@ -118,7 +140,7 @@ export function TimeField({
       setHour12(hour);
     } else {
       const minute = Math.round(deg / 6) % 60;
-      onChangeRef.current(toValue(hoursRef.current, minute));
+      setDraftRef.current(toValue(hoursRef.current, minute));
     }
   }
 
@@ -164,23 +186,23 @@ export function TimeField({
     <View style={{ marginBottom: 14 }}>
       <Text style={[styles.label, { color: colors.text }]}>{label}</Text>
       <Pressable
-        onPress={() => {
-          setMode('hour');
-          setOpen(true);
-        }}
+        onPress={openPicker}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}: ${formatTimeDisplay(value)}`}
         style={[styles.field, { borderColor: colors.border, backgroundColor: colors.card }]}>
         <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}>
           {formatTimeDisplay(value)}
         </Text>
-        <Text style={{ color: colors.primary, fontWeight: '700' }}>Timer</Text>
+        <Text style={{ color: colors.primary, fontWeight: '700' }}>Time</Text>
       </Pressable>
 
       <PopupOverlay
         visible={open}
-        onClose={() => setOpen(false)}
+        onClose={closeCancel}
         sheetStyle={{ backgroundColor: colors.card, borderRadius: 24, padding: 16 }}>
         <Text style={[styles.sheetTitle, { color: colors.text }]}>Pick a time</Text>
 
+        {/* Force LTR so HH:MM stays in natural order in RTL languages like Urdu */}
         <View style={styles.digitalRow}>
           <Pressable
             onPress={() => setMode('hour')}
@@ -330,11 +352,21 @@ export function TimeField({
             : 'Keep dragging to set minutes'}
         </Text>
 
-        <Pressable
-          onPress={() => setOpen(false)}
-          style={[styles.doneBtn, { backgroundColor: colors.primary }]}>
-          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>Done</Text>
-        </Pressable>
+        <View style={styles.actionRow}>
+          <Pressable
+            onPress={closeCancel}
+            style={[
+              styles.cancelBtn,
+              { backgroundColor: colors.background, borderColor: colors.border },
+            ]}>
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>Cancel</Text>
+          </Pressable>
+          <Pressable
+            onPress={commitDone}
+            style={[styles.doneBtn, { backgroundColor: colors.primary }]}>
+            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 15 }}>Done</Text>
+          </Pressable>
+        </View>
       </PopupOverlay>
     </View>
   );
@@ -358,6 +390,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   digitalRow: {
+    direction: 'ltr',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -382,9 +415,21 @@ const styles = StyleSheet.create({
   },
   clockWrap: { alignItems: 'center', marginBottom: 8 },
   hint: { textAlign: 'center', fontSize: 12, marginBottom: 12 },
-  doneBtn: {
+  actionRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  cancelBtn: {
+    flex: 1,
+    borderWidth: 1,
     borderRadius: 14,
-    paddingVertical: 14,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  doneBtn: {
+    flex: 1,
+    borderRadius: 14,
+    paddingVertical: 13,
     alignItems: 'center',
   },
 });

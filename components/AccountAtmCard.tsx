@@ -37,7 +37,7 @@ type Props = {
   onLongPress?: () => void;
 };
 
-/** ATM / debit-style face — layout matches Wallet mock exactly. */
+/** ATM / debit-style face preserving custom account names and uploaded icons. */
 export function AccountAtmCard({
   account,
   width,
@@ -51,12 +51,16 @@ export function AccountAtmCard({
   const height = Math.round(width * 0.58);
   const from = brand.bg;
   const to = darken(brand.bg, 0.32);
-  const title = (brand.label || account.name || 'Account').toUpperCase();
+  // Preserve custom user-given names (e.g. "HBL Salary" instead of truncating to "HBL").
+  const title = (account.name?.trim() || brand.label || 'Account').toUpperCase();
+  const useBuiltInLogo = !account.icon_path && Boolean(brand.logo);
 
   return (
     <Pressable
       onPress={onPress}
       onLongPress={onLongPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${account.name}, balance ${symbol} ${account.balance}`}
       style={({ pressed }) => [
         styles.shadow,
         {
@@ -76,7 +80,7 @@ export function AccountAtmCard({
         <View style={styles.topRow}>
           <View style={styles.brandBlock}>
             <View style={styles.brandRow}>
-              {brand.logo ? (
+              {useBuiltInLogo && brand.logo ? (
                 <Image source={brand.logo} style={styles.logoImg} resizeMode="contain" />
               ) : (
                 <View style={styles.logoFallback}>
@@ -112,7 +116,10 @@ export function AccountAtmCard({
               accessibilityRole="button"
               accessibilityLabel={`Actions for ${account.name}`}
               hitSlop={12}
-              onPress={onPressMenu}
+              onPress={(e) => {
+                e.stopPropagation();
+                onPressMenu();
+              }}
               style={styles.menuHit}>
               <View style={styles.menuDot} />
               <View style={styles.menuDot} />
@@ -133,7 +140,7 @@ export function AccountAtmCard({
             </Text>
           </View>
           <View style={styles.badgeSmall}>
-            {brand.logo ? (
+            {useBuiltInLogo && brand.logo ? (
               <Image source={brand.logo} style={styles.badgeLogo} resizeMode="contain" />
             ) : (
               <AccountIcon

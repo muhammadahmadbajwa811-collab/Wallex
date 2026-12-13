@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -9,8 +11,8 @@ import {
   View,
 } from 'react-native';
 
-import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import Colors from '@/constants/Colors';
 import { CURRENCIES, getCurrencyInfo, type CurrencyCode } from '@/lib/currency';
 
 type Props = {
@@ -23,6 +25,10 @@ type Props = {
 export function CurrencyPickerModal({ visible, selected, onClose, onSelect }: Props) {
   const colors = Colors[useColorScheme()];
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (visible) setQuery('');
+  }, [visible]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -48,11 +54,23 @@ export function CurrencyPickerModal({ visible, selected, onClose, onSelect }: Pr
   const selectedInfo = getCurrencyInfo(selected);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={handleClose}>
-      <Pressable style={styles.backdrop} onPress={handleClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={handleClose}
+      statusBarTranslucent
+      navigationBarTranslucent>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.backdrop}>
         <Pressable
-          style={[styles.sheet, { backgroundColor: colors.card }]}
-          onPress={() => undefined}>
+          style={StyleSheet.absoluteFill}
+          onPress={handleClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close currency picker"
+        />
+        <View style={[styles.sheet, { backgroundColor: colors.card }]}>
           <Text style={[styles.title, { color: colors.text }]}>Currency</Text>
           <Text style={[styles.subtitle, { color: colors.textMuted }]}>
             Selected: {selected}
@@ -111,8 +129,12 @@ export function CurrencyPickerModal({ visible, selected, onClose, onSelect }: Pr
               );
             }}
           />
-        </Pressable>
-      </Pressable>
+
+          <Pressable onPress={handleClose} style={styles.closeBtn}>
+            <Text style={{ color: colors.textMuted, fontWeight: '700' }}>Close</Text>
+          </Pressable>
+        </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -129,7 +151,11 @@ const styles = StyleSheet.create({
     paddingTop: 18,
     paddingHorizontal: 16,
     paddingBottom: 12,
-    maxHeight: '78%',
+    maxHeight: '80%',
+    maxWidth: 420,
+    width: '100%',
+    alignSelf: 'center',
+    elevation: 14,
   },
   title: {
     fontSize: 20,
@@ -149,7 +175,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   list: {
-    maxHeight: 420,
+    maxHeight: 380,
   },
   listContent: {
     paddingBottom: 8,
@@ -183,5 +209,9 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingVertical: 28,
     fontSize: 14,
+  },
+  closeBtn: {
+    alignItems: 'center',
+    paddingVertical: 10,
   },
 });

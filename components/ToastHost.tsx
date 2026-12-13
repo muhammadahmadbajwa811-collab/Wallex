@@ -15,24 +15,31 @@ export function ToastHost() {
   const colors = Colors[useColorScheme()];
   const [toast, setToast] = useState<{ title: string; message?: string } | null>(null);
   const opacity = useSharedValue(0);
-  const translate = useSharedValue(12);
+  const translate = useSharedValue(-16);
 
   useEffect(() => {
     let hideTimer: ReturnType<typeof setTimeout> | undefined;
+    let clearTimer: ReturnType<typeof setTimeout> | undefined;
+
     const unsub = subscribeToast((payload) => {
       if (hideTimer) clearTimeout(hideTimer);
+      if (clearTimer) clearTimeout(clearTimer);
       setToast(payload);
       opacity.value = withTiming(1, { duration: 180, easing: Easing.out(Easing.cubic) });
       translate.value = withTiming(0, { duration: 180, easing: Easing.out(Easing.cubic) });
       hideTimer = setTimeout(() => {
         opacity.value = withTiming(0, { duration: 220 });
-        translate.value = withTiming(8, { duration: 220 });
-        setTimeout(() => setToast(null), 240);
+        translate.value = withTiming(-12, { duration: 220 });
+        clearTimer = setTimeout(() => {
+          setToast(null);
+          clearTimer = undefined;
+        }, 240);
       }, SHOW_MS);
     });
     return () => {
       unsub();
       if (hideTimer) clearTimeout(hideTimer);
+      if (clearTimer) clearTimeout(clearTimer);
     };
   }, [opacity, translate]);
 
@@ -50,7 +57,8 @@ export function ToastHost() {
       style={[
         styles.wrap,
         {
-          bottom: Math.max(insets.bottom, 12) + 72,
+          // Float cleanly below the status bar so toasts never cover bottom Confirm/Save buttons.
+          top: Math.max(insets.top, 12) + 8,
           backgroundColor: colors.card,
           borderColor: colors.border,
           shadowColor: '#000',
@@ -96,8 +104,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 14,
     paddingLeft: 18,
-    shadowOpacity: 0.12,
-    shadowRadius: 12,
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
     shadowOffset: { width: 0, height: 6 },
     overflow: 'hidden',
   },

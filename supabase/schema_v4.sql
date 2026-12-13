@@ -1,4 +1,4 @@
--- Expense Tracker V4: transaction time
+-- Wallex V4: transaction time
 -- Run after schema_v3.sql
 
 alter table public.expenses

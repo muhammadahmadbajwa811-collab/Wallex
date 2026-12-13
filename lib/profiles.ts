@@ -1,17 +1,20 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import type { Profile } from '@/types/expense';
 import { getDeviceProfile, setDeviceProfile } from '@/lib/deviceLedger';
 import { getGuestDisplayName, isGuestUserId, setGuestDisplayName } from '@/lib/guest';
 import { isNetworkError } from '@/lib/network';
-import { enqueuePut, ensureLocalHydrated, requestSync } from '@/lib/offline';
+import { enqueuePut, ensureLocalHydrated, hasPendingOutbox, requestSync } from '@/lib/offline';
 import { isLocalReceiptPath, receiptDisplayUri } from '@/lib/receipts';
+import { cloudSyncEnabled, getStorageMode } from '@/lib/storageMode';
 import { supabase } from '@/lib/supabase';
+import type { Profile } from '@/types/expense';
 
-const AVATAR_URL_CACHE_KEY = 'expense_tracker_avatar_signed_v1';
-/** Signed URLs last 60m — refresh a bit early and reuse so the photo never blinks away. */
+const AVATAR_URL_CACHE_KEY = 'wallex_avatar_signed_v1';
+/** Supabase signed URLs expire after 60m — refresh before expiry and never reuse expired URLs. */
 const AVATAR_SIGNED_TTL_MS = 50 * 60 * 1000;
-const AVATAR_STALE_OK_MS = 7 * 24 * 60 * 60 * 1000;
+const AVATAR_STALE_OK_MS = 5 * 60 * 1000;
+
+const ALLOWED_AVATAR_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp']);
 
 type AvatarUrlCache = {
   path: string;
@@ -20,25 +23,30 @@ type AvatarUrlCache = {
 };
 
 const avatarMemory = new Map<string, AvatarUrlCache>();
-let avatarDiskHydrated = false;
+let avatarDiskPromise: Promise<void> | null = null;
 let avatarDisk: Record<string, AvatarUrlCache> = {};
 
-async function hydrateAvatarDisk() {
-  if (avatarDiskHydrated) return;
-  avatarDiskHydrated = true;
-  try {
-    const raw = await AsyncStorage.getItem(AVATAR_URL_CACHE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, AvatarUrlCache>;
-    if (parsed && typeof parsed === 'object') {
-      avatarDisk = parsed;
-      for (const [path, entry] of Object.entries(parsed)) {
-        if (entry?.url && entry?.expiresAt) avatarMemory.set(path, entry);
+function hydrateAvatarDisk(): Promise<void> {
+  if (avatarDiskPromise) return avatarDiskPromise;
+  avatarDiskPromise = (async () => {
+    try {
+      const raw = await AsyncStorage.getItem(AVATAR_URL_CACHE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, AvatarUrlCache>;
+      if (parsed && typeof parsed === 'object') {
+        avatarDisk = parsed;
+        const now = Date.now();
+        for (const [path, entry] of Object.entries(parsed)) {
+          if (entry?.url && entry?.expiresAt && entry.expiresAt + AVATAR_STALE_OK_MS > now) {
+            avatarMemory.set(path, entry);
+          }
+        }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
-  }
+  })();
+  return avatarDiskPromise;
 }
 
 async function persistAvatarEntry(entry: AvatarUrlCache) {
@@ -51,7 +59,7 @@ async function persistAvatarEntry(entry: AvatarUrlCache) {
   }
 }
 
-/** Instant cached URL if still fresh enough to show (may be near expiry). */
+/** Instant cached URL if still valid (never returns long-expired dead Supabase signed URLs). */
 export function peekCachedAvatarUrl(avatarPath: string | null | undefined): string | null {
   if (!avatarPath) return null;
   if (isLocalReceiptPath(avatarPath)) return receiptDisplayUri(avatarPath);
@@ -68,8 +76,13 @@ export function clearAvatarUrlCache(avatarPath?: string | null) {
   } else {
     avatarMemory.clear();
     avatarDisk = {};
+    avatarDiskPromise = null;
   }
-  void AsyncStorage.setItem(AVATAR_URL_CACHE_KEY, JSON.stringify(avatarDisk)).catch(() => undefined);
+  if (Object.keys(avatarDisk).length === 0) {
+    void AsyncStorage.removeItem(AVATAR_URL_CACHE_KEY).catch(() => undefined);
+  } else {
+    void AsyncStorage.setItem(AVATAR_URL_CACHE_KEY, JSON.stringify(avatarDisk)).catch(() => undefined);
+  }
 }
 
 function mapProfile(data: Record<string, unknown>): Profile {
@@ -120,25 +133,38 @@ function fallbackProfile(userId: string): Profile {
 export async function getProfile(userId: string): Promise<Profile | null> {
   if (isGuestUserId(userId)) return guestProfile(userId);
   await ensureLocalHydrated(userId);
+  const mode = await getStorageMode(userId);
   const local = await getDeviceProfile(userId);
   if (local) {
-    void (async () => {
-      try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('user_id', userId)
-          .maybeSingle();
-        if (error || !data) return;
-        await setDeviceProfile(userId, mapProfile(data as Record<string, unknown>));
-      } catch {
-        // Keep the phone copy.
-      }
-    })();
+    if (cloudSyncEnabled(mode)) {
+      void (async () => {
+        try {
+          if (await hasPendingOutbox(userId, 'profiles')) return;
+          const { data, error } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('user_id', userId)
+            .maybeSingle();
+          if (error || !data) return;
+          // Re-check pending outbox right before applying so concurrent edits are never overwritten.
+          if (await hasPendingOutbox(userId, 'profiles')) return;
+          await setDeviceProfile(userId, mapProfile(data as Record<string, unknown>));
+        } catch {
+          // Keep the phone copy.
+        }
+      })();
+    }
     return local;
   }
+  if (!cloudSyncEnabled(mode)) {
+    return null;
+  }
   try {
-    const { data, error } = await supabase.from('profiles').select('*').eq('user_id', userId).maybeSingle();
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
     if (error) throw new Error(error.message);
     if (!data) return null;
     const mapped = mapProfile(data as Record<string, unknown>);
@@ -218,9 +244,9 @@ export async function getAvatarSignedUrl(avatarPath: string | null | undefined):
       return entry.url;
     }
 
-    return cached?.url ?? null;
+    return cached && cached.expiresAt + AVATAR_STALE_OK_MS > now ? cached.url : null;
   } catch {
-    return cached?.url ?? null;
+    return cached && cached.expiresAt + AVATAR_STALE_OK_MS > now ? cached.url : null;
   }
 }
 
@@ -241,24 +267,27 @@ export async function resolveAvatarDisplayUrl(opts: {
 }): Promise<string | null> {
   let path = opts.avatarPath?.trim() || null;
 
-  // Local profile sometimes lags the cloud — pull avatar_path once if missing.
+  // Local profile sometimes lags the cloud — pull avatar_path once if missing and cloud sync is on.
   if (!path && opts.userId && !isGuestUserId(opts.userId)) {
-    try {
-      const { data } = await supabase
-        .from('profiles')
-        .select('avatar_path')
-        .eq('user_id', opts.userId)
-        .maybeSingle();
-      const cloudPath = data?.avatar_path ? String(data.avatar_path) : null;
-      if (cloudPath) {
-        path = cloudPath;
-        const local = await getDeviceProfile(opts.userId);
-        if (local && local.avatar_path !== cloudPath) {
-          await setDeviceProfile(opts.userId, { ...local, avatar_path: cloudPath });
+    const mode = await getStorageMode(opts.userId);
+    if (cloudSyncEnabled(mode)) {
+      try {
+        const { data } = await supabase
+          .from('profiles')
+          .select('avatar_path')
+          .eq('user_id', opts.userId)
+          .maybeSingle();
+        const cloudPath = data?.avatar_path ? String(data.avatar_path) : null;
+        if (cloudPath) {
+          path = cloudPath;
+          const local = await getDeviceProfile(opts.userId);
+          if (local && local.avatar_path !== cloudPath) {
+            await setDeviceProfile(opts.userId, { ...local, avatar_path: cloudPath });
+          }
         }
+      } catch {
+        // ignore — fall through to OAuth picture
       }
-    } catch {
-      // ignore — fall through to OAuth picture
     }
   }
 
@@ -267,8 +296,27 @@ export async function resolveAvatarDisplayUrl(opts: {
   return authPictureUrl(opts.authMeta);
 }
 
+function safeAvatarExt(uri: string, mime?: string): string {
+  if (mime) {
+    const sub = mime.toLowerCase().split('/')[1]?.split(';')[0]?.trim();
+    if (sub && ALLOWED_AVATAR_EXTS.has(sub)) return sub === 'jpeg' ? 'jpg' : sub;
+  }
+  const clean = uri.split('?')[0].split('#')[0];
+  const base = clean.slice(clean.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  if (dot > 0) {
+    const ext = base.slice(dot + 1).toLowerCase();
+    if (ALLOWED_AVATAR_EXTS.has(ext)) return ext === 'jpeg' ? 'jpg' : ext;
+  }
+  return 'jpg';
+}
+
 export async function uploadAvatar(userId: string, localUri: string): Promise<string> {
-  // Durable local copy first — blob: URIs die on refresh (especially on web).
+  if (isGuestUserId(userId)) {
+    throw new Error('Sign in with an account to upload a profile photo.');
+  }
+
+  // Durable local copy first — blob:/content: URIs die on refresh or Android picker revoke.
   let durableLocal = localUri;
   try {
     const { persistReceiptLocally } = await import('@/lib/receipts');
@@ -277,13 +325,21 @@ export async function uploadAvatar(userId: string, localUri: string): Promise<st
     durableLocal = localUri;
   }
 
+  const mode = await getStorageMode(userId);
+  if (!cloudSyncEnabled(mode)) {
+    clearAvatarUrlCache();
+    await updateProfile(userId, { avatar_path: durableLocal });
+    return durableLocal;
+  }
+
   try {
-    const response = await fetch(localUri);
+    const fetchUri = receiptDisplayUri(durableLocal) ?? localUri;
+    const response = await fetch(fetchUri);
     const blob = await response.blob();
-    const ext = localUri.toLowerCase().includes('.png') ? 'png' : 'jpg';
+    const ext = safeAvatarExt(durableLocal || localUri, blob.type);
     const path = `${userId}/avatar-${Date.now()}.${ext}`;
     const { error } = await supabase.storage.from('avatars').upload(path, blob, {
-      contentType: blob.type || `image/${ext}`,
+      contentType: blob.type || (ext === 'png' ? 'image/png' : `image/${ext === 'jpg' ? 'jpeg' : ext}`),
       upsert: true,
     });
     if (error) throw new Error(error.message);
@@ -292,10 +348,8 @@ export async function uploadAvatar(userId: string, localUri: string): Promise<st
     // Warm cache with a signed URL so Home can show it immediately.
     void getAvatarSignedUrl(path);
     return path;
-  } catch (err) {
-    if (!isNetworkError(err) && !/storage|bucket|row-level|policy|not found/i.test(String((err as Error)?.message || err))) {
-      // Still keep a local photo rather than leaving the header blank.
-    }
+  } catch {
+    // Still keep the durable local photo rather than leaving the header blank offline.
     clearAvatarUrlCache();
     await updateProfile(userId, { avatar_path: durableLocal });
     return durableLocal;
@@ -308,11 +362,21 @@ export async function deleteOwnAccount(userId?: string): Promise<void> {
   const uid = userId || sessionData.session?.user?.id;
   if (!uid) throw new Error('Not signed in.');
 
+  // Delete uploaded avatars, account icons, and receipts from Storage before removing the auth user.
+  try {
+    const { wipeCloudStorageForUser } = await import('@/lib/eraseData');
+    await wipeCloudStorageForUser(uid);
+  } catch {
+    // Best-effort storage cleanup.
+  }
+
   const { error } = await supabase.rpc('delete_own_account');
   if (error) {
     if (/function|does not exist|schema cache/i.test(error.message)) {
       throw new Error(
-        'Account deletion is not set up on the server. Run schema_v25_delete_account.sql in the Supabase SQL Editor, then try again.'
+        __DEV__
+          ? 'Account deletion RPC is not installed on Supabase. Run supabase/schema_v26_launch_fixes.sql in the SQL Editor.'
+          : 'Account deletion is temporarily unavailable. Please try again later or contact Wallex support.'
       );
     }
     throw new Error(error.message);
@@ -335,10 +399,14 @@ export function friendlyDbError(error: unknown): string {
   if (
     /does not exist|could not find the table|schema cache|relation .* does not exist/i.test(msg)
   ) {
-    return 'Database table missing. Run schema.sql then schema_v2 through schema_v25 in the Supabase SQL Editor.';
+    return __DEV__
+      ? 'Database table missing. Run schema migrations in the Supabase SQL Editor.'
+      : 'Service update in progress. Please try again in a moment.';
   }
   if (/row-level security|permission denied|violates/i.test(msg)) {
-    return `Permission/database rule blocked this action: ${msg}`;
+    return __DEV__
+      ? `Permission/database rule blocked this action: ${msg}`
+      : 'You do not have permission to complete this action. Please sign in again.';
   }
   if (/auth row could not be deleted|Not authenticated/i.test(msg)) {
     return msg;

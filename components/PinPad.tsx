@@ -1,9 +1,9 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
+import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { resolveAppTextStyle } from '@/constants/Typography';
-import { useColorScheme } from '@/components/useColorScheme';
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'back'] as const;
 
@@ -17,7 +17,7 @@ type Props = {
   hint?: string | null;
 };
 
-/** In-app PIN keypad — no system App Lock / device credential UI. */
+/** In-app PIN keypad — responsive 3-column grid across compact & large screens. */
 export function PinPad({
   value,
   onChange,
@@ -27,6 +27,13 @@ export function PinPad({
   hint = '4–6 digits',
 }: Props) {
   const colors = Colors[useColorScheme()];
+  const { width } = useWindowDimensions();
+
+  // Always fit 3 keys + 2 gaps comfortably even on narrow 320px screens.
+  const gridWidth = Math.min(308, Math.max(240, width - 48));
+  const gap = 12;
+  const keyWidth = Math.floor((gridWidth - gap * 2) / 3);
+  const keyHeight = Math.min(64, Math.max(54, Math.round(keyWidth * 0.72)));
 
   function press(key: (typeof KEYS)[number]) {
     if (disabled) return;
@@ -47,7 +54,10 @@ export function PinPad({
 
   return (
     <View style={styles.wrap}>
-      <View style={styles.dots}>
+      <View
+        style={styles.dots}
+        accessible
+        accessibilityLabel={`${value.length} of ${slots} PIN digits entered`}>
         {Array.from({ length: slots }).map((_, i) => (
           <View
             key={i}
@@ -62,28 +72,43 @@ export function PinPad({
         ))}
       </View>
 
-      <View style={styles.grid}>
+      <View style={[styles.grid, { width: gridWidth, gap }]}>
         {KEYS.map((key, index) => {
           if (key === '') {
-            return <View key={`empty-${index}`} style={styles.key} />;
+            return (
+              <View
+                key={`empty-${index}`}
+                style={{ width: keyWidth, height: keyHeight }}
+              />
+            );
           }
+          const isBack = key === 'back';
           return (
             <Pressable
-              key={key === 'back' ? 'back' : key}
+              key={isBack ? 'back' : key}
               disabled={disabled}
               onPress={() => press(key)}
+              accessibilityRole="button"
+              accessibilityLabel={isBack ? 'Delete digit' : `Digit ${key}`}
               style={({ pressed }) => [
                 styles.key,
                 {
+                  width: keyWidth,
+                  height: keyHeight,
                   backgroundColor: pressed ? colors.primarySoft : colors.card,
                   borderColor: colors.border,
                   opacity: disabled ? 0.5 : 1,
                 },
               ]}>
-              {key === 'back' ? (
+              {isBack ? (
                 <FontAwesome name="long-arrow-left" size={20} color={colors.text} />
               ) : (
-                <Text style={resolveAppTextStyle({ color: colors.text, fontSize: 26, fontWeight: '700' })}>
+                <Text
+                  style={resolveAppTextStyle({
+                    color: colors.text,
+                    fontSize: 26,
+                    fontWeight: '700',
+                  })}>
                   {key}
                 </Text>
               )}
@@ -124,16 +149,12 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   grid: {
-    width: '100%',
-    maxWidth: 320,
+    direction: 'ltr',
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'center',
-    gap: 12,
   },
   key: {
-    width: 88,
-    height: 64,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',

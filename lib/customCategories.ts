@@ -1,8 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { CATEGORIES } from '@/constants/Categories';
+import { CATEGORIES, isReservedSystemCategory } from '@/constants/Categories';
 import { GUEST_USER_ID, isGuest, isGuestUserId } from '@/lib/guest';
+import { newUuid } from '@/lib/ids';
 import { getSessionCacheUser } from '@/lib/sessionCache';
+import { cloudSyncEnabled, getStorageMode } from '@/lib/storageMode';
 import { supabase } from '@/lib/supabase';
 
 export type CategoryScope = 'expense' | 'income' | 'both';
@@ -14,7 +16,7 @@ export type CustomCategory = {
   color: string;
 };
 
-const STORAGE_KEY = 'expense_tracker_custom_categories';
+const STORAGE_KEY = 'wallex_custom_categories';
 const listeners = new Set<() => void>();
 
 const CUSTOM_COLORS = [
@@ -29,7 +31,13 @@ const CUSTOM_COLORS = [
 ];
 
 function notify() {
-  listeners.forEach((listener) => listener());
+  listeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  });
 }
 
 export function subscribeCustomCategories(listener: () => void) {
@@ -56,30 +64,32 @@ function normalize(list: unknown, fallbackIndex = 0): CustomCategory[] {
       return {
         id: String(row.id || `${row.name}-${index + fallbackIndex}`),
         name: row.name.trim(),
-        scope: row.scope === 'expense' || row.scope === 'income' || row.scope === 'both' ? row.scope : 'both',
+        scope:
+          row.scope === 'expense' || row.scope === 'income' || row.scope === 'both'
+            ? row.scope
+            : 'both',
         color: row.color || colorForCustomCategory(row.name, index),
       };
     })
-    .filter((c) => c.name);
+    .filter((c) => c.name && !isReservedSystemCategory(c.name));
 }
 
 function scopedKey(userId: string) {
   return `${STORAGE_KEY}:${userId}`;
 }
 
-async function localKey(): Promise<string> {
-  if (isGuest()) return scopedKey(GUEST_USER_ID);
-  // Prefer session cache — avoid supabase.auth.getUser() on the capture hot path.
+async function resolveOwnerId(): Promise<string> {
+  if (isGuest()) return GUEST_USER_ID;
   const cached = getSessionCacheUser();
-  if (cached && !isGuestUserId(cached)) return scopedKey(cached);
+  if (cached && !isGuestUserId(cached)) return cached;
   try {
-    const { data } = await supabase.auth.getUser();
-    const id = data.user?.id;
-    if (id && !isGuestUserId(id)) return scopedKey(id);
+    const { data } = await supabase.auth.getSession();
+    const id = data.session?.user?.id;
+    if (id && !isGuestUserId(id)) return id;
   } catch {
     // fall through
   }
-  return scopedKey(GUEST_USER_ID);
+  return GUEST_USER_ID;
 }
 
 /** Disk-only customs — never hits Supabase. Safe for notification capture. */
@@ -89,11 +99,16 @@ export async function listCustomCategoriesLocal(): Promise<CustomCategory[]> {
 
 async function readLocal(): Promise<CustomCategory[]> {
   try {
-    const key = await localKey();
+    const owner = await resolveOwnerId();
+    const key = scopedKey(owner);
     let raw = await AsyncStorage.getItem(key);
-    if (!raw && key !== STORAGE_KEY && !isGuest()) {
+    if (!raw && !isGuestUserId(owner)) {
       raw = await AsyncStorage.getItem(STORAGE_KEY);
-      if (raw) await AsyncStorage.setItem(key, raw);
+      if (raw) {
+        await AsyncStorage.setItem(key, raw);
+        // Remove legacy unscoped key after 1-time migration so other users on this device never inherit it.
+        await AsyncStorage.removeItem(STORAGE_KEY).catch(() => undefined);
+      }
     }
     if (!raw) return [];
     return normalize(JSON.parse(raw));
@@ -103,8 +118,8 @@ async function readLocal(): Promise<CustomCategory[]> {
 }
 
 async function persist(list: CustomCategory[]) {
-  const key = await localKey();
-  await AsyncStorage.setItem(key, JSON.stringify(list));
+  const owner = await resolveOwnerId();
+  await AsyncStorage.setItem(scopedKey(owner), JSON.stringify(list));
   notify();
   try {
     const { invalidateCaptureCaches } = await import('@/lib/transactionCapture/prefs');
@@ -112,44 +127,49 @@ async function persist(list: CustomCategory[]) {
   } catch {
     // optional
   }
-  if (isGuest()) return;
-  const { data } = await supabase.auth.getUser();
-  const userId = data.user?.id;
-  if (!userId || isGuestUserId(userId)) return;
-  const { error } = await supabase
-    .from('profiles')
-    .update({ custom_categories: list, updated_at: new Date().toISOString() })
-    .eq('user_id', userId);
-  if (error && !/custom_categories/i.test(error.message)) {
-    // Column missing until schema_v22; keep local copy.
+  if (isGuest() || isGuestUserId(owner)) return;
+  const mode = await getStorageMode(owner).catch(() => 'local' as const);
+  if (!cloudSyncEnabled(mode)) return;
+  try {
+    await supabase
+      .from('profiles')
+      .update({ custom_categories: list, updated_at: new Date().toISOString() })
+      .eq('user_id', owner);
+  } catch {
+    // Keep local copy offline or when custom_categories column isn't present.
   }
 }
 
 export async function listCustomCategories(): Promise<CustomCategory[]> {
   const local = await readLocal();
   if (isGuest()) return local;
-  const { data: auth } = await supabase.auth.getUser();
-  const userId = auth.user?.id;
-  if (!userId || isGuestUserId(userId)) return local;
+  const owner = await resolveOwnerId();
+  if (isGuestUserId(owner)) return local;
+  const mode = await getStorageMode(owner).catch(() => 'local' as const);
+  if (!cloudSyncEnabled(mode)) return local;
 
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('custom_categories')
-    .eq('user_id', userId)
-    .maybeSingle();
-  if (error || !data) return local;
-
-  const cloud = normalize(data.custom_categories);
-  if (cloud.length) {
-    const same = JSON.stringify(cloud) === JSON.stringify(local);
-    if (!same) await AsyncStorage.setItem(scopedKey(userId), JSON.stringify(cloud));
-    return cloud;
-  }
-  if (local.length) {
-    await supabase
+  try {
+    const { data, error } = await supabase
       .from('profiles')
-      .update({ custom_categories: local, updated_at: new Date().toISOString() })
-      .eq('user_id', userId);
+      .select('custom_categories')
+      .eq('user_id', owner)
+      .maybeSingle();
+    if (error || !data) return local;
+
+    const cloud = normalize(data.custom_categories);
+    if (cloud.length) {
+      const same = JSON.stringify(cloud) === JSON.stringify(local);
+      if (!same) await AsyncStorage.setItem(scopedKey(owner), JSON.stringify(cloud));
+      return cloud;
+    }
+    if (local.length) {
+      await supabase
+        .from('profiles')
+        .update({ custom_categories: local, updated_at: new Date().toISOString() })
+        .eq('user_id', owner);
+    }
+  } catch {
+    // Offline — keep local copy cleanly.
   }
   return local;
 }
@@ -161,6 +181,9 @@ export async function addCustomCategory(input: {
   const name = input.name.trim();
   if (!name) throw new Error('Enter a category name.');
   if (name.length > 32) throw new Error('Keep category names under 32 characters.');
+  if (isReservedSystemCategory(name)) {
+    throw new Error('That category name is reserved by Wallex.');
+  }
   if (CATEGORIES.some((c) => c.toLowerCase() === name.toLowerCase())) {
     throw new Error('That built-in category already exists.');
   }
@@ -171,7 +194,7 @@ export async function addCustomCategory(input: {
   }
 
   const row: CustomCategory = {
-    id: `${Date.now()}`,
+    id: newUuid(),
     name,
     scope: input.scope ?? 'both',
     color: colorForCustomCategory(name, existing.length),

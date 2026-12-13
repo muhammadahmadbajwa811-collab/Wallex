@@ -12,9 +12,11 @@ import { WORLD_CURRENCIES, type WorldCurrencyCode } from '@/constants/WorldCurre
 import { useAuth } from '@/lib/auth';
 import { isGuestUserId } from '@/lib/guest';
 import { currencyFromDeviceLocale } from '@/lib/localeCurrency';
+import { hasPendingOutbox } from '@/lib/offline';
+import { cloudSyncEnabled, getStorageMode } from '@/lib/storageMode';
 import { supabase } from '@/lib/supabase';
 
-const CURRENCY_KEY = 'expense_tracker_currency';
+const CURRENCY_KEY = 'wallex_currency';
 
 export const CURRENCIES = WORLD_CURRENCIES;
 export type CurrencyCode = WorldCurrencyCode;
@@ -55,52 +57,83 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
   const [currency, setCurrencyState] = useState<CurrencyCode>(() => currencyFromDeviceLocale());
 
   useEffect(() => {
+    let alive = true;
     const id = user?.id ?? null;
     const fallback = currencyFromDeviceLocale();
-    AsyncStorage.getItem(storageKey(id)).then((value) => {
-      if (value && isCurrencyCode(value)) {
-        setCurrencyState(value);
-        return;
-      }
-      if (id && !isGuestUserId(id)) {
-        AsyncStorage.getItem(CURRENCY_KEY).then((legacy) => {
+
+    void (async () => {
+      try {
+        const value = await AsyncStorage.getItem(storageKey(id));
+        if (!alive) return;
+        if (value && isCurrencyCode(value)) {
+          setCurrencyState(value);
+          return;
+        }
+        if (id && !isGuestUserId(id)) {
+          const legacy = await AsyncStorage.getItem(CURRENCY_KEY);
+          if (!alive) return;
           if (legacy && isCurrencyCode(legacy)) {
             setCurrencyState(legacy);
             void AsyncStorage.setItem(storageKey(id), legacy);
             return;
           }
-          setCurrencyState(fallback);
-        });
-        return;
+        }
+        setCurrencyState(fallback);
+      } catch {
+        if (alive) setCurrencyState(fallback);
       }
-      setCurrencyState(fallback);
-    });
+    })();
+
+    return () => {
+      alive = false;
+    };
   }, [user?.id]);
 
   useEffect(() => {
-    if (!user || isGuestUserId(user.id)) return;
-    supabase
-      .from('profiles')
-      .select('currency')
-      .eq('user_id', user.id)
-      .maybeSingle()
-      .then(({ data }) => {
+    const id = user?.id ?? null;
+    if (!id || isGuestUserId(id)) return;
+    let alive = true;
+
+    void (async () => {
+      try {
+        const mode = await getStorageMode(id);
+        if (!alive || !cloudSyncEnabled(mode)) return;
+        if (await hasPendingOutbox(id, 'profiles')) return;
+        if (!alive) return;
+
+        const { data } = await supabase
+          .from('profiles')
+          .select('currency')
+          .eq('user_id', id)
+          .maybeSingle();
+        if (!alive) return;
         if (data?.currency && isCurrencyCode(String(data.currency))) {
           setCurrencyState(data.currency as CurrencyCode);
-          void AsyncStorage.setItem(storageKey(user.id), data.currency);
+          void AsyncStorage.setItem(storageKey(id), data.currency);
         }
-      });
-  }, [user]);
+      } catch {
+        // Keep the currency saved on this phone.
+      }
+    })();
 
-  const setCurrency = useCallback(async (code: CurrencyCode) => {
-    setCurrencyState(code);
-    await AsyncStorage.setItem(storageKey(user?.id), code);
+    return () => {
+      alive = false;
+    };
   }, [user?.id]);
+
+  const setCurrency = useCallback(
+    async (code: CurrencyCode) => {
+      setCurrencyState(code);
+      await AsyncStorage.setItem(storageKey(user?.id), code);
+    },
+    [user?.id]
+  );
 
   const formatMoney = useCallback(
     (amount: number) => {
       const symbol = getSymbol(currency);
-      const value = Number.isFinite(amount) ? amount : 0;
+      const raw = Number.isFinite(amount) ? amount : 0;
+      const value = Math.abs(raw) < 0.0005 ? 0 : raw;
       const formatted = Math.abs(value).toLocaleString(undefined, {
         minimumFractionDigits: 0,
         maximumFractionDigits: 2,

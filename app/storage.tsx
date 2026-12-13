@@ -1,6 +1,6 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ScreenHero } from '@/components/ScreenHero';
@@ -8,9 +8,16 @@ import { Card, PrimaryButton } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { useAuth } from '@/lib/auth';
-import { getLastOnline } from '@/lib/connectivity';
+import { getLastOnline, subscribeConnectivity } from '@/lib/connectivity';
 import { useLanguage } from '@/lib/i18n';
-import { listPendingSync, onStorageModeChanged, requestSync, subscribeOfflineSync, isSyncing } from '@/lib/offline';
+import {
+  isSyncing,
+  listPendingSync,
+  onStorageModeChanged,
+  requestSync,
+  subscribeOfflineSync,
+} from '@/lib/offline';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import {
   STORAGE_MODE_OPTIONS,
   type StorageMode,
@@ -19,6 +26,7 @@ import {
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
 
 export default function StorageScreen() {
+  useFocusedStatusBar('light');
   const colors = Colors[useColorScheme()];
   const { t } = useLanguage();
   const { user, isGuest } = useAuth();
@@ -26,21 +34,29 @@ export default function StorageScreen() {
   const router = useRouter();
   const [pendingSync, setPendingSync] = useState(0);
   const [syncingNow, setSyncingNow] = useState(false);
+  const [online, setOnline] = useState<boolean | null>(() => getLastOnline());
+  const switchingRef = useRef(false);
 
   useEffect(() => {
+    const unsubConn = subscribeConnectivity((state) => setOnline(state));
     if (!user || isGuest) {
       setPendingSync(0);
-      return;
+      return () => unsubConn();
     }
     const refresh = () => {
       setSyncingNow(isSyncing());
       void listPendingSync(user.id).then((items) => setPendingSync(items.length));
     };
     refresh();
-    return subscribeOfflineSync(refresh);
+    const unsubSync = subscribeOfflineSync(refresh);
+    return () => {
+      unsubConn();
+      unsubSync();
+    };
   }, [user, isGuest]);
 
   async function onStorageChoice(next: StorageMode) {
+    if (switchingRef.current) return;
     if (isGuest || !user) {
       showMessage(
         t('settings.confirm.createAccountTitle'),
@@ -49,16 +65,21 @@ export default function StorageScreen() {
       return;
     }
     if (next === storageMode) return;
-    if (next === 'local') {
-      const ok = await confirmAction(
-        t('settings.confirm.localOnlyTitle'),
-        t('settings.confirm.localOnlyBody')
-      );
-      if (!ok) return;
+    switchingRef.current = true;
+    try {
+      if (next === 'local') {
+        const ok = await confirmAction(
+          t('settings.confirm.localOnlyTitle'),
+          t('settings.confirm.localOnlyBody')
+        );
+        if (!ok) return;
+      }
+      const previous = storageMode;
+      await setStorageModePref(next);
+      await onStorageModeChanged(user.id, next, previous);
+    } finally {
+      switchingRef.current = false;
     }
-    const previous = storageMode;
-    await setStorageModePref(next);
-    await onStorageModeChanged(user.id, next, previous);
   }
 
   const optionCopy: Record<StorageMode, { title: string; subtitle: string }> = {
@@ -130,7 +151,8 @@ export default function StorageScreen() {
                       <FontAwesome name="check" size={14} color={colors.primary} />
                     ) : null}
                   </View>
-                  <Text style={{ color: colors.textMuted, marginTop: 4, fontSize: 13, lineHeight: 18 }}>
+                  <Text
+                    style={{ color: colors.textMuted, marginTop: 4, fontSize: 13, lineHeight: 18 }}>
                     {copy.subtitle}
                   </Text>
                 </Pressable>
@@ -140,17 +162,19 @@ export default function StorageScreen() {
 
           {!isGuest ? (
             <Pressable
-              onPress={() => user && void requestSync(user.id, { force: true })}
+              onPress={() =>
+                user && storageMode !== 'local' && void requestSync(user.id, { force: true })
+              }
               style={{ marginTop: 14 }}>
               <Text style={{ color: colors.primary, fontWeight: '700' }}>
-                {syncingNow
-                  ? t('settings.backingUp')
-                  : pendingSync > 0
-                    ? t('settings.pendingBackup', undefined, { n: pendingSync })
-                    : getLastOnline() === false
-                      ? t('settings.offlineSaved')
-                      : storageMode === 'local'
-                        ? t('settings.cloudOff')
+                {storageMode === 'local'
+                  ? t('settings.cloudOff')
+                  : syncingNow
+                    ? t('settings.backingUp')
+                    : pendingSync > 0
+                      ? t('settings.pendingBackup', undefined, { n: pendingSync })
+                      : online === false
+                        ? t('settings.offlineSaved')
                         : t('settings.allCaughtUp')}
               </Text>
             </Pressable>

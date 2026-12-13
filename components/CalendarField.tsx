@@ -1,4 +1,4 @@
-import { format, parseISO } from 'date-fns';
+import { format, isValid, parseISO } from 'date-fns';
 import { useEffect, useState, type ComponentType } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -19,6 +19,17 @@ type CalendarProps = {
   disableAllTouchEventsForDisabledDays?: boolean;
   enableSwipeMonths?: boolean;
 };
+
+function safeFormatDate(iso: string | null, pattern: string, fallback: string): string {
+  if (!iso) return fallback;
+  try {
+    const parsed = parseISO(iso);
+    if (!isValid(parsed)) return fallback;
+    return format(parsed, pattern);
+  } catch {
+    return fallback;
+  }
+}
 
 export function CalendarField({
   value,
@@ -46,7 +57,8 @@ export function CalendarField({
   const { weekStartsOn } = useWeekStart();
   const [open, setOpen] = useState(false);
   const [Calendar, setCalendar] = useState<ComponentType<CalendarProps> | null>(null);
-  const calendarValue = value || toDateInputValue(new Date());
+  const validValue = value && isValid(parseISO(value)) ? value : null;
+  const calendarValue = validValue || toDateInputValue(new Date());
 
   useEffect(() => {
     if (!open || Calendar) return;
@@ -61,11 +73,21 @@ export function CalendarField({
     };
   }, [open, Calendar]);
 
+  const displayText = compact
+    ? validValue
+      ? `${label} · ${safeFormatDate(validValue, 'MMM d', label)}`
+      : label
+    : validValue
+      ? safeFormatDate(validValue, 'EEE, MMM d, yyyy', emptyLabel)
+      : emptyLabel;
+
   return (
     <View style={{ marginBottom: compact ? 0 : 14 }}>
       {compact ? null : <Text style={[styles.label, { color: colors.text }]}>{label}</Text>}
       <Pressable
         onPress={() => setOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}: ${displayText}`}
         style={[
           styles.field,
           compact && styles.fieldCompact,
@@ -73,17 +95,11 @@ export function CalendarField({
         ]}>
         <Text
           style={{
-            color: value ? colors.text : colors.textMuted,
+            color: validValue ? colors.text : colors.textMuted,
             fontSize: compact ? 13 : 16,
             fontWeight: '600',
           }}>
-          {compact
-            ? value
-              ? `${label} · ${format(parseISO(value), 'MMM d')}`
-              : label
-            : value
-              ? format(parseISO(value), 'EEE, MMM d, yyyy')
-              : emptyLabel}
+          {displayText}
         </Text>
         {compact ? null : (
           <Text style={{ color: colors.primary, fontWeight: '700' }}>Calendar</Text>
@@ -110,18 +126,24 @@ export function CalendarField({
               setOpen(false);
             }}
             markedDates={
-              value ? { [value]: { selected: true, selectedColor: colors.primary } } : undefined
+              validValue
+                ? { [validValue]: { selected: true, selectedColor: colors.primary } }
+                : undefined
             }
             theme={{
               backgroundColor: colors.card,
               calendarBackground: colors.card,
               dayTextColor: colors.text,
               monthTextColor: colors.text,
-              textDisabledColor: colors.textMuted,
-              todayTextColor: colors.accent,
+              textSectionTitleColor: colors.textMuted,
+              textDisabledColor: `${colors.textMuted}66`,
+              todayTextColor: colors.primary,
               arrowColor: colors.primary,
               selectedDayBackgroundColor: colors.primary,
               selectedDayTextColor: '#fff',
+              textDayFontWeight: '600',
+              textMonthFontWeight: '800',
+              textDayHeaderFontWeight: '700',
             }}
           />
         ) : (

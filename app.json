@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "Expense Tracker",
+    "name": "Wallex",
     "slug": "expense-tracker",
-    "version": "1.1.2",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "expensetracker",
+    "scheme": "wallex",
     "userInterfaceStyle": "automatic",
     "jsEngine": "hermes",
     "ios": {
@@ -14,8 +14,8 @@
       "userInterfaceStyle": "automatic"
     },
     "android": {
-      "package": "com.expensetracker.app",
-      "versionCode": 13,
+      "package": "com.wallex.app",
+      "versionCode": 17,
       "softwareKeyboardLayoutMode": "resize",
       "userInterfaceStyle": "automatic",
       "allowBackup": true,
@@ -25,7 +25,6 @@
       },
       "permissions": [
         "android.permission.POST_NOTIFICATIONS",
-        "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.WAKE_LOCK",
         "android.permission.USE_BIOMETRIC",
@@ -52,26 +51,26 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Allow Expense Tracker to use Face ID to unlock the app."
+          "faceIDPermission": "Allow Wallex to use Face ID to unlock the app."
         }
       ],
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#F5F6FA",
-          "image": "./assets/images/splash-tick.webp",
-          "imageWidth": 180,
+          "backgroundColor": "#FF5B3D",
+          "image": "./assets/images/splash-blank.png",
+          "imageWidth": 1,
           "dark": {
-            "backgroundColor": "#F5F6FA",
-            "image": "./assets/images/splash-tick.webp",
-            "imageWidth": 180
+            "backgroundColor": "#FF5B3D",
+            "image": "./assets/images/splash-blank.png",
+            "imageWidth": 1
           }
         }
       ],
       [
         "expo-secure-store",
         {
-          "configureAndroidBackup": true
+          "configureAndroidBackup": false
         }
       ],
       "@react-native-community/datetimepicker",
@@ -81,7 +80,7 @@
         {
           "icon": "./assets/images/notification-icon.png",
           "color": "#FF5B3D",
-          "defaultChannel": "expense-tracker-reminders",
+          "defaultChannel": "wallex-reminders",
           "sounds": [],
           "enableBackgroundRemoteNotifications": false
         }

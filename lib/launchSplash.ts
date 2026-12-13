@@ -1,10 +1,18 @@
 /**
- * The branded arrow intro plays once per process (cold start).
- * Returning from background keeps JS memory, so it will not replay.
- * Force-closing the app starts a new process and plays it again.
+ * The branded splash intro plays once per process (cold start).
+ * Separating read from mark keeps React 19 StrictMode double-init safe.
  */
 let hasPlayed = false;
 
+export function shouldPlayLaunchSplash(): boolean {
+  return !hasPlayed;
+}
+
+export function markLaunchSplashPlayed(): void {
+  hasPlayed = true;
+}
+
+/** @deprecated Prefer shouldPlayLaunchSplash + markLaunchSplashPlayed */
 export function consumeLaunchSplash(): boolean {
   if (hasPlayed) return false;
   hasPlayed = true;

@@ -1,15 +1,15 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CurrencyPickerModal } from '@/components/CurrencyPickerModal';
 import { KeyboardScreen } from '@/components/KeyboardScreen';
 import { Field, Label, PrimaryButton } from '@/components/ui';
-import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import Colors from '@/constants/Colors';
 import {
   createAccount,
   listAccounts,
@@ -19,10 +19,11 @@ import {
 } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { getCurrencyInfo, useCurrency, type CurrencyCode } from '@/lib/currency';
+import { useLanguage } from '@/lib/i18n';
 import { endOnboardingPreview, markOnboardingComplete } from '@/lib/onboarding';
 import { updateProfile, uploadAvatar } from '@/lib/profiles';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import { paramString, showMessage } from '@/lib/uiFeedback';
-import { useLanguage } from '@/lib/i18n';
 
 const HOW_IT_WORKS_ICONS: ComponentProps<typeof FontAwesome>['name'][] = [
   'pencil',
@@ -39,7 +40,9 @@ function parseOpening(raw: string): number {
 }
 
 export default function OnboardingScreen() {
-  const colors = Colors[useColorScheme()];
+  const scheme = useColorScheme();
+  useFocusedStatusBar(scheme === 'dark' ? 'light' : 'dark');
+  const colors = Colors[scheme];
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, isGuest } = useAuth();
@@ -70,15 +73,22 @@ export default function OnboardingScreen() {
   const [finishing, setFinishing] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState(
-    user?.user_metadata?.full_name?.trim?.() ||
-      user?.user_metadata?.name?.trim?.() ||
-      ''
+    user?.user_metadata?.full_name?.trim?.() || user?.user_metadata?.name?.trim?.() || ''
   );
   const [phone, setPhone] = useState('');
   const [age, setAge] = useState('');
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const [opening, setOpening] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
+
+  const finishingRef = useRef(false);
+
+  // Ensure preview flag always clears even if user exits via Android hardware Back button.
+  useEffect(() => {
+    return () => {
+      if (preview) endOnboardingPreview();
+    };
+  }, [preview]);
 
   const currencyInfo = getCurrencyInfo(currency);
 
@@ -93,14 +103,14 @@ export default function OnboardingScreen() {
         setProfileError('Name is required.');
         return null;
       }
-      if (digits.length < 7 || digits.length > 15) {
-        setProfileError('Enter a valid phone number (7–15 digits, any country).');
+      if (phoneVal.length > 0 && (digits.length < 7 || digits.length > 15)) {
+        setProfileError('Phone is optional. If entered, use 7–15 digits.');
         return null;
       }
     }
 
     let ageVal: number | null = null;
-    if (age.trim()) {
+    if (!isGuest && age.trim()) {
       const n = Number(age.trim());
       if (!Number.isInteger(n) || n < 13 || n > 120) {
         setProfileError('Age is optional. If you add it, use 13–120.');
@@ -113,6 +123,7 @@ export default function OnboardingScreen() {
   }
 
   async function onPickPhoto() {
+    if (isGuest) return;
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
       showMessage('Permission needed', 'Allow photo access to set a profile picture.');
@@ -175,12 +186,12 @@ export default function OnboardingScreen() {
       closePreview();
       return;
     }
-    if (!user || finishing) return;
+    if (!user || finishingRef.current) return;
 
     const profile = validateProfile();
-    // Signed-in users must complete required profile fields before finishing.
     if (!isGuest && !profile) return;
 
+    finishingRef.current = true;
     setFinishing(true);
     const name = profile?.name || displayName.trim() || null;
     const phoneVal = profile?.phoneVal || phone.trim() || null;
@@ -209,6 +220,7 @@ export default function OnboardingScreen() {
       await markOnboardingComplete(user.id);
       router.replace('/(tabs)');
     } finally {
+      finishingRef.current = false;
       setFinishing(false);
     }
   }
@@ -233,9 +245,22 @@ export default function OnboardingScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <View style={[styles.top, { paddingTop: topPad + 8, borderBottomColor: colors.border }]}>
-        <Text style={[styles.brand, { color: colors.textMuted }]}>Expense Tracker</Text>
+        {step > 0 ? (
+          <Pressable
+            onPress={() => setStep((s) => Math.max(0, s - 1))}
+            hitSlop={10}
+            style={styles.backRow}>
+            <FontAwesome name="chevron-left" size={13} color={colors.primary} />
+            <Text style={[styles.backText, { color: colors.primary }]}>Back</Text>
+          </Pressable>
+        ) : (
+          <Text style={[styles.brand, { color: colors.textMuted }]}>Wallex</Text>
+        )}
         {preview ? (
-          <Pressable onPress={closePreview} hitSlop={12} style={[styles.closeBtn, { borderColor: colors.border }]}>
+          <Pressable
+            onPress={closePreview}
+            hitSlop={12}
+            style={[styles.closeBtn, { borderColor: colors.border }]}>
             <FontAwesome name="times" size={14} color={colors.text} />
           </Pressable>
         ) : (
@@ -246,7 +271,7 @@ export default function OnboardingScreen() {
       </View>
 
       {preview ? (
-        <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 16) + 16 }]}>
+        <View style={[styles.previewBody, { paddingBottom: Math.max(insets.bottom, 16) + 16 }]}>
           <View style={[styles.iconWrap, { backgroundColor: colors.primarySoft }]}>
             <FontAwesome name={how.icon} size={28} color={colors.primary} />
           </View>
@@ -275,11 +300,7 @@ export default function OnboardingScreen() {
           </View>
         </View>
       ) : (
-        <KeyboardScreen
-          contentContainerStyle={[
-            styles.body,
-            { paddingBottom: Math.max(insets.bottom, 16) + 16, flexGrow: 1 },
-          ]}>
+        <KeyboardScreen contentContainerStyle={styles.scrollBody}>
           {step === 0 ? (
             <>
               <Text style={[styles.title, { color: colors.text }]}>
@@ -289,18 +310,23 @@ export default function OnboardingScreen() {
                 {isGuest ? t('onboarding.profileGuest') : t('onboarding.profileBody')}
               </Text>
 
-              <Pressable onPress={onPickPhoto} style={styles.avatarPick} accessibilityRole="button">
-                {avatarUri ? (
-                  <Image source={{ uri: avatarUri }} style={styles.avatarImg} />
-                ) : (
-                  <View style={[styles.avatarPlaceholder, { backgroundColor: colors.primarySoft }]}>
-                    <FontAwesome name="camera" size={20} color={colors.primary} />
-                  </View>
-                )}
-                <Text style={{ color: colors.primary, fontWeight: '700', marginTop: 8 }}>
-                  {avatarUri ? t('onboarding.changePhoto') : t('onboarding.addPhoto')}
-                </Text>
-              </Pressable>
+              {!isGuest ? (
+                <Pressable
+                  onPress={() => void onPickPhoto()}
+                  style={styles.avatarPick}
+                  accessibilityRole="button">
+                  {avatarUri ? (
+                    <Image source={{ uri: avatarUri }} style={styles.avatarImg} />
+                  ) : (
+                    <View style={[styles.avatarPlaceholder, { backgroundColor: colors.primarySoft }]}>
+                      <FontAwesome name="camera" size={20} color={colors.primary} />
+                    </View>
+                  )}
+                  <Text style={{ color: colors.primary, fontWeight: '700', marginTop: 8 }}>
+                    {avatarUri ? t('onboarding.changePhoto') : t('onboarding.addPhoto')}
+                  </Text>
+                </Pressable>
+              ) : null}
 
               <Label>{isGuest ? t('onboarding.nameOptional') : t('onboarding.name')}</Label>
               <Field
@@ -308,27 +334,34 @@ export default function OnboardingScreen() {
                 onChangeText={setDisplayName}
                 placeholder={t('onboarding.namePlaceholder')}
                 autoCapitalize="words"
-                returnKeyType="next"
+                returnKeyType={isGuest ? 'done' : 'next'}
+                onSubmitEditing={isGuest ? onNext : undefined}
               />
-              <Label>{isGuest ? t('onboarding.phoneOptional') : t('onboarding.phone')}</Label>
-              <Field
-                value={phone}
-                onChangeText={setPhone}
-                placeholder="+1 555 123 4567"
-                keyboardType="phone-pad"
-                autoComplete="tel"
-                textContentType="telephoneNumber"
-                returnKeyType="next"
-              />
-              <Label>{t('onboarding.age')}</Label>
-              <Field
-                value={age}
-                onChangeText={setAge}
-                placeholder={t('onboarding.optionalPlaceholder')}
-                keyboardType="number-pad"
-                returnKeyType="done"
-                onSubmitEditing={onNext}
-              />
+
+              {!isGuest ? (
+                <>
+                  <Label>{t('onboarding.phoneOptional')}</Label>
+                  <Field
+                    value={phone}
+                    onChangeText={setPhone}
+                    placeholder="+92 300 1234567"
+                    keyboardType="phone-pad"
+                    autoComplete="tel"
+                    textContentType="telephoneNumber"
+                    returnKeyType="next"
+                  />
+                  <Label>{t('onboarding.age')}</Label>
+                  <Field
+                    value={age}
+                    onChangeText={setAge}
+                    placeholder={t('onboarding.optionalPlaceholder')}
+                    keyboardType="number-pad"
+                    returnKeyType="done"
+                    onSubmitEditing={onNext}
+                  />
+                </>
+              ) : null}
+
               {profileError ? (
                 <Text style={{ color: colors.danger, marginTop: 8, fontWeight: '600' }}>
                   {profileError}
@@ -347,7 +380,10 @@ export default function OnboardingScreen() {
               </Text>
               <Pressable
                 onPress={() => setPickerOpen(true)}
-                style={[styles.currencyRow, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                style={[
+                  styles.currencyRow,
+                  { backgroundColor: colors.card, borderColor: colors.border },
+                ]}>
                 <View>
                   <Text style={[styles.currencyCode, { color: colors.text }]}>{currency}</Text>
                   <Text style={{ color: colors.textMuted, marginTop: 4, fontWeight: '600' }}>
@@ -365,7 +401,9 @@ export default function OnboardingScreen() {
 
           {step === 2 ? (
             <>
-              <Text style={[styles.title, { color: colors.text }]}>{t('onboarding.cashTitle')}</Text>
+              <Text style={[styles.title, { color: colors.text }]}>
+                {t('onboarding.cashTitle')}
+              </Text>
               <Text style={[styles.bodyText, { color: colors.textMuted }]}>
                 {t('onboarding.cashBody')}
               </Text>
@@ -471,6 +509,15 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
     textTransform: 'uppercase',
   },
+  backRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  backText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
   closeBtn: {
     width: 36,
     height: 36,
@@ -484,8 +531,13 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 1.4,
   },
-  body: {
+  previewBody: {
     flex: 1,
+    paddingHorizontal: 24,
+    paddingTop: 28,
+  },
+  scrollBody: {
+    flexGrow: 1,
     paddingHorizontal: 24,
     paddingTop: 28,
   },

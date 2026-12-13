@@ -15,6 +15,13 @@ import type { WeekStartsOn } from '@/lib/weekStart';
 
 export type StatsPeriod = 'daily' | 'weekly' | 'monthly' | 'custom';
 
+function safeDayFromYmd(ymd: string | undefined, fallback: Date): Date {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return startOfDay(fallback);
+  const d = new Date(`${ymd}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return startOfDay(fallback);
+  return startOfDay(d);
+}
+
 export function statsPeriodBounds(
   period: StatsPeriod,
   cursor: Date,
@@ -34,11 +41,14 @@ export function statsPeriodBounds(
     return { start: startOfMonth(cursor), end: endOfMonth(cursor) };
   }
   const today = startOfDay(new Date());
-  const start = startOfDay(customStart ? new Date(customStart + 'T12:00:00') : startOfMonth(today));
-  let end = startOfDay(customEnd ? new Date(customEnd + 'T12:00:00') : today);
+  let start = safeDayFromYmd(customStart, startOfMonth(today));
+  let end = safeDayFromYmd(customEnd, today);
   if (end.getTime() < start.getTime()) {
-    return { start: end, end: start };
+    const tmp = start;
+    start = end;
+    end = tmp;
   }
+  if (start.getTime() > today.getTime()) start = today;
   if (end.getTime() > today.getTime()) end = today;
   return { start, end };
 }
@@ -73,13 +83,16 @@ export function clampStatsCursor(
 }
 
 export function shiftCustomRange(start: Date, end: Date, dir: number, today: Date) {
-  const len = Math.max(1, differenceInCalendarDays(end, start) + 1);
-  let nextStart = addDays(start, dir * len);
-  let nextEnd = addDays(end, dir * len);
-  if (nextEnd.getTime() > today.getTime()) {
-    const overflow = differenceInCalendarDays(nextEnd, today);
+  const safeToday = startOfDay(today);
+  const safeStart = startOfDay(start);
+  const safeEnd = startOfDay(end);
+  const len = Math.max(1, differenceInCalendarDays(safeEnd, safeStart) + 1);
+  let nextStart = addDays(safeStart, dir * len);
+  let nextEnd = addDays(safeEnd, dir * len);
+  if (nextEnd.getTime() > safeToday.getTime()) {
+    const overflow = differenceInCalendarDays(nextEnd, safeToday);
     nextStart = addDays(nextStart, -overflow);
-    nextEnd = today;
+    nextEnd = safeToday;
   }
   return { start: nextStart, end: nextEnd };
 }

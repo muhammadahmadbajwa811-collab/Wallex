@@ -1,4 +1,6 @@
-import React, { type ComponentProps } from 'react';
+import FontAwesome from '@expo/vector-icons/FontAwesome';
+import { LinearGradient } from 'expo-linear-gradient';
+import React, { useRef, type ComponentProps } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
@@ -9,15 +11,12 @@ import {
   type TextInputProps,
   type ViewStyle,
 } from 'react-native';
-import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { LinearGradient } from 'expo-linear-gradient';
 
+import { useScrollOnFocus } from '@/components/KeyboardScreen';
 import { BouncePressable } from '@/components/Motion';
 import { useColorScheme } from '@/components/useColorScheme';
-import { useScrollOnFocus } from '@/components/KeyboardScreen';
 import type { AppColors } from '@/constants/Colors';
 import Colors from '@/constants/Colors';
-import { resolveAppTextStyle } from '@/constants/Typography';
 
 function useTheme(): AppColors {
   const scheme = useColorScheme();
@@ -68,12 +67,15 @@ export function Label({ children }: { children: React.ReactNode }) {
 export function Field(props: TextInputProps) {
   const colors = useTheme();
   const scrollOnFocus = useScrollOnFocus();
+  const inputRef = useRef<TextInput>(null);
+
   return (
     <TextInput
+      ref={inputRef}
       placeholderTextColor={colors.textMuted}
       {...props}
       onFocus={(e) => {
-        scrollOnFocus(e as never);
+        scrollOnFocus(inputRef);
         props.onFocus?.(e);
       }}
       style={[
@@ -120,10 +122,7 @@ export function PrimaryButton({
   const borderWidth = isDanger || isGhost ? 1.5 : 0;
   const opacity = disabled || loading ? 0.55 : 1;
 
-  const wrapStyle = [
-    { alignSelf: 'stretch' as const, marginTop: 18 },
-    style,
-  ];
+  const wrapStyle = [{ alignSelf: 'stretch' as const, marginTop: 18 }, style];
 
   const content = loading ? (
     <ActivityIndicator color={textColor} />
@@ -230,26 +229,26 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 20,
   },
-  title: resolveAppTextStyle({
+  title: {
     fontSize: 28,
     fontWeight: '700',
     letterSpacing: -0.4,
-  }),
-  subtitle: resolveAppTextStyle({
+  },
+  subtitle: {
     fontSize: 15,
     lineHeight: 22,
     marginTop: 8,
     marginBottom: 16,
     fontWeight: '500',
-  }),
-  label: resolveAppTextStyle({
+  },
+  label: {
     fontSize: 14,
     fontWeight: '700',
     marginTop: 12,
     marginBottom: 10,
     letterSpacing: -0.1,
-  }),
-  input: resolveAppTextStyle({
+  },
+  input: {
     borderWidth: 1,
     borderRadius: 14,
     paddingHorizontal: 16,
@@ -257,7 +256,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     marginBottom: 16,
     fontWeight: '500',
-  }),
+  },
   buttonStack: {
     gap: 0,
     alignSelf: 'stretch',
@@ -272,18 +271,18 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     minHeight: 54,
   },
-  buttonText: resolveAppTextStyle({
+  buttonText: {
     fontSize: 16,
     fontWeight: '700',
     letterSpacing: -0.1,
-  }),
-  error: resolveAppTextStyle({
+  },
+  error: {
     marginTop: 8,
     marginBottom: 4,
     fontSize: 14,
     lineHeight: 20,
     fontWeight: '500',
-  }),
+  },
   empty: {
     alignItems: 'center',
     paddingVertical: 28,
@@ -297,19 +296,19 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 16,
   },
-  emptyTitle: resolveAppTextStyle({
+  emptyTitle: {
     fontSize: 18,
     fontWeight: '700',
     marginBottom: 8,
     letterSpacing: -0.2,
-  }),
-  emptyBody: resolveAppTextStyle({
+  },
+  emptyBody: {
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 21,
     marginTop: 4,
     fontWeight: '500',
-  }),
+  },
   emptyAction: {
     marginTop: 12,
     alignSelf: 'stretch',

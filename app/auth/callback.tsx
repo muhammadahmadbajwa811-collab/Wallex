@@ -1,22 +1,21 @@
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Linking from 'expo-linking';
 import { Stack, useRouter } from 'expo-router';
-import { Platform } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
-import { completeAuthFromUrl, useAuth } from '@/lib/auth';
+import { completeAuthFromUrl, PASSWORD_RECOVERY_KEY, useAuth } from '@/lib/auth';
 
 /**
- * Native Google OAuth returns to expensetracker://auth/callback.
- * Without this screen Expo Router shows "This screen doesn't exist"
- * even though the session was created successfully.
+ * Handles native/web OAuth & password-recovery return URLs (wallex://auth/callback).
  */
 export default function AuthCallbackScreen() {
   const colors = Colors[useColorScheme()];
   const router = useRouter();
   const { session, loading } = useAuth();
+  const [doneUrlCheck, setDoneUrlCheck] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -24,17 +23,17 @@ export default function AuthCallbackScreen() {
 
     async function finish() {
       try {
-        let url: string | null = null;
-        if (Platform.OS === 'web' && typeof window !== 'undefined') {
-          url = window.location.href;
-        } else {
-          url = await Linking.getInitialURL();
-        }
+        const url =
+          Platform.OS === 'web' && typeof window !== 'undefined'
+            ? window.location.href
+            : await Linking.getInitialURL();
         await completeAuthFromUrl(url);
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Could not finish sign-in.');
         }
+      } finally {
+        if (!cancelled) setDoneUrlCheck(true);
       }
     }
 
@@ -45,20 +44,29 @@ export default function AuthCallbackScreen() {
   }, []);
 
   useEffect(() => {
-    if (loading) return;
-    // Once auth state settles, leave this bridge screen.
+    if (loading || !doneUrlCheck) return;
+    let cancelled = false;
     const t = setTimeout(() => {
-      if (session) {
-        router.replace('/(tabs)');
-      } else if (error) {
-        router.replace('/(auth)/login');
-      } else {
-        // Session may still be hydrating from the provider — give AuthGate a real route.
-        router.replace('/(tabs)');
-      }
-    }, session ? 50 : 400);
-    return () => clearTimeout(t);
-  }, [session, loading, error, router]);
+      void (async () => {
+        if (cancelled) return;
+        const recovery = await AsyncStorage.getItem(PASSWORD_RECOVERY_KEY).catch(() => null);
+        if (cancelled) return;
+        if (recovery === '1' && session) {
+          router.replace('/change-password?recovery=1');
+          return;
+        }
+        if (session) {
+          router.replace('/(tabs)');
+        } else {
+          router.replace('/(auth)/login');
+        }
+      })();
+    }, session ? 50 : 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [session, loading, doneUrlCheck, error, router]);
 
   return (
     <>

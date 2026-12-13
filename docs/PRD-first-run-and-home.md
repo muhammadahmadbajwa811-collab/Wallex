@@ -1,6 +1,6 @@
 # PRD: First-run, empty Home, and the “I don’t want to look at it” problem
 
-**Product:** Expense Tracker (Expo 57, Android-first)  
+**Product:** Wallex (Expo 57, Android-first)  
 **Status:** Proposed  
 **Date:** 7 Sep 2026  
 **Owner:** Product / engineering (this repo)

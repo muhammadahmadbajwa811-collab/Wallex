@@ -1,10 +1,9 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { format, parseISO } from 'date-fns';
-import { useRouter, useSegments, useGlobalSearchParams, type Href } from 'expo-router';
+import { useGlobalSearchParams, useRouter, useSegments, type Href } from 'expo-router';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { useAuth } from '@/lib/auth';
-import { loadSavedLanguage } from '@/lib/i18n';
-import { startTransactionCaptureBridge } from '@/lib/transactionCapture';
 import {
   clearOnboardingComplete,
   isOnboardingCompleteLocally,
@@ -12,12 +11,11 @@ import {
   subscribeOnboardingChange,
 } from '@/lib/onboarding';
 import { ensureProfile } from '@/lib/profiles';
-import { markWelcomeSeen } from '@/lib/welcome';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { startTransactionCaptureBridge } from '@/lib/transactionCapture';
 
 /**
- * Redirects based on auth state, but always renders children so the
- * navigator can mount (important for web).
+ * Redirects based on auth state, while always rendering children so the
+ * navigator can mount (important for web and deep links).
  */
 export function AuthGate({ children }: { children: ReactNode }) {
   const { session, loading, configured, user, isGuest } = useAuth();
@@ -28,16 +26,30 @@ export function AuthGate({ children }: { children: ReactNode }) {
     isOnboardingPreview() ||
     (Array.isArray(search.preview) ? search.preview[0] : search.preview) === '1';
   const [onboardingDone, setOnboardingDone] = useState<boolean | null>(null);
+  const [recoveryPending, setRecoveryPending] = useState<boolean | null>(null);
 
   useEffect(() => {
-    void loadSavedLanguage();
-  }, []);
+    if (loading || isGuest || !user?.id) return;
+    return startTransactionCaptureBridge(user.id);
+  }, [loading, user?.id, isGuest]);
 
   useEffect(() => {
-    return startTransactionCaptureBridge(() =>
-      isGuest || !user?.id ? null : user.id
-    );
-  }, [user?.id, isGuest]);
+    if (!session) {
+      setRecoveryPending(false);
+      return;
+    }
+    let active = true;
+    void AsyncStorage.getItem('wallex_password_recovery')
+      .then((flag) => {
+        if (active) setRecoveryPending(flag === '1');
+      })
+      .catch(() => {
+        if (active) setRecoveryPending(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [session?.user.id, segments[0]]);
 
   useEffect(() => {
     if (!user) {
@@ -60,9 +72,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         }
         const profile = await ensureProfile(user!.id);
         if (active) {
-          const done = profile?.onboarding_done ?? false;
-          setOnboardingDone(done);
-          if (done) void markWelcomeSeen(user!.id);
+          setOnboardingDone(profile?.onboarding_done ?? false);
         }
       } catch {
         // If profile table is missing, don't trap the user on setup forever.
@@ -79,17 +89,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
       active = false;
       unsubscribe();
     };
-  }, [session, user, isGuest]);
+  }, [session?.user.id, user?.id, isGuest]);
 
   useEffect(() => {
     if (loading) return;
     if ((session || isGuest) && onboardingDone === null) return;
+    if (session && recoveryPending === null) return;
 
     const root = segments[0];
     const inAuthGroup = root === '(auth)';
     const onIndex = root === undefined;
     const onOnboarding = root === 'onboarding';
-    const onWelcome = String(root) === 'welcome';
     const onChangePassword = root === 'change-password';
     const onAuthCallback = root === 'auth';
     const onNotFound = String(root) === '+not-found';
@@ -106,13 +116,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (session && !onChangePassword) {
-      void AsyncStorage.getItem('expense_tracker_password_recovery').then((flag) => {
-        if (flag === '1') {
-          void AsyncStorage.removeItem('expense_tracker_password_recovery');
-          router.replace({ pathname: '/change-password', params: { recovery: '1' } } as Href);
-        }
-      });
+    if (session && recoveryPending && !onChangePassword) {
+      router.replace({ pathname: '/change-password', params: { recovery: '1' } } as Href);
+      return;
     }
 
     if (session && onChangePassword) {
@@ -120,7 +126,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
 
     if ((session || isGuest) && onboardingDone === false && !onOnboarding) {
-      // Guests on login/signup are upgrading — don't pull them back to onboarding.
       if (!(isGuest && !session && inAuthGroup)) {
         router.replace('/onboarding');
         return;
@@ -132,12 +137,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       return;
     }
 
-    // Guests may open login/signup to create a real account. Only bounce them
-    // from the root/welcome screens — not from the auth group.
     if (
       (session || isGuest) &&
       onboardingDone === true &&
-      (onIndex || onWelcome || onAuthCallback || onNotFound)
+      (onIndex || onAuthCallback || onNotFound)
     ) {
       router.replace('/(tabs)');
       return;
@@ -153,6 +156,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     router,
     configured,
     onboardingDone,
+    recoveryPending,
     previewOnboarding,
     isGuest,
   ]);

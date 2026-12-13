@@ -27,9 +27,9 @@ export const APP_LANGUAGES: AppLanguage[] = [
   { code: 'hi', label: 'Hindi', nativeLabel: 'हिन्दी' },
 ];
 
-const LANG_KEY = 'expense_tracker_language_v1';
+const LANG_KEY = 'wallex_language_v1';
 /** Guard against reload loops if native RTL still mismatches after one restart. */
-const RTL_RELOAD_GUARD_KEY = 'expense_tracker_rtl_reload_guard_v1';
+const RTL_RELOAD_GUARD_KEY = 'wallex_rtl_reload_guard_v1';
 
 const TABLES: Record<string, Dict> = { en, ur, hi };
 

@@ -1,5 +1,5 @@
 import { useRouter, type Href } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ScreenHero } from '@/components/ScreenHero';
@@ -9,6 +9,7 @@ import Colors from '@/constants/Colors';
 import { useAuth } from '@/lib/auth';
 import { eraseUserData, type EraseScope } from '@/lib/eraseData';
 import { useLanguage } from '@/lib/i18n';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
 
 const OPTIONS: { scope: EraseScope; titleKey: string; fallback: string; body: string }[] = [
@@ -33,55 +34,58 @@ const OPTIONS: { scope: EraseScope; titleKey: string; fallback: string; body: st
 ];
 
 export default function EraseDataScreen() {
+  useFocusedStatusBar('light');
   const colors = Colors[useColorScheme()];
   const { t } = useLanguage();
   const { user, isGuest, signOut } = useAuth();
   const router = useRouter();
   const [busy, setBusy] = useState<EraseScope | null>(null);
+  const busyRef = useRef(false);
 
   async function onErase(scope: EraseScope) {
-    const titles: Record<EraseScope, string> = {
-      phone: 'Erase all data on this phone?',
-      cloud: 'Erase cloud backup?',
-      both: 'Erase phone and cloud data?',
-    };
-    const messages: Record<EraseScope, string> = {
-      phone:
-        'This permanently deletes expenses, accounts, and settings stored on this device. This cannot be undone.',
-      cloud:
-        'This permanently deletes your cloud backup for this account. Data on this phone is not removed.',
-      both:
-        'This permanently deletes everything on this phone, in the cloud, and your login. You cannot sign in with this email again. This cannot be undone.',
-    };
-
-    const ok = await confirmAction(titles[scope], messages[scope], {
-      confirmLabel: 'Erase',
-    });
-    if (!ok) return;
-
-    const ok2 = await confirmAction(
-      'Are you absolutely sure?',
-      scope === 'phone'
-        ? 'Local data will be gone for good.'
-        : scope === 'cloud'
-          ? 'Cloud rows will be deleted for good.'
-          : 'Phone and cloud will both be wiped. There is no recovery.',
-      { confirmLabel: 'Erase forever' }
-    );
-    if (!ok2) return;
-
-    setBusy(scope);
+    if (busyRef.current) return;
+    busyRef.current = true;
     try {
+      const titles: Record<EraseScope, string> = {
+        phone: 'Erase all data on this phone?',
+        cloud: 'Erase cloud backup?',
+        both: 'Erase phone and cloud data?',
+      };
+      const messages: Record<EraseScope, string> = {
+        phone:
+          'This permanently deletes expenses, accounts, and settings stored on this device. This cannot be undone.',
+        cloud:
+          'This permanently deletes your cloud backup for this account. Data on this phone is not removed.',
+        both:
+          'This permanently deletes everything on this phone, in the cloud, and your login. You cannot sign in with this email again. This cannot be undone.',
+      };
+
+      const ok = await confirmAction(titles[scope], messages[scope], {
+        confirmLabel: 'Erase',
+        destructive: true,
+      });
+      if (!ok) return;
+
+      const ok2 = await confirmAction(
+        'Are you absolutely sure?',
+        scope === 'phone'
+          ? 'Local data will be gone for good.'
+          : scope === 'cloud'
+            ? 'Cloud rows will be deleted for good.'
+            : 'Phone and cloud will both be wiped. There is no recovery.',
+        { confirmLabel: 'Erase forever', destructive: true }
+      );
+      if (!ok2) return;
+
+      setBusy(scope);
       await eraseUserData({
         scope,
         userId: user?.id ?? null,
         isGuest,
-        // Phone+cloud wipe also removes the login so the email cannot sign in again.
         deleteAuthAccount: scope === 'both' && !isGuest,
       });
 
-      const needsSignOut =
-        (scope === 'cloud' || scope === 'both') && Boolean(user) && !isGuest;
+      const needsSignOut = (scope === 'cloud' || scope === 'both') && Boolean(user) && !isGuest;
 
       if (needsSignOut) {
         await signOut();
@@ -96,7 +100,6 @@ export default function EraseDataScreen() {
       }
 
       if (scope === 'phone' && isGuest) {
-        // Must leave guest mode — AuthGate otherwise bounces login → tabs with a wiped ledger.
         await signOut();
         showMessage('Phone data erased', 'Guest data on this device was cleared.');
         router.replace('/(auth)/login' as Href);
@@ -105,9 +108,7 @@ export default function EraseDataScreen() {
 
       showMessage(
         'Done',
-        scope === 'phone'
-          ? 'Local data on this phone was erased.'
-          : 'Cloud backup was erased.'
+        scope === 'phone' ? 'Local data on this phone was erased.' : 'Cloud backup was erased.'
       );
       if (scope === 'phone') {
         await signOut();
@@ -116,6 +117,7 @@ export default function EraseDataScreen() {
     } catch (err) {
       showMessage('Could not erase', err instanceof Error ? err.message : 'Try again.');
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -142,9 +144,7 @@ export default function EraseDataScreen() {
                 {t(opt.titleKey, opt.fallback)}
               </Text>
               <Text style={{ color: colors.textMuted, marginTop: 8, lineHeight: 20 }}>
-                {cloudLocked
-                  ? 'Sign in with an account to erase cloud backup.'
-                  : opt.body}
+                {cloudLocked ? 'Sign in with an account to erase cloud backup.' : opt.body}
               </Text>
               <PrimaryButton
                 label={t(opt.titleKey, opt.fallback)}

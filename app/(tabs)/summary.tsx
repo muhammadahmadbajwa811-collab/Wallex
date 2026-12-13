@@ -4,13 +4,13 @@ import {
   isSameDay,
   isSameMonth,
   isSameWeek,
+  parseISO,
   startOfDay,
   startOfMonth,
 } from 'date-fns';
-import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Image,
   Platform,
   Pressable,
   RefreshControl,
@@ -25,14 +25,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatMonthLabel } from '@/components/AuthGate';
 import { CalendarField } from '@/components/CalendarField';
 import { MoneyFigure } from '@/components/MoneyFigure';
+import { StatsBackdrop } from '@/components/StatsBackdrop';
 import { EmptyState, ErrorText, LoadingView } from '@/components/ui';
-import { getCategoryColor, getCategoryIcon } from '@/constants/Categories';
+import { useColorScheme } from '@/components/useColorScheme';
+import {
+  getCategoryColor,
+  getCategoryIcon,
+  isAccountLifecycleCategory,
+} from '@/constants/Categories';
 import Colors from '@/constants/Colors';
 import { APP_FONT_FAMILY } from '@/constants/Typography';
-import { useColorScheme } from '@/components/useColorScheme';
+import { listAccounts, savingsFlagMap } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
-import { listAccounts, savingsFlagMap } from '@/lib/accounts';
 import {
   formatTransactionDescription,
   groupByCategory,
@@ -45,7 +50,7 @@ import {
   transactionScreen,
 } from '@/lib/expenses';
 import { useLanguage } from '@/lib/i18n';
-import { friendlyDbError } from '@/lib/profiles';
+import { ensureProfile, friendlyDbError } from '@/lib/profiles';
 import { cacheGet } from '@/lib/sessionCache';
 import {
   clampStatsCursor,
@@ -55,15 +60,12 @@ import {
   statsRangeKey,
   type StatsPeriod,
 } from '@/lib/statsRange';
+import { useFocusedStatusBar } from '@/lib/statusBar';
 import { useWeekStart } from '@/lib/weekStart';
 import type { Expense } from '@/types/expense';
 
 type MoneyTab = 'expenses' | 'income' | 'both';
 
-const STATS_HEADER_LIGHT = require('../../assets/images/stats-header.webp');
-const STATS_HEADER_DARK = require('../../assets/images/stats-header-dark.webp');
-
-/** Tokens matched to the approved Stats mock (Loans-adjacent). */
 const C = {
   page: '#FFF9F5',
   title: '#E64A19',
@@ -71,7 +73,7 @@ const C = {
   brand: '#FF5B3D',
   card: '#FFFFFF',
   ink: '#1A1D26',
-  muted: '#8B90A0',
+  muted: '#5C6378',
   chipIdle: '#F3EEEA',
 };
 
@@ -82,14 +84,37 @@ function sortNewest(rows: Expense[]) {
   });
 }
 
+function formatClock12(hhmm?: string | null) {
+  if (!hhmm) return '';
+  const [hRaw, mRaw] = hhmm.slice(0, 5).split(':');
+  const h = Number(hRaw);
+  if (!Number.isFinite(h)) return hhmm.slice(0, 5);
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${mRaw ?? '00'} ${ampm}`;
+}
+
+function formatTxWhen(tx: Expense): string {
+  try {
+    const parsed = parseISO(tx.spent_at);
+    const datePart = Number.isNaN(parsed.getTime()) ? tx.spent_at : format(parsed, 'MMM d, yyyy');
+    const timePart = formatClock12(tx.spent_time);
+    return timePart ? `${datePart} · ${timePart}` : datePart;
+  } catch {
+    return tx.spent_at;
+  }
+}
+
 function fw(weight: '400' | '500' | '600' | '700' | '800') {
   return weight;
 }
 
 export default function SummaryScreen() {
   const scheme = useColorScheme();
-  const colors = Colors[scheme];
   const isLight = scheme === 'light';
+  useFocusedStatusBar(isLight ? 'dark' : 'light');
+
+  const colors = Colors[scheme];
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, isGuest } = useAuth();
@@ -120,16 +145,17 @@ export default function SummaryScreen() {
   const [expenses, setExpenses] = useState<Expense[]>(cachedRange ?? []);
   const [dataRange, setDataRange] = useState<string | null>(cachedRange ? wantedKey : null);
   const [compareRows, setCompareRows] = useState<Expense[]>([]);
+  const [compareRange, setCompareRange] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>(cachedAccounts ?? []);
   const [accountNames, setAccountNames] = useState<Record<string, string>>(() =>
     cachedAccounts ? Object.fromEntries(cachedAccounts.map((a) => [a.id, a.name])) : {}
   );
   const [savingsIds, setSavingsIds] = useState<Record<string, boolean>>({});
+  const [holderName, setHolderName] = useState<string>('');
   const [loading, setLoading] = useState(cachedRange === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
-  /** Donut slice filter — null means show everything. */
   const [chartFilter, setChartFilter] = useState<{
     kind: 'income' | 'expense';
     baseCategory: string;
@@ -137,8 +163,11 @@ export default function SummaryScreen() {
   } | null>(null);
   const [moreCatsOpen, setMoreCatsOpen] = useState(false);
 
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async () => {
     if (!user) return;
+    const seq = ++loadSeqRef.current;
     setChartFilter(null);
     setMoreCatsOpen(false);
     try {
@@ -165,33 +194,47 @@ export default function SummaryScreen() {
       }
 
       const cachedRows = peekCachedExpensesInRange(start, end);
-      if (cachedRows) {
+      if (cachedRows && seq === loadSeqRef.current) {
         setExpenses(cachedRows);
         setDataRange(key);
       }
 
-      const [data, previous, accountList] = await Promise.all([
+      const [data, previous, allAccounts, profile] = await Promise.all([
         listExpensesInRange(start, end),
         listExpensesInRange(prevStart, prevEnd).catch(() => [] as Expense[]),
-        listAccounts().catch(() => []),
+        listAccounts(true).catch(() => []),
+        ensureProfile(user.id).catch(() => null),
       ]);
+      if (seq !== loadSeqRef.current) return;
+
       setExpenses(data);
       setDataRange(key);
       setCompareRows(previous);
-      setAccounts(accountList.map((a) => ({ id: a.id, name: a.name })));
-      setAccountNames(Object.fromEntries(accountList.map((a) => [a.id, a.name])));
-      setSavingsIds(savingsFlagMap(accountList));
+      setCompareRange(key);
+      setAccounts(
+        allAccounts
+          .filter((a) => !a.is_archived)
+          .map((a) => ({ id: a.id, name: a.name }))
+      );
+      setAccountNames(Object.fromEntries(allAccounts.map((a) => [a.id, a.name])));
+      setSavingsIds(savingsFlagMap(allAccounts));
+      if (profile?.display_name?.trim()) {
+        setHolderName(profile.display_name.trim());
+      }
     } catch (err) {
-      setError(friendlyDbError(err));
+      if (seq === loadSeqRef.current) setError(friendlyDbError(err));
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [user, period, cursor, weekStartsOn, customStart, customEnd]);
 
   useEffect(() => {
     setExpenses([]);
     setCompareRows([]);
+    setCompareRange(null);
     setAccounts([]);
     setAccountNames({});
     setDataRange(null);
@@ -202,7 +245,7 @@ export default function SummaryScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      void load();
     }, [load])
   );
 
@@ -216,10 +259,10 @@ export default function SummaryScreen() {
     return rows.filter((item) => matchesSpendAccount(item, accountId));
   }, [dataRange, wantedKey, expenses, cachedRange, accountId]);
 
-  const compareScoped = useMemo(
-    () => compareRows.filter((item) => matchesSpendAccount(item, accountId)),
-    [compareRows, accountId]
-  );
+  const compareScoped = useMemo(() => {
+    if (compareRange !== wantedKey) return [];
+    return compareRows.filter((item) => matchesSpendAccount(item, accountId));
+  }, [compareRange, wantedKey, compareRows, accountId]);
 
   const spendTotal = useMemo(
     () => viewExpenses.reduce((sum, item) => sum + spendTotalOf(item), 0),
@@ -244,9 +287,10 @@ export default function SummaryScreen() {
     tab === 'income' ? prevIncome : tab === 'both' ? prevIncome - prevSpend : prevSpend;
 
   const comparePct = useMemo(() => {
-    if (prevTotal === 0) return null;
-    return ((periodTotal - prevTotal) / Math.abs(prevTotal)) * 100;
-  }, [prevTotal, periodTotal]);
+    if (compareRange !== wantedKey || prevTotal === 0) return null;
+    const raw = ((periodTotal - prevTotal) / Math.abs(prevTotal)) * 100;
+    return Number.isFinite(raw) ? raw : null;
+  }, [compareRange, wantedKey, prevTotal, periodTotal]);
 
   const compareVsLabel =
     period === 'daily'
@@ -267,18 +311,17 @@ export default function SummaryScreen() {
       return groupIncomeByCategory(viewExpenses).map((item) => ({
         ...item,
         kind: 'income' as const,
+        baseCategory: item.category,
       }));
     }
     if (tab === 'both') {
       const spend = groupByCategory(viewExpenses).map((item) => ({
         ...item,
         kind: 'expense' as const,
-        label: item.category,
       }));
       const income = groupIncomeByCategory(viewExpenses).map((item) => ({
         ...item,
         kind: 'income' as const,
-        label: item.category,
       }));
       return [...income, ...spend]
         .sort((a, b) => b.total - a.total)
@@ -296,39 +339,25 @@ export default function SummaryScreen() {
     }));
   }, [tab, viewExpenses]);
 
-  const breakdownTotal = breakdown.reduce((sum, item) => sum + item.total, 0);
+  const breakdownTotal = breakdown.reduce(
+    (sum, item) => sum + (Number.isFinite(item.total) ? item.total : 0),
+    0
+  );
   const topCats = useMemo(() => breakdown.slice(0, 4), [breakdown]);
   const moreCats = useMemo(() => breakdown.slice(4), [breakdown]);
 
-  /** Every category gets its own donut slice (no grey “Other” bucket). */
-  const pieSlices = breakdown;
-
-  function colorForSlice(item: {
-    kind: 'income' | 'expense';
-    category: string;
-    baseCategory?: string;
-  }) {
-    const base =
-      'baseCategory' in item && item.baseCategory
-        ? item.baseCategory
-        : item.category.replace(/ · In$/, '');
-    return getCategoryColor(base);
-  }
-
   const pieData = useMemo(
     () =>
-      pieSlices.map((item) => {
-        const base =
-          'baseCategory' in item && item.baseCategory
-            ? item.baseCategory
-            : item.category.replace(/ · In$/, '');
-        const color = colorForSlice(item);
+      breakdown.map((item) => {
+        const base = item.baseCategory;
+        const color = getCategoryColor(base);
         const selected =
           chartFilter != null &&
           chartFilter.kind === item.kind &&
           chartFilter.baseCategory === base;
+        const safeVal = Number.isFinite(item.total) && item.total > 0 ? item.total : 0.01;
         return {
-          value: Math.max(item.total, 0.01),
+          value: Math.max(safeVal, 0.01),
           color,
           text: '',
           focused: selected,
@@ -346,17 +375,14 @@ export default function SummaryScreen() {
           },
         };
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pieSlices, chartFilter]
+    [breakdown, chartFilter]
   );
 
   const filteredBreakdown = useMemo(() => {
     if (!chartFilter) return breakdown;
-    return breakdown.filter((item) => {
-      const base =
-        'baseCategory' in item && item.baseCategory ? item.baseCategory : item.category;
-      return item.kind === chartFilter.kind && base === chartFilter.baseCategory;
-    });
+    return breakdown.filter(
+      (item) => item.kind === chartFilter.kind && item.baseCategory === chartFilter.baseCategory
+    );
   }, [breakdown, chartFilter]);
 
   const primaryCats = chartFilter ? filteredBreakdown : topCats;
@@ -375,13 +401,18 @@ export default function SummaryScreen() {
   const filteredTransactions = useMemo(() => {
     if (!chartFilter) return allTransactions;
     return allTransactions.filter((tx) => {
-      if (tx.category !== chartFilter.baseCategory) return false;
-      if (chartFilter.kind === 'income') return incomeTotalOf(tx) > 0;
-      return spendTotalOf(tx) > 0;
+      if (chartFilter.kind === 'income') {
+        return tx.category === chartFilter.baseCategory && incomeTotalOf(tx) > 0;
+      }
+      if (chartFilter.baseCategory === 'Bank fee') {
+        const hasFee = (Number(tx.fee_amount) || 0) > 0;
+        return (tx.category === 'Bank fee' || hasFee) && spendTotalOf(tx) > 0;
+      }
+      return tx.category === chartFilter.baseCategory && spendTotalOf(tx) > 0;
     });
   }, [allTransactions, chartFilter]);
 
-  const transactions = filteredTransactions.slice(0, chartFilter ? 12 : 3);
+  const transactions = filteredTransactions.slice(0, chartFilter ? 12 : 4);
 
   const periodSubtitle = useMemo(() => {
     if (period === 'daily') {
@@ -401,10 +432,7 @@ export default function SummaryScreen() {
 
   const navLabel = useMemo(() => {
     if (period === 'daily') return format(cursor, 'MMM d, yyyy');
-    if (period === 'weekly') {
-      return `${format(bounds.start, 'MMM d')} – ${format(bounds.end, 'MMM d')}`;
-    }
-    if (period === 'custom') {
+    if (period === 'weekly' || period === 'custom') {
       return `${format(bounds.start, 'MMM d')} – ${format(bounds.end, 'MMM d')}`;
     }
     return formatMonthLabel(cursor);
@@ -448,11 +476,11 @@ export default function SummaryScreen() {
     setExporting(true);
     try {
       const { exportStatsStatementPdf } = await import('@/lib/statementPdf');
-      const filename = `Expense-Tracker-Stats-${format(new Date(), 'd-MMM-yyyy')}.pdf`;
+      const filename = `Wallex-Stats-${format(new Date(), 'd-MMM-yyyy')}.pdf`;
       await exportStatsStatementPdf(
         viewExpenses,
         {
-          accountHolder: user?.email?.split('@')[0] || 'Account holder',
+          accountHolder: holderName || user?.email?.split('@')[0] || 'Account holder',
           email: user?.email,
           periodLabel: periodSubtitle,
           currencyCode: currency,
@@ -467,13 +495,25 @@ export default function SummaryScreen() {
     }
   }
 
+  function openViewAll() {
+    const qs: string[] = [
+      `startDate=${encodeURIComponent(startDate)}`,
+      `endDate=${encodeURIComponent(endDate)}`,
+      `periodLabel=${encodeURIComponent(periodSubtitle)}`,
+    ];
+    if (accountId) qs.push(`accountId=${encodeURIComponent(accountId)}`);
+    if (chartFilter && chartFilter.baseCategory !== 'Bank fee') {
+      qs.push(`category=${encodeURIComponent(chartFilter.baseCategory)}`);
+    }
+    router.push(`/transactions?${qs.join('&')}` as Href);
+  }
+
   if (loading) return <LoadingView />;
 
-  const topPad = Math.max(insets.top, Platform.OS === 'web' ? 16 : 10);
-  // Reserve room for compare pill + Both "In / Out" so they never sit under the filter sheet.
-  const heroExtra = (comparePct != null ? 34 : 0) + (tab === 'both' ? 40 : 0);
-  const heroH = 208 + topPad + heroExtra;
-  const sky = isLight ? '#FFF8F2' : '#0A0B12';
+  const topPad = Math.max(insets.top, Platform.OS === 'web' ? 16 : 12);
+  const heroExtra = (comparePct != null ? 36 : 0) + (tab === 'both' ? 38 : 0);
+  const heroH = 222 + topPad + heroExtra;
+  const sky = isLight ? '#FFF9F4' : '#090A12';
   const totalLabel =
     tab === 'income'
       ? t('stats.totalIncome')
@@ -482,7 +522,14 @@ export default function SummaryScreen() {
         : t('stats.totalSpending');
   const amountColor = isLight ? C.title : '#FF8A65';
   const incomeGreen = colors.success;
-  const expenseRed = isLight ? '#E4564A' : colors.danger;
+  const expenseRed = isLight ? '#DC2626' : colors.danger;
+  const compareTint = compareGood
+    ? isLight
+      ? '#15803D'
+      : '#4ADE80'
+    : isLight
+      ? '#DC2626'
+      : '#F87171';
 
   return (
     <View style={[styles.root, { backgroundColor: pageBg }]}>
@@ -494,24 +541,20 @@ export default function SummaryScreen() {
             refreshing={refreshing}
             onRefresh={() => {
               setRefreshing(true);
-              load();
+              void load();
             }}
             tintColor={C.brand}
           />
         }>
-        {/* —— Header banner (light/dark dune + chart art) —— */}
+        {/* —— Adaptive Pure-Vector Hero Banner —— */}
         <View style={{ height: heroH, overflow: 'hidden', backgroundColor: sky }}>
-          <Image
-            source={isLight ? STATS_HEADER_LIGHT : STATS_HEADER_DARK}
-            style={styles.headerBanner}
-            resizeMode="cover"
-          />
+          <StatsBackdrop height={heroH} topInset={topPad} isDark={!isLight} />
 
           <View
             style={[
               styles.headerRow,
               {
-                paddingTop: topPad + 4,
+                paddingTop: topPad + 6,
                 paddingBottom: 52 + (tab === 'both' ? 12 : 0) + (comparePct != null ? 4 : 0),
               },
             ]}>
@@ -519,14 +562,14 @@ export default function SummaryScreen() {
               <Text style={[styles.title, !isLight && { color: '#FF8A65' }]}>
                 {t('stats.title')}
               </Text>
-              <Text style={[styles.subtitle, !isLight && { color: 'rgba(255,200,180,0.75)' }]}>
+              <Text style={[styles.subtitle, !isLight && { color: 'rgba(255,212,196,0.8)' }]}>
                 {t('stats.subtitle')}
               </Text>
 
               <Text
                 style={[
                   styles.heroTotalLabel,
-                  { color: isLight ? 'rgba(230,74,25,0.9)' : 'rgba(255,255,255,0.85)' },
+                  { color: isLight ? 'rgba(230,74,25,0.92)' : 'rgba(255,255,255,0.88)' },
                 ]}>
                 {totalLabel}
               </Text>
@@ -537,20 +580,17 @@ export default function SummaryScreen() {
                     styles.heroComparePill,
                     {
                       backgroundColor: isLight
-                        ? 'rgba(255,255,255,0.92)'
-                        : 'rgba(28,32,48,0.88)',
+                        ? 'rgba(255,255,255,0.94)'
+                        : 'rgba(20,24,38,0.88)',
+                      borderColor: isLight ? 'rgba(255,91,61,0.14)' : 'rgba(255,255,255,0.1)',
                     },
                   ]}>
                   <FontAwesome
                     name={comparePct >= 0 ? 'arrow-up' : 'arrow-down'}
                     size={10}
-                    color={compareGood ? '#2E7D32' : '#C62828'}
+                    color={compareTint}
                   />
-                  <Text
-                    style={[
-                      styles.heroCompareText,
-                      { color: compareGood ? '#2E7D32' : '#C62828' },
-                    ]}>
+                  <Text style={[styles.heroCompareText, { color: compareTint }]}>
                     {`${comparePct >= 0 ? '+' : ''}${comparePct.toFixed(0)}% ${compareVsLabel}`}
                   </Text>
                 </View>
@@ -559,7 +599,7 @@ export default function SummaryScreen() {
                 <Text
                   style={[
                     styles.heroMix,
-                    { color: isLight ? 'rgba(230,74,25,0.85)' : 'rgba(255,255,255,0.8)' },
+                    { color: isLight ? '#9A3412' : 'rgba(255,255,255,0.88)' },
                   ]}>
                   In {symbol} {incomeTotal.toLocaleString()} · Out {symbol}{' '}
                   {spendTotal.toLocaleString()}
@@ -571,8 +611,15 @@ export default function SummaryScreen() {
                 onPress={() => void onExport()}
                 disabled={exporting}
                 accessibilityRole="button"
-                accessibilityLabel="Download PDF"
-                style={[styles.docBtn, { backgroundColor: cardBg }]}>
+                accessibilityLabel="Download PDF statement"
+                style={[
+                  styles.docBtn,
+                  {
+                    backgroundColor: isLight ? '#FFFFFF' : 'rgba(26,30,46,0.92)',
+                    borderWidth: isLight ? 0 : 1,
+                    borderColor: isLight ? 'transparent' : 'rgba(255,255,255,0.12)',
+                  },
+                ]}>
                 <FontAwesome
                   name={exporting ? 'spinner' : 'file-pdf-o'}
                   size={16}
@@ -611,11 +658,7 @@ export default function SummaryScreen() {
                         ? styles.segOn
                         : { backgroundColor: isLight ? C.chipIdle : colors.backgroundAlt },
                     ]}>
-                    <Text
-                      style={[
-                        styles.segLabel,
-                        { color: active ? '#fff' : ink },
-                      ]}>
+                    <Text style={[styles.segLabel, { color: active ? '#fff' : ink }]}>
                       {opt.label}
                     </Text>
                   </Pressable>
@@ -779,7 +822,10 @@ export default function SummaryScreen() {
                 <Pressable
                   onPress={() => setChartFilter(null)}
                   hitSlop={8}
-                  style={[styles.resetBtn, { backgroundColor: isLight ? '#F3EEEA' : colors.backgroundAlt }]}>
+                  style={[
+                    styles.resetBtn,
+                    { backgroundColor: isLight ? '#F3EEEA' : colors.backgroundAlt },
+                  ]}>
                   <Text style={[styles.resetBtnText, { color: C.brand }]}>Reset</Text>
                 </Pressable>
               ) : null}
@@ -814,8 +860,14 @@ export default function SummaryScreen() {
                     animationDuration={450}
                     centerLabelComponent={() => (
                       <View style={styles.pieCenter}>
-                        <Text style={[styles.pieCenterLabel, { color: muted }]}>
-                          {tab === 'both' ? t('stats.net') : 'Total'}
+                        <Text
+                          style={[styles.pieCenterLabel, { color: muted }]}
+                          numberOfLines={1}>
+                          {chartFilter
+                            ? chartFilter.baseCategory
+                            : tab === 'both'
+                              ? t('stats.net')
+                              : 'Total'}
                         </Text>
                         <MoneyFigure
                           amount={
@@ -835,33 +887,27 @@ export default function SummaryScreen() {
                 </View>
                 <View style={styles.catCol}>
                   {primaryCats.map((item, index) => {
-                    const scopeTotal = chartFilter
-                      ? filteredBreakdown.reduce((s, i) => s + i.total, 0)
-                      : breakdownTotal;
-                    const pct = scopeTotal > 0 ? (item.total / scopeTotal) * 100 : 0;
-                    const base =
-                      'baseCategory' in item && item.baseCategory
-                        ? item.baseCategory
-                        : item.category;
+                    const pct = breakdownTotal > 0 ? (item.total / breakdownTotal) * 100 : 0;
+                    const base = item.baseCategory;
                     const color = getCategoryColor(base);
                     const amountTint = item.kind === 'income' ? incomeGreen : expenseRed;
                     return (
                       <Pressable
                         key={`${item.kind}-${item.category}-${index}`}
                         onPress={() =>
-                          setChartFilter({
-                            kind: item.kind,
-                            baseCategory: base,
-                            label: item.category,
-                          })
+                          setChartFilter((cur) =>
+                            cur && cur.kind === item.kind && cur.baseCategory === base
+                              ? null
+                              : {
+                                  kind: item.kind,
+                                  baseCategory: base,
+                                  label: item.category,
+                                }
+                          )
                         }
                         style={styles.catRow}>
                         <View style={[styles.catIcon, { backgroundColor: color + '22' }]}>
-                          <FontAwesome
-                            name={getCategoryIcon(base)}
-                            size={12}
-                            color={color}
-                          />
+                          <FontAwesome name={getCategoryIcon(base)} size={12} color={color} />
                         </View>
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <View style={styles.catTop}>
@@ -881,7 +927,7 @@ export default function SummaryScreen() {
                               style={[
                                 styles.barFill,
                                 {
-                                  width: `${Math.max(4, Math.round(pct))}%`,
+                                  width: `${Math.max(4, Math.min(100, Math.round(pct)))}%`,
                                   backgroundColor: color,
                                 },
                               ]}
@@ -923,10 +969,7 @@ export default function SummaryScreen() {
                         ? dropdownCats.map((item, index) => {
                             const pct =
                               breakdownTotal > 0 ? (item.total / breakdownTotal) * 100 : 0;
-                            const base =
-                              'baseCategory' in item && item.baseCategory
-                                ? item.baseCategory
-                                : item.category;
+                            const base = item.baseCategory;
                             const color = getCategoryColor(base);
                             const amountTint =
                               item.kind === 'income' ? incomeGreen : expenseRed;
@@ -964,16 +1007,14 @@ export default function SummaryScreen() {
                                     style={[
                                       styles.barTrack,
                                       {
-                                        backgroundColor: isLight
-                                          ? '#F0EBE7'
-                                          : colors.border,
+                                        backgroundColor: isLight ? '#F0EBE7' : colors.border,
                                       },
                                     ]}>
                                     <View
                                       style={[
                                         styles.barFill,
                                         {
-                                          width: `${Math.max(4, Math.round(pct))}%`,
+                                          width: `${Math.max(4, Math.min(100, Math.round(pct)))}%`,
                                           backgroundColor: color,
                                         },
                                       ]}
@@ -998,13 +1039,13 @@ export default function SummaryScreen() {
             )}
           </View>
 
-          {/* —— Transactions —— */}
+          {/* —— Transactions (EVERY type shown accurately) —— */}
           <View style={styles.sectionHead}>
             <Text style={[styles.sectionTitle, { color: ink, marginTop: 0, marginBottom: 0 }]}>
               {t('stats.transactions')}
             </Text>
             {filteredTransactions.length > 0 ? (
-              <Pressable onPress={() => router.push('/transactions' as never)} hitSlop={8}>
+              <Pressable onPress={openViewAll} hitSlop={8}>
                 <Text style={styles.viewAll}>{t('stats.viewAll')}</Text>
               </Pressable>
             ) : null}
@@ -1021,16 +1062,34 @@ export default function SummaryScreen() {
               />
             ) : (
               transactions.map((item, index) => {
-                const amount =
-                  tab === 'income'
-                    ? incomeTotalOf(item)
-                    : tab === 'both'
-                      ? incomeTotalOf(item) > 0
-                        ? incomeTotalOf(item)
-                        : spendTotalOf(item)
-                      : spendTotalOf(item);
-                const moneyIn = tab === 'income' || (tab === 'both' && incomeTotalOf(item) > 0);
+                const isTransfer = item.type === 'transfer';
+                const isLifecycle = isAccountLifecycleCategory(item.category);
+                const incVal = incomeTotalOf(item);
+                const expVal = spendTotalOf(item);
                 const catColor = getCategoryColor(item.category);
+
+                let displayAmount: number;
+                let prefix: string;
+                let tintColor: string;
+
+                if (tab === 'both' && isTransfer) {
+                  displayAmount = Number(item.amount) || 0;
+                  prefix = '↔ ';
+                  tintColor = colors.primary;
+                } else if (isLifecycle) {
+                  displayAmount = Number(item.amount) || 0;
+                  prefix = '';
+                  tintColor = muted;
+                } else if (tab === 'income' || (tab === 'both' && incVal > 0)) {
+                  displayAmount = incVal;
+                  prefix = '+';
+                  tintColor = incomeGreen;
+                } else {
+                  displayAmount = expVal;
+                  prefix = '- ';
+                  tintColor = expenseRed;
+                }
+
                 return (
                   <Pressable
                     key={item.id}
@@ -1060,17 +1119,25 @@ export default function SummaryScreen() {
                           marginTop: 2,
                           fontFamily: APP_FONT_FAMILY,
                         }}>
-                        {format(new Date(item.spent_at + 'T12:00:00'), 'MMM d · h:mm a')}
+                        {formatTxWhen(item)}
+                        {isTransfer && (Number(item.fee_amount) || 0) > 0
+                          ? ` · Fee ${symbol} ${Number(item.fee_amount).toLocaleString()}`
+                          : ''}
                       </Text>
                     </View>
                     <MoneyFigure
-                      amount={amount}
+                      amount={displayAmount}
                       symbol={symbol}
-                      color={moneyIn ? incomeGreen : expenseRed}
+                      color={tintColor}
                       size={14}
-                      prefix={moneyIn ? '+' : '- '}
+                      prefix={prefix}
                     />
-                    <FontAwesome name="chevron-right" size={11} color="#C4B8B2" style={{ marginLeft: 6 }} />
+                    <FontAwesome
+                      name="chevron-right"
+                      size={11}
+                      color={muted}
+                      style={{ marginLeft: 6 }}
+                    />
                   </Pressable>
                 );
               })
@@ -1084,11 +1151,6 @@ export default function SummaryScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  headerBanner: {
-    ...StyleSheet.absoluteFill,
-    width: '100%',
-    height: '100%',
-  },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -1097,7 +1159,7 @@ const styles = StyleSheet.create({
   },
   headerCopy: {
     flex: 1,
-    paddingRight: 108,
+    paddingRight: 112,
   },
   title: {
     fontFamily: APP_FONT_FAMILY,
@@ -1127,6 +1189,7 @@ const styles = StyleSheet.create({
     gap: 6,
     marginTop: 8,
     borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
@@ -1139,7 +1202,7 @@ const styles = StyleSheet.create({
     marginTop: 10,
     marginBottom: 4,
     fontSize: 12,
-    fontWeight: fw('600'),
+    fontWeight: fw('700'),
     fontFamily: APP_FONT_FAMILY,
   },
   docBtn: {
@@ -1331,7 +1394,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
-    maxWidth: 90,
+    maxWidth: 86,
   },
   pieCenterLabel: {
     fontSize: 10,

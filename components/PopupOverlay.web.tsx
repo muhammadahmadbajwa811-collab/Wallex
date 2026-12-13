@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Pressable,
@@ -9,8 +9,7 @@ import {
 } from 'react-native';
 
 /**
- * Web popup host — portals to document.body so it works inside Expo Router modals
- * (nested RN Modal often fails in Cursor mobile preview / web).
+ * Web popup host — portals to document.body so it works inside Expo Router modals.
  */
 export function PopupOverlay({
   visible,
@@ -23,6 +22,15 @@ export function PopupOverlay({
   children: ReactNode;
   sheetStyle?: StyleProp<ViewStyle>;
 }) {
+  useEffect(() => {
+    if (!visible || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible, onClose]);
+
   if (!visible || typeof document === 'undefined') return null;
 
   return createPortal(

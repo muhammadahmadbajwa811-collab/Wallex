@@ -1,5 +1,5 @@
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AccountIcon } from '@/components/AccountIcon';
@@ -9,17 +9,86 @@ import {
   ErrorText,
   Field,
   Label,
+  LoadingView,
   PrimaryButton,
 } from '@/components/ui';
+import { useColorScheme } from '@/components/useColorScheme';
 import type { Account } from '@/constants/Banks';
 import Colors from '@/constants/Colors';
-import { useColorScheme } from '@/components/useColorScheme';
 import { listAccounts, roundMoney, transferBetweenAccounts } from '@/lib/accounts';
 import { useAuth } from '@/lib/auth';
 import { useCurrency } from '@/lib/currency';
 import { toDateInputValue } from '@/lib/expenses';
+import { parseMoneyInput } from '@/lib/ledgerMath';
 import { friendlyDbError } from '@/lib/profiles';
 import { paramString, safeGoBack } from '@/lib/uiFeedback';
+
+function TransferAccountPicker({
+  label,
+  accounts,
+  value,
+  onChange,
+  formatMoney,
+  colors,
+}: {
+  label: string;
+  accounts: Account[];
+  value: string | null;
+  onChange: (id: string) => void;
+  formatMoney: (n: number) => string;
+  colors: {
+    text: string;
+    textMuted: string;
+    primary: string;
+    card: string;
+    border: string;
+  };
+}) {
+  return (
+    <>
+      <Label>{label}</Label>
+      <View style={styles.chipRow}>
+        {accounts.map((a) => {
+          const selected = value === a.id;
+          return (
+            <Pressable
+              key={a.id}
+              onPress={() => onChange(a.id)}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: selected ? colors.primary : colors.card,
+                  borderColor: selected ? colors.primary : colors.border,
+                },
+              ]}>
+              <AccountIcon name={a.name} kind={a.kind} size={22} iconPath={a.icon_path} />
+              <View>
+                <Text
+                  style={{
+                    color: selected ? '#fff' : colors.text,
+                    fontSize: 13,
+                    fontWeight: '700',
+                  }}>
+                  {a.name}
+                </Text>
+                <Text
+                  style={{
+                    color: selected ? 'rgba(255,255,255,0.9)' : colors.textMuted,
+                    fontSize: 11,
+                    fontWeight: '600',
+                    marginTop: 1,
+                  }}>
+                  {formatMoney(a.balance)}
+                  {a.is_savings ? ' · Savings' : ''}
+                </Text>
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+    </>
+  );
+}
 
 export default function TransferFormScreen() {
   const colors = Colors[useColorScheme()];
@@ -32,6 +101,7 @@ export default function TransferFormScreen() {
   const fromParam = paramString(params.from);
   const moveAll = paramString(params.move) === 'all';
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [loading, setLoading] = useState(true);
   const [fromId, setFromId] = useState<string | null>(fromParam ?? null);
   const [toId, setToId] = useState<string | null>(null);
   const [amount, setAmount] = useState('');
@@ -41,6 +111,7 @@ export default function TransferFormScreen() {
   const [date, setDate] = useState(toDateInputValue(new Date()));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -56,6 +127,9 @@ export default function TransferFormScreen() {
             setAccounts([]);
             setError(friendlyDbError(err));
           }
+        })
+        .finally(() => {
+          if (active) setLoading(false);
         });
       return () => {
         active = false;
@@ -93,15 +167,6 @@ export default function TransferFormScreen() {
     }
   }, [moveAll, fromId, accounts]);
 
-  function extras() {
-    return roundMoney(Number(feeAmount || '0') + Number(taxAmount || '0'));
-  }
-
-  function extrasNote(base: string) {
-    // Fee/tax live in fee_amount — do not stuff them into the note (home title used to show "Fee 35").
-    return base.trim();
-  }
-
   function pickAccount(which: 'from' | 'to', id: string) {
     const currentFrom = fromId;
     const currentTo = toId;
@@ -109,12 +174,8 @@ export default function TransferFormScreen() {
       if (id === currentTo) setToId(currentFrom);
       const prev = accounts.find((a) => a.id === currentFrom);
       setFromId(id);
-      if (
-        moveAll &&
-        prev &&
-        amount.trim() &&
-        Math.abs(Number(amount) - Number(prev.balance)) < 0.001
-      ) {
+      const parsedAmt = parseMoneyInput(amount);
+      if (moveAll && prev && parsedAmt != null && Math.abs(parsedAmt - Number(prev.balance)) < 0.001) {
         const next = accounts.find((a) => a.id === id);
         setAmount(next && next.balance > 0 ? String(next.balance) : '');
       }
@@ -124,73 +185,21 @@ export default function TransferFormScreen() {
     setToId(id);
   }
 
-  function AccountPicker({
-    label,
-    value,
-    onChange,
-  }: {
-    label: string;
-    value: string | null;
-    onChange: (id: string) => void;
-  }) {
-    return (
-      <>
-        <Label>{label}</Label>
-        <View style={styles.chipRow}>
-          {accounts.map((a) => {
-            const selected = value === a.id;
-            return (
-              <Pressable
-                key={a.id}
-                onPress={() => onChange(a.id)}
-                style={[
-                  styles.chip,
-                  {
-                    backgroundColor: selected ? colors.primary : colors.card,
-                    borderColor: selected ? colors.primary : colors.border,
-                  },
-                ]}>
-                <AccountIcon name={a.name} kind={a.kind} size={22} iconPath={a.icon_path} />
-                <View>
-                  <Text
-                    style={{
-                      color: selected ? '#fff' : colors.text,
-                      fontSize: 13,
-                      fontWeight: '700',
-                    }}>
-                    {a.name}
-                  </Text>
-                  <Text
-                    style={{
-                      color: selected ? 'rgba(255,255,255,0.9)' : colors.textMuted,
-                      fontSize: 11,
-                      fontWeight: '600',
-                      marginTop: 1,
-                    }}>
-                    {formatMoney(a.balance)}
-                    {a.is_savings ? ' · Savings' : ''}
-                  </Text>
-                </View>
-              </Pressable>
-            );
-          })}
-        </View>
-      </>
-    );
-  }
-
   async function onSave() {
+    if (savingRef.current) return;
     setError(null);
-    const amt = Number(amount);
-    const extra = extras();
+    const amt = parseMoneyInput(amount);
+    const feeVal = feeAmount.trim() ? parseMoneyInput(feeAmount, { allowZero: true }) : 0;
+    const taxVal = taxAmount.trim() ? parseMoneyInput(taxAmount, { allowZero: true }) : 0;
     if (!fromId) {
       setError('Select the source account.');
       return;
     }
-    if (Number.isNaN(extra) || extra < 0) {
+    if (feeVal == null || taxVal == null) {
       setError('Enter a valid fee or tax, or leave them empty.');
       return;
     }
+    const extra = roundMoney(feeVal + taxVal);
     if (!user) {
       setError('You must be logged in.');
       return;
@@ -207,7 +216,7 @@ export default function TransferFormScreen() {
       setError('You cannot transfer from an account to the same account.');
       return;
     }
-    if (!amount.trim() || Number.isNaN(amt) || amt <= 0) {
+    if (amt == null) {
       setError('Enter a valid amount.');
       return;
     }
@@ -219,12 +228,13 @@ export default function TransferFormScreen() {
       return;
     }
 
-    let transferNote = extrasNote(note.trim());
-    if (!note.trim()) {
-      if (!fromAcc?.is_savings && toAcc?.is_savings) transferNote = extrasNote('Saved');
-      else if (fromAcc?.is_savings && !toAcc?.is_savings) transferNote = extrasNote('Used savings');
+    let transferNote = note.trim();
+    if (!transferNote) {
+      if (!fromAcc?.is_savings && toAcc?.is_savings) transferNote = 'Saved';
+      else if (fromAcc?.is_savings && !toAcc?.is_savings) transferNote = 'Used savings';
     }
 
+    savingRef.current = true;
     setSaving(true);
     try {
       await transferBetweenAccounts({
@@ -240,12 +250,19 @@ export default function TransferFormScreen() {
     } catch (err) {
       setError(friendlyDbError(err));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
+  if (loading) return <LoadingView />;
+
   const fromAccount = accounts.find((a) => a.id === fromId);
-  const extra = extras();
+  const previewAmt = parseMoneyInput(amount) ?? 0;
+  const previewExtra = roundMoney(
+    (parseMoneyInput(feeAmount, { allowZero: true }) ?? 0) +
+      (parseMoneyInput(taxAmount, { allowZero: true }) ?? 0)
+  );
 
   return (
     <>
@@ -257,28 +274,67 @@ export default function TransferFormScreen() {
           </Text>
         ) : (
           <>
-            <AccountPicker label="From" value={fromId} onChange={(id) => pickAccount('from', id)} />
-            <AccountPicker label="To" value={toId} onChange={(id) => pickAccount('to', id)} />
+            <TransferAccountPicker
+              label="From"
+              accounts={accounts}
+              value={fromId}
+              onChange={(id) => pickAccount('from', id)}
+              formatMoney={formatMoney}
+              colors={colors}
+            />
+            <TransferAccountPicker
+              label="To"
+              accounts={accounts}
+              value={toId}
+              onChange={(id) => pickAccount('to', id)}
+              formatMoney={formatMoney}
+              colors={colors}
+            />
           </>
         )}
 
         <Label>Amount</Label>
         <Field value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0" />
-        <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: -6, marginBottom: 12, lineHeight: 17 }}>
+        <Text
+          style={{
+            color: colors.textMuted,
+            fontSize: 12,
+            marginTop: -6,
+            marginBottom: 12,
+            lineHeight: 17,
+          }}>
           What the destination account should receive.
         </Text>
 
         <Label>Bank fee (optional)</Label>
-        <Field value={feeAmount} onChangeText={setFeeAmount} keyboardType="decimal-pad" placeholder="0" />
+        <Field
+          value={feeAmount}
+          onChangeText={setFeeAmount}
+          keyboardType="decimal-pad"
+          placeholder="0"
+        />
         <Label>Tax / WHT (optional)</Label>
-        <Field value={taxAmount} onChangeText={setTaxAmount} keyboardType="decimal-pad" placeholder="0" />
-        <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: -6, marginBottom: 12, lineHeight: 17 }}>
+        <Field
+          value={taxAmount}
+          onChangeText={setTaxAmount}
+          keyboardType="decimal-pad"
+          placeholder="0"
+        />
+        <Text
+          style={{
+            color: colors.textMuted,
+            fontSize: 12,
+            marginTop: -6,
+            marginBottom: 12,
+            lineHeight: 17,
+          }}>
           Extra taken from the source. The other account still receives the amount above.
         </Text>
 
-        {Number(amount) > 0 ? (
+        {previewAmt > 0 ? (
           <Text style={{ color: colors.text, fontWeight: '700', marginBottom: 12 }}>
-            Source -{formatMoney(Number(amount) + extra)} · Destination +{formatMoney(Number(amount))}
+            Source -{formatMoney(previewAmt + previewExtra)} · Destination +
+            {formatMoney(previewAmt)}
           </Text>
         ) : null}
         {fromAccount ? (

@@ -1,107 +1,273 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { format } from 'date-fns';
 
 import { findCaptureBankByAccountName } from '@/constants/bankPackages';
 import type { Account } from '@/constants/Banks';
+import { transferBetweenAccounts } from '@/lib/accounts';
 import { linkExpenseToSubscriptions } from '@/lib/budgets';
 import { createExpense } from '@/lib/expenses';
-import type { CaptureQueueItem } from '@/lib/transactionCapture/store';
-import { updateCaptureItem } from '@/lib/transactionCapture/store';
+import { markCaptureSeen } from './dedupe';
+import { getCapturePrefs } from './prefs';
+import { getCaptureItem, updateCaptureItem } from './store';
+import type { CaptureQueueItem } from './types';
 
-function matchAccount(accounts: Account[], bankId: string | null, bankLabel: string | null) {
-  const open = accounts.filter((a) => !a.is_archived);
-  if (bankId || bankLabel) {
+/** Per-item mutex preventing concurrent auto-save and manual Confirm double-posting. */
+const inFlightIds = new Set<string>();
+
+async function readUserCurrency(userId: string): Promise<string> {
+  try {
+    const scoped = await AsyncStorage.getItem(`wallex_currency:${userId}`);
+    if (scoped && scoped.trim()) return scoped.trim().toUpperCase();
+    const fallback = await AsyncStorage.getItem('wallex_currency');
+    if (fallback && fallback.trim()) return fallback.trim().toUpperCase();
+  } catch {
+    // ignore storage read error
+  }
+  return 'PKR';
+}
+
+export function matchAccountForBank(opts: {
+  accounts: Account[];
+  bankId: string | null;
+  bankLabel: string | null;
+  packageName?: string | null;
+  bankAccountMap?: Record<string, string>;
+  customPackageAccountId?: string | null;
+  /** When false (used in auto mode / unlinked bank check), never fall back to an unrelated account. */
+  allowFallback?: boolean;
+}): Account | null {
+  const open = opts.accounts.filter((a) => !a.is_archived);
+  if (open.length === 0) return null;
+
+  // 1. Explicit custom-package account mapping
+  if (opts.customPackageAccountId) {
+    const exact = open.find((a) => a.id === opts.customPackageAccountId);
+    if (exact) return exact;
+  }
+
+  // 2. Explicit bank -> Wallex account mapping configured by user
+  if (opts.bankId && opts.bankAccountMap?.[opts.bankId]) {
+    const mapped = open.find((a) => a.id === opts.bankAccountMap![opts.bankId!]);
+    if (mapped) return mapped;
+  }
+
+  // 3. Brand match against open accounts (bank/wallet preferred over cash)
+  if (opts.bankId || opts.bankLabel) {
     const hit = open.find((a) => {
+      if (a.kind === 'cash') return false;
       const brand = findCaptureBankByAccountName(a.name);
-      if (bankId && brand?.id === bankId) return true;
-      if (bankLabel && a.name.toLowerCase().includes(bankLabel.toLowerCase())) return true;
+      if (opts.bankId && brand?.id === opts.bankId) return true;
+      if (opts.bankLabel && a.name.toLowerCase().includes(opts.bankLabel.toLowerCase())) {
+        return true;
+      }
       return false;
     });
     if (hit) return hit;
   }
+
+  if (opts.allowFallback === false) return null;
   return open.find((a) => a.kind === 'bank' || a.kind === 'wallet') ?? open[0] ?? null;
+}
+
+export function defaultTxTypeForItem(item: CaptureQueueItem): 'expense' | 'income' | 'transfer' {
+  if (item.isSelfTransferCandidate) return 'transfer';
+  const dir = item.parsed.direction;
+  if (dir === 'income') return 'income';
+  if (dir === 'transfer') {
+    if (/\b(received|credited|incoming)\b/i.test(`${item.title} ${item.body}`)) {
+      return 'income';
+    }
+    return 'expense';
+  }
+  return 'expense';
 }
 
 export async function confirmCaptureItem(opts: {
   userId: string;
   item: CaptureQueueItem;
   accounts: Account[];
+  typeOverride?: 'expense' | 'income' | 'transfer';
   categoryOverride?: string;
   amountOverride?: number;
+  feeOverride?: number;
   accountIdOverride?: string;
+  toAccountIdOverride?: string;
+  noteOverride?: string;
+  /** True when triggered by automatic background capture (stricter account + currency match). */
+  isAuto?: boolean;
 }): Promise<{ expenseId: string }> {
-  const parsed = opts.item.parsed;
-  const amount = opts.amountOverride ?? parsed.amount;
-  if (!amount || amount <= 0) {
-    throw new Error('Could not read an amount from this notification. Enter it manually.');
+  if (inFlightIds.has(opts.item.id)) {
+    throw new Error('Already saving this notification.');
   }
 
-  const account =
-    (opts.accountIdOverride
-      ? opts.accounts.find((a) => a.id === opts.accountIdOverride)
-      : null) ?? matchAccount(opts.accounts, parsed.bankId, parsed.bankLabel);
-
-  if (!account) {
-    throw new Error('Add a wallet or bank account first, then confirm this transaction.');
-  }
-
-  let type: 'expense' | 'income' = 'expense';
-  if (parsed.direction === 'income') type = 'income';
-  else if (parsed.direction === 'transfer') {
-    // Single-leg capture: treat send as expense, receive as income when text says so.
-    type = /\b(received|credited|incoming)\b/i.test(opts.item.body + opts.item.title)
-      ? 'income'
-      : 'expense';
-  } else if (parsed.direction === 'atm') type = 'expense';
-
-  const category =
-    opts.categoryOverride ||
-    (parsed.category === 'Transfer' ? 'Other' : parsed.category) ||
-    'Other';
-
-  const noteParts = [
-    parsed.merchantHint,
-    parsed.bankLabel,
-    parsed.direction === 'transfer' ? 'Transfer' : null,
-    parsed.direction === 'atm' ? 'ATM / cash' : null,
-    // Keep a short body slice only when we have no merchant — helps subscription matching.
-    !parsed.merchantHint
-      ? (opts.item.body || '').replace(/\s+/g, ' ').trim().slice(0, 80) || null
-      : null,
-  ].filter(Boolean);
-
-  const displayNote = noteParts.join(' · ').slice(0, 160) || category;
-  // Provenance stays in the note for detail screens; list titles strip this prefix.
-  const note = `From bank notification · ${displayNote}`.slice(0, 240);
-
-  const expense = await createExpense(opts.userId, {
-    amount,
-    category,
-    note,
-    spent_at: format(new Date(opts.item.createdAt), 'yyyy-MM-dd'),
-    spent_time: format(new Date(opts.item.createdAt), 'HH:mm'),
-    type,
-    account_id: account.id,
-    to_account_id: null,
-    counterparty_bank: parsed.bankLabel || null,
-    counterparty_name: parsed.merchantHint || null,
-  });
-
-  // If this is Netflix/etc., mark that subscription cycle paid so the schedule
-  // does not post a second expense on the selected billing day.
+  inFlightIds.add(opts.item.id);
   try {
-    await linkExpenseToSubscriptions(expense);
-  } catch {
-    // Non-fatal: expense already saved.
+    // Re-read the live item inside the mutex to prevent stale-object double posting.
+    const liveItem = (await getCaptureItem(opts.item.id, opts.userId)) ?? opts.item;
+    if (liveItem.status === 'confirmed' || liveItem.status === 'auto_saved') {
+      if (liveItem.expenseId) return { expenseId: liveItem.expenseId };
+    }
+    if (liveItem.status === 'dismissed') {
+      throw new Error('This notification was already dismissed.');
+    }
+
+    const parsed = liveItem.parsed;
+    const amount = opts.amountOverride ?? parsed.amount;
+    if (!amount || !Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Enter a valid amount before confirming.');
+    }
+
+    const feeAmount =
+      opts.feeOverride !== undefined ? opts.feeOverride : (parsed.feeAmount ?? 0);
+    if (!Number.isFinite(feeAmount) || feeAmount < 0) {
+      throw new Error('Fee must be zero or positive.');
+    }
+
+    if (opts.isAuto && parsed.currency) {
+      const userCurrency = await readUserCurrency(opts.userId);
+      if (parsed.currency.toUpperCase() !== userCurrency) {
+        throw new Error(
+          `Alert currency (${parsed.currency}) differs from your Wallex currency (${userCurrency}). Confirm in Balance checks.`
+        );
+      }
+    }
+
+    const prefs = await getCapturePrefs(opts.userId);
+    const customPkg = prefs.customPackages.find(
+      (c) => c.packageName === liveItem.packageName.toLowerCase()
+    );
+
+    const account =
+      (opts.accountIdOverride
+        ? opts.accounts.find((a) => a.id === opts.accountIdOverride && !a.is_archived)
+        : null) ??
+      matchAccountForBank({
+        accounts: opts.accounts,
+        bankId: parsed.bankId,
+        bankLabel: parsed.bankLabel,
+        packageName: liveItem.packageName,
+        bankAccountMap: prefs.bankAccountMap,
+        customPackageAccountId: customPkg?.accountId,
+        allowFallback: !opts.isAuto,
+      });
+
+    if (!account) {
+      const bankHint = parsed.bankLabel || 'this bank';
+      throw new Error(
+        opts.isAuto
+          ? `No matching Wallex account found for ${bankHint}. Add ${bankHint} in Wallet or pick an account.`
+          : `Add a ${bankHint} account first or pick an account via Edit.`
+      );
+    }
+
+    const txType = opts.typeOverride ?? defaultTxTypeForItem(liveItem);
+    const eventDate = new Date(liveItem.postTime || Date.parse(liveItem.createdAt) || Date.now());
+    const spentAt = format(eventDate, 'yyyy-MM-dd');
+    const spentTime = format(eventDate, 'HH:mm');
+
+    const defaultNoteParts = [
+      parsed.merchantHint,
+      parsed.direction === 'atm' ? 'ATM / cash' : null,
+      parsed.rail === 'raast' ? 'Raast' : parsed.rail === 'ibft' ? 'IBFT' : null,
+      !parsed.merchantHint
+        ? (liveItem.body || '').replace(/\s+/g, ' ').trim().slice(0, 90) || null
+        : null,
+    ].filter(Boolean);
+
+    const displayNote =
+      opts.noteOverride?.trim() || defaultNoteParts.join(' · ').slice(0, 180) || parsed.category;
+    const note = displayNote.slice(0, 240);
+
+    let savedId = '';
+
+    if (txType === 'transfer') {
+      const toAccountId = opts.toAccountIdOverride ?? liveItem.suggestedToAccountId ?? null;
+      if (!toAccountId) {
+        throw new Error('Choose a destination account for this transfer.');
+      }
+      if (toAccountId === account.id) {
+        throw new Error('Source and destination accounts must be different.');
+      }
+      const destAcct = opts.accounts.find((a) => a.id === toAccountId && !a.is_archived);
+      if (!destAcct) {
+        throw new Error('Destination account is unavailable or archived.');
+      }
+      savedId = await transferBetweenAccounts({
+        userId: opts.userId,
+        fromId: account.id,
+        toId: toAccountId,
+        amount,
+        fee_amount: feeAmount,
+        note: opts.noteOverride?.trim() || `Self-transfer · ${account.name} to ${destAcct.name}`,
+        date: spentAt,
+        spent_time: spentTime,
+      });
+
+      if (liveItem.pairedItemId) {
+        await updateCaptureItem(
+          liveItem.pairedItemId,
+          { status: 'dismissed', lastError: undefined },
+          opts.userId
+        ).catch(() => undefined);
+      }
+    } else {
+      const category =
+        opts.categoryOverride?.trim() ||
+        (parsed.category === 'Transfer' ? 'Other' : parsed.category) ||
+        'Other';
+
+      const expense = await createExpense(opts.userId, {
+        amount,
+        fee_amount: feeAmount,
+        category,
+        note,
+        spent_at: spentAt,
+        spent_time: spentTime,
+        type: txType,
+        account_id: account.id,
+        to_account_id: null,
+        counterparty_bank: null,
+        counterparty_name: parsed.merchantHint || null,
+      });
+      savedId = expense.id;
+
+      try {
+        await linkExpenseToSubscriptions(expense);
+      } catch {
+        // Non-fatal: expense already recorded.
+      }
+    }
+
+    await markCaptureSeen(opts.userId, liveItem.fingerprint, liveItem.sbnKey, {
+      amount: parsed.amount,
+      direction: parsed.direction,
+    });
+    await updateCaptureItem(
+      liveItem.id,
+      {
+        status: opts.isAuto ? 'auto_saved' : 'confirmed',
+        expenseId: savedId,
+        needsAccountCreation: false,
+        lastError: undefined,
+      },
+      opts.userId
+    );
+
+    return { expenseId: savedId };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Could not save transaction.';
+    await updateCaptureItem(opts.item.id, { lastError: message }, opts.userId).catch(
+      () => undefined
+    );
+    throw err;
+  } finally {
+    inFlightIds.delete(opts.item.id);
   }
-
-  await updateCaptureItem(opts.item.id, {
-    status: 'confirmed',
-    expenseId: expense.id,
-  });
-
-  return { expenseId: expense.id };
 }
 
-export async function dismissCaptureItem(id: string) {
-  await updateCaptureItem(id, { status: 'dismissed' });
+export async function dismissCaptureItem(id: string, userId?: string | null, fingerprint?: string) {
+  if (userId && fingerprint) {
+    await markCaptureSeen(userId, fingerprint);
+  }
+  await updateCaptureItem(id, { status: 'dismissed', lastError: undefined }, userId);
 }

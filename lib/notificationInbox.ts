@@ -14,6 +14,8 @@ export type InboxNotification = {
   createdAt: string;
   read: boolean;
   kind?: string;
+  /** Optional structured routing metadata (e.g. create_account preset). */
+  actionData?: Record<string, string>;
   /** Owner who should see this row — prevents cross-mode bleed. */
   userId?: string;
 };
@@ -24,6 +26,16 @@ const MAX_ITEMS = 80;
 type Listener = () => void;
 const listeners = new Set<Listener>();
 let ownerId: string | null = null;
+let opChain: Promise<void> = Promise.resolve();
+
+function serializeInbox<T>(fn: () => Promise<T>): Promise<T> {
+  const run = opChain.then(fn, fn);
+  opChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 function notifyListeners() {
   for (const fn of listeners) {
@@ -63,9 +75,7 @@ function belongsToOwner(item: InboxNotification, id: string): boolean {
   return item.userId === id;
 }
 
-async function readAll(): Promise<InboxNotification[]> {
-  const id = ownerId;
-  // Guest mode never shares the account inbox — always empty.
+async function readAllForOwner(id: string | null): Promise<InboxNotification[]> {
   if (!id || isGuestUserId(id) || isGuest()) return [];
   try {
     const raw = await AsyncStorage.getItem(ownerKey(id));
@@ -74,7 +84,6 @@ async function readAll(): Promise<InboxNotification[]> {
       if (!Array.isArray(parsed)) return [];
       return parsed.filter((item) => belongsToOwner(item, id));
     }
-    // One-time: claim old unscoped inbox for this account only (never for guest).
     const legacy = await AsyncStorage.getItem(LEGACY_KEY);
     if (legacy) {
       const parsed = JSON.parse(legacy) as InboxNotification[];
@@ -91,9 +100,9 @@ async function readAll(): Promise<InboxNotification[]> {
   }
 }
 
-async function writeAll(items: InboxNotification[]) {
-  const id = ownerId;
-  if (!id || isGuestUserId(id) || isGuest()) return;
+async function writeAllForOwner(id: string, items: InboxNotification[]) {
+  // Abort if identity switched while waiting on AsyncStorage.
+  if (ownerId !== id || isGuestUserId(id) || isGuest()) return;
   const scoped = items
     .filter((item) => belongsToOwner(item, id))
     .map((item) => ({ ...item, userId: id }))
@@ -103,12 +112,14 @@ async function writeAll(items: InboxNotification[]) {
 }
 
 export async function listInboxNotifications(): Promise<InboxNotification[]> {
-  return readAll();
+  const id = ownerId;
+  return readAllForOwner(id);
 }
 
 export async function getUnreadInboxCount(): Promise<number> {
-  if (isGuest() || !ownerId || isGuestUserId(ownerId)) return 0;
-  const items = await readAll();
+  const id = ownerId;
+  if (isGuest() || !id || isGuestUserId(id)) return 0;
+  const items = await readAllForOwner(id);
   return items.filter((i) => !i.read).length;
 }
 
@@ -117,76 +128,114 @@ export async function addInboxNotification(input: {
   title: string;
   body: string;
   kind?: string;
+  actionData?: Record<string, string>;
   createdAt?: string;
   userId?: string;
 }): Promise<void> {
-  if (isGuest()) return;
-  const id = ownerId;
-  if (!id || isGuestUserId(id)) return;
-  // Reject writes meant for another account / guest.
-  if (input.userId && input.userId !== id) return;
+  return serializeInbox(async () => {
+    if (isGuest()) return;
+    const id = ownerId;
+    if (!id || isGuestUserId(id)) return;
+    if (input.userId && input.userId !== id) return;
 
-  const title = input.title.trim() || 'Notification';
-  const body = input.body.trim();
-  const notifId = input.id?.trim() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const items = await readAll();
-  if (items.some((i) => i.id === notifId)) return;
-  const next: InboxNotification = {
-    id: notifId,
-    title,
-    body,
-    kind: input.kind,
-    createdAt: input.createdAt || new Date().toISOString(),
-    read: false,
-    userId: id,
-  };
-  await writeAll([next, ...items]);
-}
-
-export async function markInboxRead(id: string): Promise<void> {
-  if (isGuest()) return;
-  const items = await readAll();
-  let changed = false;
-  const next = items.map((i) => {
-    if (i.id !== id || i.read) return i;
-    changed = true;
-    return { ...i, read: true };
+    const title = input.title.trim() || 'Notification';
+    const body = input.body.trim();
+    const notifId = input.id?.trim() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const items = await readAllForOwner(id);
+    if (items.some((i) => i.id === notifId)) return;
+    const next: InboxNotification = {
+      id: notifId,
+      title,
+      body,
+      kind: input.kind,
+      actionData: input.actionData,
+      createdAt: input.createdAt || new Date().toISOString(),
+      read: false,
+      userId: id,
+    };
+    await writeAllForOwner(id, [next, ...items]);
   });
-  if (changed) await writeAll(next);
 }
 
-export async function removeInboxNotification(id: string): Promise<InboxNotification | null> {
-  if (isGuest()) return null;
-  const items = await readAll();
-  const removed = items.find((i) => i.id === id) ?? null;
-  if (!removed) return null;
-  await writeAll(items.filter((i) => i.id !== id));
-  return removed;
+export async function markInboxRead(notifId: string): Promise<void> {
+  return serializeInbox(async () => {
+    const id = ownerId;
+    if (isGuest() || !id || isGuestUserId(id)) return;
+    const items = await readAllForOwner(id);
+    let changed = false;
+    const next = items.map((i) => {
+      if (i.id !== notifId || i.read) return i;
+      changed = true;
+      return { ...i, read: true };
+    });
+    if (changed) await writeAllForOwner(id, next);
+  });
+}
+
+export async function toggleInboxRead(notifId: string): Promise<boolean | null> {
+  return serializeInbox(async () => {
+    const id = ownerId;
+    if (isGuest() || !id || isGuestUserId(id)) return null;
+    const items = await readAllForOwner(id);
+    let nextState: boolean | null = null;
+    const next = items.map((i) => {
+      if (i.id !== notifId) return i;
+      nextState = !i.read;
+      return { ...i, read: nextState };
+    });
+    if (nextState !== null) await writeAllForOwner(id, next);
+    return nextState;
+  });
+}
+
+export async function removeInboxNotification(notifId: string): Promise<InboxNotification | null> {
+  return serializeInbox(async () => {
+    const id = ownerId;
+    if (isGuest() || !id || isGuestUserId(id)) return null;
+    const items = await readAllForOwner(id);
+    const removed = items.find((i) => i.id === notifId) ?? null;
+    if (!removed) return null;
+    await writeAllForOwner(
+      id,
+      items.filter((i) => i.id !== notifId)
+    );
+    return removed;
+  });
 }
 
 export async function restoreInboxNotification(item: InboxNotification): Promise<void> {
-  if (isGuest()) return;
-  const id = ownerId;
-  if (!id || isGuestUserId(id)) return;
-  if (item.userId && item.userId !== id) return;
-  const items = await readAll();
-  if (items.some((i) => i.id === item.id)) return;
-  await writeAll([{ ...item, userId: id }, ...items]);
+  return serializeInbox(async () => {
+    const id = ownerId;
+    if (isGuest() || !id || isGuestUserId(id)) return;
+    if (item.userId && item.userId !== id) return;
+    const items = await readAllForOwner(id);
+    if (items.some((i) => i.id === item.id)) return;
+    await writeAllForOwner(id, [{ ...item, userId: id }, ...items]);
+  });
 }
 
 export async function markAllInboxRead(): Promise<void> {
-  if (isGuest()) return;
-  const items = await readAll();
-  if (items.every((i) => i.read)) return;
-  await writeAll(items.map((i) => ({ ...i, read: true })));
+  return serializeInbox(async () => {
+    const id = ownerId;
+    if (isGuest() || !id || isGuestUserId(id)) return;
+    const items = await readAllForOwner(id);
+    if (items.every((i) => i.read)) return;
+    await writeAllForOwner(
+      id,
+      items.map((i) => ({ ...i, read: true }))
+    );
+  });
 }
 
 export async function clearInbox(): Promise<void> {
-  if (isGuest() || !ownerId || isGuestUserId(ownerId)) {
-    notifyListeners();
-    return;
-  }
-  await writeAll([]);
+  return serializeInbox(async () => {
+    const id = ownerId;
+    if (isGuest() || !id || isGuestUserId(id)) {
+      notifyListeners();
+      return;
+    }
+    await writeAllForOwner(id, []);
+  });
 }
 
 /** Drop any leftover guest inbox file (should stay unused). */
@@ -197,10 +246,29 @@ export async function wipeGuestInboxStorage(): Promise<void> {
 
 let listening = false;
 
+function extractStringRecord(data: unknown): Record<string, string> | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+    if (typeof v === 'string' && v.length > 0) out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function eventUserId(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null;
   const uid = (data as { userId?: unknown }).userId;
   return typeof uid === 'string' && uid.length > 0 ? uid : null;
+}
+
+function kindFromData(data: unknown): string {
+  if (!data || typeof data !== 'object') return 'reminder';
+  const action = (data as { action?: unknown }).action;
+  if (action === 'create_account' || action === 'balance_checks') return 'bank';
+  if (action === 'loan') return 'loan';
+  if (action === 'subscription') return 'subscription';
+  if (action === 'daily') return 'daily';
+  return 'reminder';
 }
 
 /** Capture delivered notifications into the in-app inbox. Safe to call once at app start. */
@@ -210,22 +278,24 @@ export function startNotificationInboxListener() {
   try {
     addNotificationReceivedListener((event) => {
       if (!ownerId || isGuestUserId(ownerId) || isGuest()) return;
-      const dataUid = eventUserId(event.request.content.data);
-      // Require a matching userId so orphan/legacy schedules never land in the wrong inbox.
+      const rawData = event.request.content.data;
+      const dataUid = eventUserId(rawData);
       if (!dataUid || dataUid !== ownerId) return;
       const content = event.request.content;
       void addInboxNotification({
         id: event.request.identifier || undefined,
         title: String(content.title ?? 'Notification'),
         body: String(content.body ?? ''),
-        kind: 'received',
+        kind: kindFromData(rawData),
+        actionData: extractStringRecord(rawData),
         userId: ownerId,
       });
     });
 
     addNotificationResponseReceivedListener((event) => {
       if (!ownerId || isGuestUserId(ownerId) || isGuest()) return;
-      const dataUid = eventUserId(event.notification.request.content.data);
+      const rawData = event.notification.request.content.data;
+      const dataUid = eventUserId(rawData);
       if (!dataUid || dataUid !== ownerId) return;
       const content = event.notification.request.content;
       const id = event.notification.request.identifier;
@@ -233,7 +303,8 @@ export function startNotificationInboxListener() {
         id: id || undefined,
         title: String(content.title ?? 'Notification'),
         body: String(content.body ?? ''),
-        kind: 'opened',
+        kind: kindFromData(rawData),
+        actionData: extractStringRecord(rawData),
         userId: ownerId,
       }).then(() => {
         if (id) void markInboxRead(id);

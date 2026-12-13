@@ -2,6 +2,10 @@ import { requireNativeModule } from 'expo-modules-core';
 import { Platform } from 'react-native';
 
 export type NativePostedNotification = {
+  spillId?: string;
+  sbnKey?: string;
+  notificationId?: number;
+  tag?: string;
   packageName: string;
   title: string;
   text: string;
@@ -16,6 +20,13 @@ export type DeviceHints = {
   sdkInt: number;
 };
 
+export type ListenerHealth = DeviceHints & {
+  accessGranted: boolean;
+  serviceBound: boolean;
+  pendingCount: number;
+  lastEventAt: number;
+};
+
 type Subscription = { remove: () => void };
 
 type BankCaptureNativeModule = {
@@ -24,7 +35,14 @@ type BankCaptureNativeModule = {
   openBatterySettings: () => Promise<void>;
   openAutostartSettings: () => Promise<void>;
   getDeviceHints?: () => Promise<DeviceHints>;
-  drainPendingNotifications?: () => Promise<NativePostedNotification[]>;
+  getListenerHealth?: () => Promise<ListenerHealth>;
+  syncCaptureConfig?: (enabled: boolean, allowedPackages: string[]) => Promise<boolean>;
+  getInstalledPackages?: (candidates: string[]) => Promise<string[]>;
+  peekPendingNotifications?: () => Promise<NativePostedNotification[]>;
+  ackPendingNotifications?: (spillIds: string[]) => Promise<number>;
+  clearPendingNotifications?: () => Promise<boolean>;
+  scanActiveNotifications?: () => Promise<number>;
+  requestRebindListener?: () => Promise<boolean>;
   addListener: (
     eventName: 'onBankNotification',
     listener: (event: NativePostedNotification) => void
@@ -46,19 +64,22 @@ function getNative(): BankCaptureNativeModule | null {
 const native = getNative();
 
 const api = {
-  async isNotificationAccessEnabled() {
-    if (!native) return false;
-    return native.isNotificationAccessEnabled();
+  isAvailable(): boolean {
+    return Boolean(native);
   },
-  async openNotificationListenerSettings() {
+  async isNotificationAccessEnabled(): Promise<boolean> {
+    if (!native) return false;
+    return Boolean(await native.isNotificationAccessEnabled());
+  },
+  async openNotificationListenerSettings(): Promise<void> {
     if (!native) throw new Error(LINKING_ERROR);
     return native.openNotificationListenerSettings();
   },
-  async openBatterySettings() {
+  async openBatterySettings(): Promise<void> {
     if (!native) throw new Error(LINKING_ERROR);
     return native.openBatterySettings();
   },
-  async openAutostartSettings() {
+  async openAutostartSettings(): Promise<void> {
     if (!native) throw new Error(LINKING_ERROR);
     return native.openAutostartSettings();
   },
@@ -70,13 +91,70 @@ const api = {
       return null;
     }
   },
-  async drainPendingNotifications(): Promise<NativePostedNotification[]> {
-    if (!native?.drainPendingNotifications) return [];
+  async getListenerHealth(): Promise<ListenerHealth | null> {
+    if (!native?.getListenerHealth) return null;
     try {
-      const rows = await native.drainPendingNotifications();
+      return await native.getListenerHealth();
+    } catch {
+      return null;
+    }
+  },
+  async syncCaptureConfig(enabled: boolean, allowedPackages: string[]): Promise<boolean> {
+    if (!native?.syncCaptureConfig) return false;
+    try {
+      return Boolean(await native.syncCaptureConfig(enabled, allowedPackages));
+    } catch {
+      return false;
+    }
+  },
+  async getInstalledPackages(candidates: string[]): Promise<string[]> {
+    if (!native?.getInstalledPackages || candidates.length === 0) return [];
+    try {
+      const list = await native.getInstalledPackages(candidates);
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  },
+  async peekPendingNotifications(): Promise<NativePostedNotification[]> {
+    if (!native?.peekPendingNotifications) return [];
+    try {
+      const rows = await native.peekPendingNotifications();
       return Array.isArray(rows) ? rows : [];
     } catch {
       return [];
+    }
+  },
+  async ackPendingNotifications(spillIds: string[]): Promise<number> {
+    if (!native?.ackPendingNotifications || spillIds.length === 0) return 0;
+    try {
+      return Number(await native.ackPendingNotifications(spillIds)) || 0;
+    } catch {
+      return 0;
+    }
+  },
+  async clearPendingNotifications(): Promise<boolean> {
+    if (!native?.clearPendingNotifications) return false;
+    try {
+      return Boolean(await native.clearPendingNotifications());
+    } catch {
+      return false;
+    }
+  },
+  async scanActiveNotifications(): Promise<number> {
+    if (!native?.scanActiveNotifications) return 0;
+    try {
+      return Number(await native.scanActiveNotifications()) || 0;
+    } catch {
+      return 0;
+    }
+  },
+  async requestRebindListener(): Promise<boolean> {
+    if (!native?.requestRebindListener) return false;
+    try {
+      return Boolean(await native.requestRebindListener());
+    } catch {
+      return false;
     }
   },
   addListener(

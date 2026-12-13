@@ -1,19 +1,30 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system/legacy';
+import { Platform } from 'react-native';
 
 import type { Account } from '@/constants/Banks';
+import type { Goal } from '@/lib/goals';
 import { GUEST_USER_ID, isGuestUserId } from '@/lib/guest';
-import { applyDeltasToAccounts } from '@/lib/localLedger';
 import { roundMoney } from '@/lib/ledgerMath';
+import { applyDeltasToAccounts } from '@/lib/localLedger';
 import { getSessionCacheUser } from '@/lib/sessionCache';
 import type { Budget, Expense, Loan, LoanPayment, Profile, RecurringRule } from '@/types/expense';
-import type { Goal } from '@/lib/goals';
-import type { FinancialTask } from '@/lib/tasks';
 
-const LEDGER_KEY = (userId: string) => `expense_tracker_ledger:${userId}`;
-const GUEST_EXTRAS_KEY = 'expense_tracker_guest_extras_v1';
-const SNAP_ACCOUNTS_KEY = (userId: string) => `expense_tracker_snap_accounts:${userId}`;
-const SNAP_EXPENSES_KEY = (userId: string) => `expense_tracker_snap_expenses:${userId}`;
-const SNAP_BUDGETS_KEY = (userId: string) => `expense_tracker_snap_budgets:${userId}`;
+export type LegacyFinancialTask = {
+  id: string;
+  user_id: string;
+  title: string;
+  due_date: string | null;
+  amount: number | null;
+  is_done: boolean;
+  created_at: string;
+};
+
+const LEDGER_KEY = (userId: string) => `wallex_ledger:${userId}`;
+const GUEST_EXTRAS_KEY = 'wallex_guest_extras_v1';
+const SNAP_ACCOUNTS_KEY = (userId: string) => `wallex_snap_accounts:${userId}`;
+const SNAP_EXPENSES_KEY = (userId: string) => `wallex_snap_expenses:${userId}`;
+const SNAP_BUDGETS_KEY = (userId: string) => `wallex_snap_budgets:${userId}`;
 
 export type DeviceLedger = {
   seeded: boolean;
@@ -23,7 +34,7 @@ export type DeviceLedger = {
   loans: Loan[];
   payments: LoanPayment[];
   goals: Goal[];
-  tasks: FinancialTask[];
+  tasks: LegacyFinancialTask[];
   recurring: RecurringRule[];
   profile: Profile | null;
 };
@@ -45,10 +56,24 @@ const memory = new Map<string, DeviceLedger>();
 const writeChains = new Map<string, Promise<void>>();
 
 function storageKey(userId: string) {
-  // Never share the guest money ledger key (localLedger). Guest extras — if any —
-  // live on a separate key so goals/tasks cannot overwrite guest accounts.
   if (isGuestUserId(userId)) return GUEST_EXTRAS_KEY;
   return LEDGER_KEY(userId);
+}
+
+/** File-backed ledger path on native (avoids Android AsyncStorage 2 MB CursorWindow limit). */
+function ledgerFilePath(userId: string): string | null {
+  if (Platform.OS === 'web' || !FileSystem.documentDirectory) return null;
+  const safe = userId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return `${FileSystem.documentDirectory}wallex_ledgers/${safe}.json`;
+}
+
+async function ensureLedgerDir(): Promise<void> {
+  if (Platform.OS === 'web' || !FileSystem.documentDirectory) return;
+  const dir = `${FileSystem.documentDirectory}wallex_ledgers`;
+  const info = await FileSystem.getInfoAsync(dir);
+  if (!info.exists) {
+    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  }
 }
 
 function ownerId(userId?: string | null) {
@@ -62,9 +87,49 @@ function sortExpenses(rows: Expense[]) {
   });
 }
 
+function hydrateParsed(raw: string): DeviceLedger {
+  const parsed = JSON.parse(raw) as Partial<DeviceLedger> & {
+    accounts?: Account[];
+    expenses?: Expense[];
+    budgets?: Budget[];
+  };
+  return {
+    seeded: Boolean(parsed.seeded) || Boolean(parsed.accounts?.length || parsed.expenses?.length),
+    accounts: parsed.accounts ?? [],
+    expenses: parsed.expenses ?? [],
+    budgets: parsed.budgets ?? [],
+    loans: parsed.loans ?? [],
+    payments: parsed.payments ?? [],
+    goals: parsed.goals ?? [],
+    tasks: parsed.tasks ?? [],
+    recurring: parsed.recurring ?? [],
+    profile: parsed.profile ?? null,
+  };
+}
+
 async function readRaw(userId: string): Promise<DeviceLedger> {
   const cached = memory.get(userId);
   if (cached) return cached;
+
+  // 1) Prefer native FileSystem JSON (no 2 MB SQLite CursorWindow ceiling).
+  const filePath = ledgerFilePath(userId);
+  if (filePath) {
+    try {
+      const info = await FileSystem.getInfoAsync(filePath);
+      if (info.exists) {
+        const raw = await FileSystem.readAsStringAsync(filePath);
+        if (raw) {
+          const next = hydrateParsed(raw);
+          memory.set(userId, next);
+          return next;
+        }
+      }
+    } catch {
+      // Fall through to AsyncStorage legacy key below.
+    }
+  }
+
+  // 2) Legacy AsyncStorage fallback (migrates transparently to FileSystem on next write).
   try {
     const raw = await AsyncStorage.getItem(storageKey(userId));
     if (!raw) {
@@ -72,50 +137,50 @@ async function readRaw(userId: string): Promise<DeviceLedger> {
       memory.set(userId, empty);
       return empty;
     }
-    const parsed = JSON.parse(raw) as Partial<DeviceLedger> & {
-      accounts?: Account[];
-      expenses?: Expense[];
-      budgets?: Budget[];
-    };
-    const next: DeviceLedger = {
-      seeded: Boolean(parsed.seeded) || Boolean(parsed.accounts?.length || parsed.expenses?.length),
-      accounts: parsed.accounts ?? [],
-      expenses: parsed.expenses ?? [],
-      budgets: parsed.budgets ?? [],
-      loans: parsed.loans ?? [],
-      payments: parsed.payments ?? [],
-      goals: parsed.goals ?? [],
-      tasks: parsed.tasks ?? [],
-      recurring: parsed.recurring ?? [],
-      profile: parsed.profile ?? null,
-    };
+    const next = hydrateParsed(raw);
     memory.set(userId, next);
     return next;
-  } catch {
-    const empty = emptyLedger();
-    memory.set(userId, empty);
-    return empty;
+  } catch (err) {
+    // NEVER cache emptyLedger() on read failure — otherwise the next write wipes the user's ledger!
+    if (__DEV__) {
+      console.warn('deviceLedger read error:', err);
+    }
+    return emptyLedger();
   }
 }
 
 async function writeRaw(userId: string, next: DeviceLedger) {
-  memory.set(userId, next);
-  await AsyncStorage.setItem(storageKey(userId), JSON.stringify(next));
-  if (!isGuestUserId(userId)) {
-    await AsyncStorage.setItem(SNAP_ACCOUNTS_KEY(userId), JSON.stringify(next.accounts));
-    await AsyncStorage.setItem(
-      SNAP_EXPENSES_KEY(userId),
-      JSON.stringify(sortExpenses(next.expenses).slice(0, 2000))
-    );
-    await AsyncStorage.setItem(SNAP_BUDGETS_KEY(userId), JSON.stringify(next.budgets));
+  const serialized = JSON.stringify(next);
+  const filePath = ledgerFilePath(userId);
+  if (filePath) {
+    await ensureLedgerDir();
+    const tmp = `${filePath}.tmp`;
+    await FileSystem.writeAsStringAsync(tmp, serialized);
+    await FileSystem.moveAsync({ from: tmp, to: filePath });
+    // Keep AsyncStorage lightweight: drop old bulky monolithic key once file write succeeds.
+    void AsyncStorage.removeItem(storageKey(userId)).catch(() => undefined);
+    if (!isGuestUserId(userId)) {
+      void AsyncStorage.multiRemove([
+        SNAP_ACCOUNTS_KEY(userId),
+        SNAP_EXPENSES_KEY(userId),
+        SNAP_BUDGETS_KEY(userId),
+      ]).catch(() => undefined);
+    }
+  } else {
+    await AsyncStorage.setItem(storageKey(userId), serialized);
   }
+  // Update RAM cache ONLY after disk persistence succeeds.
+  memory.set(userId, next);
 }
 
-function mutate(userId: string, fn: (state: DeviceLedger) => DeviceLedger | void): Promise<DeviceLedger> {
+export function mutateDeviceLedger(
+  userId: string,
+  fn: (state: DeviceLedger) => Promise<DeviceLedger | void> | DeviceLedger | void
+): Promise<DeviceLedger> {
   const prev = writeChains.get(userId) ?? Promise.resolve();
   const run = prev.then(async () => {
     const state = await readRaw(userId);
-    const next = fn(state) ?? state;
+    const next = (await fn(state)) ?? state;
     await writeRaw(userId, next);
     return next;
   });
@@ -136,18 +201,18 @@ export async function peekDeviceLedger(userId?: string | null): Promise<DeviceLe
 }
 
 export async function replaceDeviceLedger(userId: string, next: DeviceLedger): Promise<DeviceLedger> {
-  return mutate(userId, () => ({ ...next, seeded: true }));
+  return mutateDeviceLedger(userId, () => ({ ...next, seeded: true }));
 }
 
 export async function markDeviceLedgerSeeded(userId: string) {
-  await mutate(userId, (s) => ({ ...s, seeded: true }));
+  await mutateDeviceLedger(userId, (s) => ({ ...s, seeded: true }));
 }
 
 export async function seedDeviceLedger(
   userId: string,
   patch: Partial<DeviceLedger>
 ): Promise<DeviceLedger> {
-  return mutate(userId, (s) => ({
+  return mutateDeviceLedger(userId, (s) => ({
     ...s,
     ...patch,
     seeded: true,
@@ -195,7 +260,7 @@ export async function getDeviceAccount(userId: string, id: string): Promise<Acco
 }
 
 export async function upsertDeviceAccount(userId: string, account: Account): Promise<Account> {
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     const exists = s.accounts.some((a) => a.id === account.id);
     return {
       ...s,
@@ -209,7 +274,7 @@ export async function upsertDeviceAccount(userId: string, account: Account): Pro
 
 export async function deleteDeviceAccount(userId: string, id: string): Promise<Account | null> {
   let removed: Account | null = null;
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     removed = s.accounts.find((a) => a.id === id) ?? null;
     return { ...s, accounts: s.accounts.filter((a) => a.id !== id) };
   });
@@ -225,7 +290,7 @@ export async function applyDeviceBalanceDelta(
   const amount = roundMoney(delta);
   if (!id || Math.abs(amount) < 0.001) return getDeviceAccount(userId, id);
   let nextAccount: Account | null = null;
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     const account = s.accounts.find((a) => a.id === id);
     if (!account) {
       if (opts.allowMissing) return s;
@@ -254,7 +319,7 @@ export async function applyDeviceExpenseDeltas(
   reverse = false
 ): Promise<Account[]> {
   let next: Account[] = [];
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     next = applyDeltasToAccounts(s.accounts, expense, reverse);
     return { ...s, accounts: next };
   });
@@ -271,7 +336,7 @@ export async function getDeviceExpense(userId: string, id: string): Promise<Expe
 }
 
 export async function upsertDeviceExpense(userId: string, expense: Expense): Promise<Expense> {
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     const exists = s.expenses.some((e) => e.id === expense.id);
     return {
       ...s,
@@ -285,7 +350,7 @@ export async function upsertDeviceExpense(userId: string, expense: Expense): Pro
 
 export async function deleteDeviceExpense(userId: string, id: string): Promise<Expense | null> {
   let removed: Expense | null = null;
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     removed = s.expenses.find((e) => e.id === id) ?? null;
     return { ...s, expenses: s.expenses.filter((e) => e.id !== id) };
   });
@@ -297,23 +362,24 @@ export async function listDeviceBudgets(userId: string): Promise<Budget[]> {
 }
 
 export async function upsertDeviceBudget(userId: string, budget: Budget): Promise<Budget> {
-  await mutate(userId, (s) => {
+  let saved: Budget = budget;
+  await mutateDeviceLedger(userId, (s) => {
     const match =
       s.budgets.find((b) => b.id === budget.id) ??
       s.budgets.find(
         (b) => b.month_key === budget.month_key && (b.category ?? '') === (budget.category ?? '')
       );
-    const next = match ? { ...budget, id: match.id } : budget;
+    saved = match ? { ...budget, id: match.id } : budget;
     const budgets = match
-      ? s.budgets.map((b) => (b.id === match.id ? next : b))
-      : [...s.budgets, next];
+      ? s.budgets.map((b) => (b.id === match.id ? saved : b))
+      : [...s.budgets, saved];
     return { ...s, budgets };
   });
-  return budget;
+  return saved;
 }
 
 export async function deleteDeviceBudget(userId: string, id: string): Promise<void> {
-  await mutate(userId, (s) => ({ ...s, budgets: s.budgets.filter((b) => b.id !== id) }));
+  await mutateDeviceLedger(userId, (s) => ({ ...s, budgets: s.budgets.filter((b) => b.id !== id) }));
 }
 
 export async function deleteDeviceBudgetByKey(
@@ -322,7 +388,7 @@ export async function deleteDeviceBudgetByKey(
   category: string | null
 ): Promise<Budget | null> {
   let removed: Budget | null = null;
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     removed =
       s.budgets.find(
         (b) => b.month_key === monthKey && (b.category ?? '') === (category ?? '')
@@ -346,7 +412,7 @@ export async function getDeviceLoan(userId: string, id: string): Promise<Loan | 
 }
 
 export async function upsertDeviceLoan(userId: string, loan: Loan): Promise<Loan> {
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     const exists = s.loans.some((l) => l.id === loan.id);
     return {
       ...s,
@@ -357,7 +423,7 @@ export async function upsertDeviceLoan(userId: string, loan: Loan): Promise<Loan
 }
 
 export async function deleteDeviceLoan(userId: string, id: string): Promise<void> {
-  await mutate(userId, (s) => ({
+  await mutateDeviceLedger(userId, (s) => ({
     ...s,
     loans: s.loans.filter((l) => l.id !== id),
     payments: s.payments.filter((p) => p.loan_id !== id),
@@ -374,7 +440,7 @@ export async function listDevicePayments(userId: string, loanId?: string): Promi
 }
 
 export async function upsertDevicePayment(userId: string, payment: LoanPayment): Promise<LoanPayment> {
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     const exists = s.payments.some((p) => p.id === payment.id);
     return {
       ...s,
@@ -388,7 +454,7 @@ export async function upsertDevicePayment(userId: string, payment: LoanPayment):
 
 export async function deleteDevicePayment(userId: string, id: string): Promise<LoanPayment | null> {
   let removed: LoanPayment | null = null;
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     removed = s.payments.find((p) => p.id === id) ?? null;
     return { ...s, payments: s.payments.filter((p) => p.id !== id) };
   });
@@ -404,7 +470,7 @@ export async function getDeviceGoal(userId: string, id: string): Promise<Goal | 
 }
 
 export async function upsertDeviceGoal(userId: string, goal: Goal): Promise<Goal> {
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     const exists = s.goals.some((g) => g.id === goal.id);
     return {
       ...s,
@@ -415,26 +481,7 @@ export async function upsertDeviceGoal(userId: string, goal: Goal): Promise<Goal
 }
 
 export async function deleteDeviceGoal(userId: string, id: string): Promise<void> {
-  await mutate(userId, (s) => ({ ...s, goals: s.goals.filter((g) => g.id !== id) }));
-}
-
-export async function listDeviceTasks(userId: string): Promise<FinancialTask[]> {
-  return [...(await readRaw(userId)).tasks].sort((a, b) => Number(a.is_done) - Number(b.is_done));
-}
-
-export async function upsertDeviceTask(userId: string, task: FinancialTask): Promise<FinancialTask> {
-  await mutate(userId, (s) => {
-    const exists = s.tasks.some((t) => t.id === task.id);
-    return {
-      ...s,
-      tasks: exists ? s.tasks.map((t) => (t.id === task.id ? task : t)) : [task, ...s.tasks],
-    };
-  });
-  return task;
-}
-
-export async function deleteDeviceTask(userId: string, id: string): Promise<void> {
-  await mutate(userId, (s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }));
+  await mutateDeviceLedger(userId, (s) => ({ ...s, goals: s.goals.filter((g) => g.id !== id) }));
 }
 
 export async function listDeviceRecurring(userId: string): Promise<RecurringRule[]> {
@@ -442,7 +489,7 @@ export async function listDeviceRecurring(userId: string): Promise<RecurringRule
 }
 
 export async function upsertDeviceRecurring(userId: string, rule: RecurringRule): Promise<RecurringRule> {
-  await mutate(userId, (s) => {
+  await mutateDeviceLedger(userId, (s) => {
     const exists = s.recurring.some((r) => r.id === rule.id);
     return {
       ...s,
@@ -454,27 +501,46 @@ export async function upsertDeviceRecurring(userId: string, rule: RecurringRule)
   return rule;
 }
 
-/** Drop in-memory guest extras (does not touch the guest money ledger). */
 export function clearDeviceGuestMemory(): void {
   memory.delete(GUEST_USER_ID);
-  writeChains.delete(GUEST_USER_ID);
 }
 
-/** Wipe the on-device ledger + cloud snapshot caches for one user (or guest extras). */
+/** Evict all in-memory ledgers on account switch (never touches disk). */
+export function clearDeviceMemoryForAll(): void {
+  memory.clear();
+}
+
+/** Wipe the on-device ledger + cloud snapshot caches for one user (serialized behind active writes). */
 export async function clearAllDeviceDataForUser(userId: string): Promise<void> {
-  memory.delete(userId);
-  writeChains.delete(userId);
-  await AsyncStorage.multiRemove([
-    storageKey(userId),
-    SNAP_ACCOUNTS_KEY(userId),
-    SNAP_EXPENSES_KEY(userId),
-    SNAP_BUDGETS_KEY(userId),
-    `expense_tracker_outbox:${userId}`,
-  ]).catch(() => undefined);
+  const prev = writeChains.get(userId) ?? Promise.resolve();
+  const run = prev.then(async () => {
+    memory.delete(userId);
+    const filePath = ledgerFilePath(userId);
+    if (filePath) {
+      await FileSystem.deleteAsync(filePath, { idempotent: true }).catch(() => undefined);
+      await FileSystem.deleteAsync(`${filePath}.tmp`, { idempotent: true }).catch(() => undefined);
+    }
+    await AsyncStorage.multiRemove([
+      storageKey(userId),
+      SNAP_ACCOUNTS_KEY(userId),
+      SNAP_EXPENSES_KEY(userId),
+      SNAP_BUDGETS_KEY(userId),
+      `wallex_outbox:${userId}`,
+      `wallex_outbox_quarantine:${userId}`,
+    ]).catch(() => undefined);
+  });
+  writeChains.set(
+    userId,
+    run.then(
+      () => undefined,
+      () => undefined
+    )
+  );
+  await run;
 }
 
 export async function deleteDeviceRecurring(userId: string, id: string): Promise<void> {
-  await mutate(userId, (s) => ({ ...s, recurring: s.recurring.filter((r) => r.id !== id) }));
+  await mutateDeviceLedger(userId, (s) => ({ ...s, recurring: s.recurring.filter((r) => r.id !== id) }));
 }
 
 export async function getDeviceProfile(userId: string): Promise<Profile | null> {
@@ -482,7 +548,7 @@ export async function getDeviceProfile(userId: string): Promise<Profile | null> 
 }
 
 export async function setDeviceProfile(userId: string, profile: Profile | null): Promise<void> {
-  await mutate(userId, (s) => ({ ...s, profile }));
+  await mutateDeviceLedger(userId, (s) => ({ ...s, profile }));
 }
 
 export function mergeById<T extends { id: string }>(

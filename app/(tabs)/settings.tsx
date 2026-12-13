@@ -1,23 +1,26 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { useRouter, type Href } from 'expo-router';
-import { useCallback, useEffect, useState, type ComponentProps } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 
 import { AppText } from '@/components/AppText';
-import { ScreenHero } from '@/components/ScreenHero';
 import { CurrencyPickerModal } from '@/components/CurrencyPickerModal';
+import { ScreenHero } from '@/components/ScreenHero';
 import { Card, PrimaryButton } from '@/components/ui';
-import Colors from '@/constants/Colors';
-import type { ThemeMode } from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import type { ThemeMode } from '@/constants/Colors';
+import Colors from '@/constants/Colors';
 import { useAuth } from '@/lib/auth';
 import { CURRENCIES, getCurrencyInfo, useCurrency, type CurrencyCode } from '@/lib/currency';
-import { exportAllUserData } from '@/lib/export';
-import { beginOnboardingPreview } from '@/lib/onboarding';
-import { ensureProfile, updateProfile, friendlyDbError } from '@/lib/profiles';
-import { ensureNotificationPermissions, scheduleDailyExpenseReminder } from '@/lib/notifications';
-import { useTheme } from '@/lib/theme';
+import { exportAllExpensesCsv, exportFullStatementPdf } from '@/lib/export';
 import { useLanguage } from '@/lib/i18n';
+import { ensureNotificationPermissions, scheduleDailyExpenseReminder } from '@/lib/notifications';
+import { beginOnboardingPreview } from '@/lib/onboarding';
+import { ensureProfile, friendlyDbError, updateProfile } from '@/lib/profiles';
+import { useFocusedStatusBar } from '@/lib/statusBar';
+import { useTheme } from '@/lib/theme';
+import { getCapturePrefs } from '@/lib/transactionCapture/prefs';
+import { listPendingCapture, subscribeCaptureQueue } from '@/lib/transactionCapture/store';
 import { confirmAction, showMessage } from '@/lib/uiFeedback';
 
 function LinkRow({
@@ -26,6 +29,9 @@ function LinkRow({
   onPress,
   colors,
   muted,
+  badge,
+  badgeHighlight,
+  disabled,
 }: {
   label: string;
   icon: ComponentProps<typeof FontAwesome>['name'];
@@ -37,9 +43,12 @@ function LinkRow({
     primarySoft: string;
   };
   muted?: boolean;
+  badge?: string;
+  badgeHighlight?: boolean;
+  disabled?: boolean;
 }) {
   return (
-    <Pressable onPress={onPress} style={styles.linkRow}>
+    <Pressable onPress={onPress} disabled={disabled} style={styles.linkRow}>
       <View style={[styles.linkIcon, { backgroundColor: colors.primarySoft }]}>
         <FontAwesome name={icon} size={14} color={colors.primary} />
       </View>
@@ -53,12 +62,31 @@ function LinkRow({
         }}>
         {label}
       </AppText>
+      {badge ? (
+        <View
+          style={{
+            backgroundColor: badgeHighlight ? colors.primary : colors.primarySoft,
+            borderRadius: 999,
+            paddingHorizontal: 9,
+            paddingVertical: 3,
+          }}>
+          <AppText
+            style={{
+              color: badgeHighlight ? '#fff' : colors.primary,
+              fontSize: 11,
+              fontWeight: '800',
+            }}>
+            {badge}
+          </AppText>
+        </View>
+      ) : null}
       <AppText style={{ color: colors.primary, fontWeight: '700', fontSize: 18 }}>›</AppText>
     </Pressable>
   );
 }
 
 export default function SettingsScreen() {
+  useFocusedStatusBar('light');
   const colors = Colors[useColorScheme()];
   const { t } = useLanguage();
   const { mode, setMode } = useTheme();
@@ -67,11 +95,41 @@ export default function SettingsScreen() {
   const { currency, setCurrency } = useCurrency();
   const [notifyDaily, setNotifyDaily] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exportingKind, setExportingKind] = useState<'pdf' | 'csv' | null>(null);
   const [currencyOpen, setCurrencyOpen] = useState(false);
+  const [pendingChecks, setPendingChecks] = useState(0);
+  const [captureBadge, setCaptureBadge] = useState<string | undefined>(undefined);
+
+  const exportBusyRef = useRef(false);
+  const logoutBusyRef = useRef(false);
+  const notifyBusyRef = useRef(false);
+
+  const loadCaptureMeta = useCallback(async () => {
+    if (!user || isGuest || Platform.OS !== 'android') {
+      setPendingChecks(0);
+      setCaptureBadge(undefined);
+      return;
+    }
+    const [pending, prefs] = await Promise.all([
+      listPendingCapture(user.id).catch(() => []),
+      getCapturePrefs(user.id).catch(() => null),
+    ]);
+    setPendingChecks(pending.length);
+    if (!prefs?.enabled) setCaptureBadge('Off');
+    else setCaptureBadge(prefs.mode === 'auto' ? 'Auto' : 'On');
+  }, [user, isGuest]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadCaptureMeta();
+      return subscribeCaptureQueue(() => {
+        void loadCaptureMeta();
+      });
+    }, [loadCaptureMeta])
+  );
 
   const loadProfile = useCallback(async () => {
-    if (!user) return;
+    if (!user || isGuest) return;
     try {
       const profile = await ensureProfile(user.id);
       if (profile) {
@@ -83,93 +141,117 @@ export default function SettingsScreen() {
     } catch {
       // profile table may not exist yet
     }
-  }, [user, setCurrency]);
+  }, [user, isGuest, setCurrency]);
 
   useEffect(() => {
-    loadProfile();
+    void loadProfile();
   }, [loadProfile]);
 
   async function onThemeChange(next: ThemeMode) {
     await setMode(next);
-    if (user) {
-      try {
-        await updateProfile(user.id, { theme: next });
-      } catch {
-        // ignore
-      }
+    if (user && !isGuest) {
+      await updateProfile(user.id, { theme: next }).catch(() => undefined);
     }
   }
 
   async function onCurrencyChange(code: CurrencyCode) {
     setCurrencyOpen(false);
     await setCurrency(code);
-    if (user) {
-      try {
-        await updateProfile(user.id, { currency: code });
-      } catch {
-        // ignore
-      }
+    if (user && !isGuest) {
+      await updateProfile(user.id, { currency: code }).catch(() => undefined);
     }
   }
 
-  async function toggleNotify(key: 'notify_daily', value: boolean) {
-    if (!user) return;
-
-    if (value) {
-      const allowed = await ensureNotificationPermissions({ offerSettings: true });
-      if (!allowed) {
-        setNotifyDaily(false);
-        return;
-      }
-    }
-
-    setNotifyDaily(value);
+  async function toggleNotify(value: boolean) {
+    if (!user || isGuest || notifyBusyRef.current) return;
+    notifyBusyRef.current = true;
     try {
-      await updateProfile(user.id, { [key]: value });
-      if (key === 'notify_daily') {
-        const scheduled = await scheduleDailyExpenseReminder(value, {
-          offerSettings: false,
-          userId: user.id,
+      if (value) {
+        const allowed = await ensureNotificationPermissions({
+          offerSettings: true,
+          prompt: true,
         });
-        if (value && scheduled === false) {
+        if (!allowed) {
           setNotifyDaily(false);
-          await updateProfile(user.id, { notify_daily: false }).catch(() => undefined);
-          showMessage(t('settings.alert.permissionNeeded'), t('settings.alert.enableDailyReminder'));
+          return;
         }
+      }
+
+      setNotifyDaily(value);
+      await updateProfile(user.id, { notify_daily: value });
+      const scheduled = await scheduleDailyExpenseReminder(value, {
+        offerSettings: false,
+        prompt: false,
+        userId: user.id,
+      });
+      if (value && scheduled === false) {
+        setNotifyDaily(false);
+        await updateProfile(user.id, { notify_daily: false }).catch(() => undefined);
+        showMessage(
+          t('settings.alert.permissionNeeded'),
+          t('settings.alert.enableDailyReminder')
+        );
       }
     } catch (err) {
       setNotifyDaily(!value);
       showMessage(t('common.error'), friendlyDbError(err));
+    } finally {
+      notifyBusyRef.current = false;
     }
   }
 
-  async function onExport() {
-    setExporting(true);
+  async function onExportPdf() {
+    if (exportBusyRef.current) return;
+    exportBusyRef.current = true;
+    setExportingKind('pdf');
     try {
       const profile = user ? await ensureProfile(user.id).catch(() => null) : null;
-      await exportAllUserData({
+      await exportFullStatementPdf({
         accountHolder:
           profile?.display_name?.trim() || user?.email?.split('@')[0] || 'Account holder',
         email: user?.email,
         currencyCode: currency,
       });
-      showMessage(t('settings.alert.exported'), t('settings.alert.exportedBody'));
+      showMessage(t('settings.alert.exported'), 'Your full PDF statement is ready.');
     } catch (err) {
       showMessage(t('common.error'), friendlyDbError(err));
     } finally {
-      setExporting(false);
+      exportBusyRef.current = false;
+      setExportingKind(null);
+    }
+  }
+
+  async function onExportCsv() {
+    if (exportBusyRef.current) return;
+    exportBusyRef.current = true;
+    setExportingKind('csv');
+    try {
+      await exportAllExpensesCsv();
+      showMessage(t('settings.alert.exported'), 'Your CSV transaction backup is ready.');
+    } catch (err) {
+      showMessage(t('common.error'), friendlyDbError(err));
+    } finally {
+      exportBusyRef.current = false;
+      setExportingKind(null);
     }
   }
 
   async function onLogout() {
-    const ok = await confirmAction(
-      isGuest ? t('settings.leaveGuest') : t('settings.logOut'),
-      isGuest ? t('settings.confirm.leaveGuestBody') : t('settings.confirm.logOutBody')
-    );
-    if (!ok) return;
-    setLoggingOut(true);
-    await signOut();
-    setLoggingOut(false);
+    if (logoutBusyRef.current) return;
+    logoutBusyRef.current = true;
+    try {
+      const ok = await confirmAction(
+        isGuest ? t('settings.leaveGuest') : t('settings.logOut'),
+        isGuest ? t('settings.confirm.leaveGuestBody') : t('settings.confirm.logOutBody'),
+        { confirmLabel: isGuest ? 'Leave' : 'Log out', destructive: true }
+      );
+      if (!ok) return;
+      setLoggingOut(true);
+      await signOut();
+    } finally {
+      logoutBusyRef.current = false;
+      setLoggingOut(false);
+    }
   }
 
   const themeOptions: { key: ThemeMode; label: string }[] = [
@@ -179,19 +261,23 @@ export default function SettingsScreen() {
   ];
 
   const currencyInfo = getCurrencyInfo(currency);
+  const showAndroidCapture = !isGuest && Platform.OS === 'android';
 
   return (
     <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
       <ScreenHero
         title={t('settings.title')}
-        subtitle={isGuest ? t('settings.subtitleGuest') : user?.email ?? t('settings.subtitleAccount')}
+        subtitle={
+          isGuest ? t('settings.subtitleGuest') : user?.email ?? t('settings.subtitleAccount')
+        }
         compact
       />
 
       <View style={styles.inner}>
         {isGuest ? (
           <Card style={{ marginBottom: 12, padding: 20 }}>
-            <AppText style={{ color: colors.text, fontWeight: '800', fontSize: 16, letterSpacing: -0.2 }}>
+            <AppText
+              style={{ color: colors.text, fontWeight: '800', fontSize: 16, letterSpacing: -0.2 }}>
               {t('settings.keepDataTitle')}
             </AppText>
             <AppText
@@ -213,7 +299,9 @@ export default function SettingsScreen() {
           </Card>
         ) : null}
 
-        <AppText style={[styles.section, { color: colors.text }]}>{t('settings.section.account')}</AppText>
+        <AppText style={[styles.section, { color: colors.text }]}>
+          {t('settings.section.account')}
+        </AppText>
         <Card style={styles.linkCard}>
           <LinkRow
             label={t('settings.profile')}
@@ -229,7 +317,7 @@ export default function SettingsScreen() {
             return (
               <Pressable
                 key={opt.key}
-                onPress={() => onThemeChange(opt.key)}
+                onPress={() => void onThemeChange(opt.key)}
                 style={[
                   styles.chip,
                   {
@@ -257,7 +345,13 @@ export default function SettingsScreen() {
               <FontAwesome name="money" size={14} color={colors.primary} />
             </View>
             <View style={{ flex: 1, paddingRight: 12 }}>
-              <AppText style={{ color: colors.text, fontWeight: '700', fontSize: 15, letterSpacing: -0.1 }}>
+              <AppText
+                style={{
+                  color: colors.text,
+                  fontWeight: '700',
+                  fontSize: 15,
+                  letterSpacing: -0.1,
+                }}>
                 {t('settings.displayCurrency')}
               </AppText>
               <AppText
@@ -268,14 +362,17 @@ export default function SettingsScreen() {
                   fontWeight: '500',
                 }}>
                 {currency}
-                {currencyInfo ? ` · ${currencyInfo.symbol}` : ''} — {t('settings.displayCurrencyHint')}
+                {currencyInfo ? ` · ${currencyInfo.symbol}` : ''} —{' '}
+                {t('settings.displayCurrencyHint')}
               </AppText>
             </View>
             <AppText style={{ color: colors.primary, fontWeight: '700', fontSize: 18 }}>›</AppText>
           </Pressable>
         </Card>
 
-        <AppText style={[styles.section, { color: colors.text }]}>{t('settings.section.yourData')}</AppText>
+        <AppText style={[styles.section, { color: colors.text }]}>
+          {t('settings.section.yourData')}
+        </AppText>
         <Card style={styles.linkCard}>
           <LinkRow
             label={t('settings.storage')}
@@ -285,16 +382,18 @@ export default function SettingsScreen() {
           />
         </Card>
 
-        <AppText style={[styles.section, { color: colors.text }]}>{t('settings.section.moneyTools')}</AppText>
-        <Card style={styles.linkCard}>
-          <LinkRow
-            label={t('settings.categories')}
-            icon="tags"
-            onPress={() => router.push('/capture-keywords' as Href)}
-            colors={colors}
-          />
-          {!isGuest ? (
-            <>
+        {!isGuest ? (
+          <>
+            <AppText style={[styles.section, { color: colors.text }]}>
+              {t('settings.section.moneyTools')}
+            </AppText>
+            <Card style={styles.linkCard}>
+              <LinkRow
+                label={t('settings.categories')}
+                icon="tags"
+                onPress={() => router.push('/capture-keywords' as Href)}
+                colors={colors}
+              />
               <LinkRow
                 label={t('settings.goals')}
                 icon="flag"
@@ -302,46 +401,49 @@ export default function SettingsScreen() {
                 colors={colors}
               />
               <LinkRow
-                label={t('settings.tasks')}
-                icon="check-square-o"
-                onPress={() => router.push('/tasks')}
-                colors={colors}
-              />
-              <LinkRow
-                label={t('settings.subscriptions')}
-                icon="refresh"
+                label="Subscriptions & Recurring"
+                icon="repeat"
                 onPress={() => router.push('/subscriptions')}
                 colors={colors}
               />
-            </>
-          ) : null}
-          {!isGuest ? (
-            <LinkRow
-              label={t('settings.recurring')}
-              icon="repeat"
-              onPress={() => router.push('/recurring-form')}
-              colors={colors}
-            />
-          ) : null}
-        </Card>
+            </Card>
+          </>
+        ) : null}
 
-        <AppText style={[styles.section, { color: colors.text }]}>{t('settings.section.accountTools')}</AppText>
-        <Card style={styles.linkCard}>
-          <LinkRow
-            label={t('settings.transactionCapture')}
-            icon="bell"
-            onPress={() => router.push('/transaction-capture' as Href)}
-            colors={colors}
-          />
-          <LinkRow
-            label={t('settings.balanceChecks')}
-            icon="check-square-o"
-            onPress={() => router.push('/balance-checks' as Href)}
-            colors={colors}
-          />
-        </Card>
+        {showAndroidCapture ? (
+          <>
+            <AppText style={[styles.section, { color: colors.text }]}>
+              {t('settings.section.accountTools')}
+            </AppText>
+            <Card style={styles.linkCard}>
+              <LinkRow
+                label={t('settings.transactionCapture')}
+                icon="bell"
+                badge={captureBadge}
+                onPress={() => router.push('/transaction-capture' as Href)}
+                colors={colors}
+              />
+              <LinkRow
+                label={t('settings.balanceChecks')}
+                icon="check-square-o"
+                badge={pendingChecks > 0 ? `${pendingChecks} pending` : undefined}
+                badgeHighlight={pendingChecks > 0}
+                onPress={() => router.push('/balance-checks' as Href)}
+                colors={colors}
+              />
+              <LinkRow
+                label={t('settings.blockedKeywords')}
+                icon="ban"
+                onPress={() => router.push('/blocked-keywords' as Href)}
+                colors={colors}
+              />
+            </Card>
+          </>
+        ) : null}
 
-        <AppText style={[styles.section, { color: colors.text }]}>{t('settings.section.preferences')}</AppText>
+        <AppText style={[styles.section, { color: colors.text }]}>
+          {t('settings.section.preferences')}
+        </AppText>
         <Card style={styles.linkCard}>
           <LinkRow
             label={t('settings.language')}
@@ -350,47 +452,53 @@ export default function SettingsScreen() {
             colors={colors}
           />
           <LinkRow
-            label={t('settings.blockedKeywords')}
-            icon="ban"
-            onPress={() => router.push('/blocked-keywords' as Href)}
-            colors={colors}
-          />
-        </Card>
-
-        <AppText style={[styles.section, { color: colors.text }]}>{t('settings.section.settings')}</AppText>
-        <Card style={styles.linkCard}>
-          <LinkRow
             label={t('settings.search')}
             icon="search"
             onPress={() => router.push('/search')}
             colors={colors}
           />
-          {!isGuest ? (
-            <LinkRow
-              label={exporting ? t('settings.exporting') : t('settings.export')}
-              icon="download"
-              onPress={onExport}
-              colors={colors}
-              muted={exporting}
-            />
-          ) : null}
         </Card>
+
         {!isGuest ? (
-          <Card style={[styles.linkCard, { marginTop: 12 }]}>
-            <View style={styles.switchRow}>
-              <AppText style={{ color: colors.text, flex: 1, fontWeight: '700', fontSize: 15 }}>
-                {t('settings.dailyReminder')}
-              </AppText>
-              <Switch
-                value={notifyDaily}
-                onValueChange={(v) => toggleNotify('notify_daily', v)}
-                trackColor={{ true: colors.primary }}
+          <>
+            <AppText style={[styles.section, { color: colors.text }]}>Exports & Reminders</AppText>
+            <Card style={styles.linkCard}>
+              <LinkRow
+                label={exportingKind === 'pdf' ? 'Preparing PDF…' : 'Export full PDF statement'}
+                icon="file-pdf-o"
+                onPress={() => void onExportPdf()}
+                colors={colors}
+                muted={exportingKind === 'pdf'}
+                disabled={exportingKind != null}
               />
-            </View>
-          </Card>
+              <LinkRow
+                label={exportingKind === 'csv' ? 'Preparing CSV…' : 'Export all transactions (CSV)'}
+                icon="table"
+                onPress={() => void onExportCsv()}
+                colors={colors}
+                muted={exportingKind === 'csv'}
+                disabled={exportingKind != null}
+              />
+            </Card>
+            <Card style={[styles.linkCard, { marginTop: 12 }]}>
+              <View style={styles.switchRow}>
+                <AppText style={{ color: colors.text, flex: 1, fontWeight: '700', fontSize: 15 }}>
+                  {t('settings.dailyReminder')}
+                </AppText>
+                <Switch
+                  value={notifyDaily}
+                  onValueChange={(v) => void toggleNotify(v)}
+                  trackColor={{ false: colors.border, true: colors.primary }}
+                  thumbColor="#fff"
+                />
+              </View>
+            </Card>
+          </>
         ) : null}
 
-        <AppText style={[styles.section, { color: colors.text }]}>{t('settings.section.support')}</AppText>
+        <AppText style={[styles.section, { color: colors.text }]}>
+          {t('settings.section.support')}
+        </AppText>
         <Card style={styles.linkCard}>
           <LinkRow
             label={t('settings.helpCentre')}
@@ -415,7 +523,9 @@ export default function SettingsScreen() {
           />
         </Card>
 
-        <AppText style={[styles.section, { color: colors.text }]}>{t('settings.section.data')}</AppText>
+        <AppText style={[styles.section, { color: colors.text }]}>
+          {t('settings.section.data')}
+        </AppText>
         <Card style={styles.linkCard}>
           <LinkRow
             label={t('settings.eraseData')}
@@ -429,7 +539,7 @@ export default function SettingsScreen() {
           <PrimaryButton
             label={isGuest ? t('settings.leaveGuest') : t('settings.logOut')}
             variant="danger"
-            onPress={onLogout}
+            onPress={() => void onLogout()}
             loading={loggingOut}
           />
         </View>
@@ -439,7 +549,7 @@ export default function SettingsScreen() {
         visible={currencyOpen}
         selected={currency}
         onClose={() => setCurrencyOpen(false)}
-        onSelect={onCurrencyChange}
+        onSelect={(c) => void onCurrencyChange(c)}
       />
     </ScrollView>
   );

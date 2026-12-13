@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   CATEGORIES,
   EXPENSE_CATEGORY_NAMES,
   INCOME_CATEGORY_NAMES,
 } from '@/constants/Categories';
+import { useAuth } from '@/lib/auth';
 import {
   listCustomCategories,
   subscribeCustomCategories,
@@ -12,16 +13,25 @@ import {
 } from '@/lib/customCategories';
 
 export function useCustomCategories() {
+  const { user } = useAuth();
   const [custom, setCustom] = useState<CustomCategory[]>([]);
+  const seqRef = useRef(0);
 
   const reload = useCallback(() => {
-    void listCustomCategories().then(setCustom);
+    const seq = ++seqRef.current;
+    void listCustomCategories()
+      .then((items) => {
+        if (seq === seqRef.current) setCustom(items);
+      })
+      .catch(() => {
+        if (seq === seqRef.current) setCustom([]);
+      });
   }, []);
 
   useEffect(() => {
     reload();
     return subscribeCustomCategories(reload);
-  }, [reload]);
+  }, [reload, user?.id]);
 
   return { custom, reload };
 }

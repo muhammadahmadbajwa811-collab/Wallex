@@ -1,3 +1,4 @@
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Link, useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -13,21 +14,24 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { KeyboardScreen } from '@/components/KeyboardScreen';
-import { ButtonStack, ErrorText, Field, Label, PrimaryButton, Subtitle, Title } from '@/components/ui';
-import { FadeInView, SlideUpView } from '@/components/Motion';
 import { GoogleAuthButton } from '@/components/GoogleAuthButton';
-import Colors from '@/constants/Colors';
+import { KeyboardScreen } from '@/components/KeyboardScreen';
+import { FadeInView, SlideUpView } from '@/components/Motion';
+import { ButtonStack, ErrorText, Field, Label, PrimaryButton, Subtitle, Title } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
-import { useAuth } from '@/lib/auth';
-import { isOnboardingCompleteLocally } from '@/lib/onboarding';
-import { supabase } from '@/lib/supabase';
-import { showMessage } from '@/lib/uiFeedback';
+import Colors from '@/constants/Colors';
+import { getAuthRedirectUri, useAuth } from '@/lib/auth';
 import { GUEST_USER_ID } from '@/lib/guest';
 import { useLanguage } from '@/lib/i18n';
+import { isOnboardingCompleteLocally } from '@/lib/onboarding';
+import { useFocusedStatusBar } from '@/lib/statusBar';
+import { supabase } from '@/lib/supabase';
+import { showMessage } from '@/lib/uiFeedback';
 
 export default function LoginScreen() {
-  const colors = Colors[useColorScheme()];
+  const scheme = useColorScheme();
+  useFocusedStatusBar(scheme === 'dark' ? 'light' : 'dark');
+  const colors = Colors[scheme];
   const { t } = useLanguage();
   const { signIn, configured, enterGuestMode } = useAuth();
   const router = useRouter();
@@ -36,6 +40,7 @@ export default function LoginScreen() {
   const [pane, setPane] = useState<'entry' | 'login'>(modeParam === 'login' ? 'login' : 'entry');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [guestLoading, setGuestLoading] = useState(false);
@@ -81,20 +86,22 @@ export default function LoginScreen() {
   }
 
   async function onForgotPassword() {
-    const target = resetEmail.trim() || email.trim();
-    if (!target) {
-      showMessage('Email required', 'Enter your email address.');
+    const target = (resetEmail.trim() || email.trim()).toLowerCase();
+    if (!target || !target.includes('@')) {
+      showMessage('Email required', 'Enter a valid email address.');
       return;
     }
     setResetLoading(true);
-    const { error: resetError } = await supabase.auth.resetPasswordForEmail(target);
+    const { error: resetError } = await supabase.auth.resetPasswordForEmail(target, {
+      redirectTo: getAuthRedirectUri(),
+    });
     setResetLoading(false);
     if (resetError) {
       showMessage('Error', resetError.message);
       return;
     }
     setForgotOpen(false);
-    showMessage('Check your email', 'Password reset link sent if the account exists.');
+    showMessage('Check your email', 'Password reset link sent if an account exists.');
   }
 
   return (
@@ -124,8 +131,7 @@ export default function LoginScreen() {
                     { backgroundColor: colors.primarySoft, borderColor: colors.primary },
                   ]}>
                   <Text style={{ color: colors.primaryDark, fontWeight: '600' }}>
-                    Add your Supabase URL and anon key to `.env` (see `.env.example`), then restart
-                    Expo.
+                    Cloud authentication is not configured in this build. Continue as guest.
                   </Text>
                 </View>
               ) : null}
@@ -161,19 +167,6 @@ export default function LoginScreen() {
               <Title>{t('auth.login.title')}</Title>
               <Subtitle>{t('auth.login.subtitle')}</Subtitle>
 
-              {!configured ? (
-                <View
-                  style={[
-                    styles.banner,
-                    { backgroundColor: colors.primarySoft, borderColor: colors.primary },
-                  ]}>
-                  <Text style={{ color: colors.primaryDark, fontWeight: '600' }}>
-                    Add your Supabase URL and anon key to `.env` (see `.env.example`), then restart
-                    Expo.
-                  </Text>
-                </View>
-              ) : null}
-
               <Label>{t('auth.email')}</Label>
               <Field
                 autoCapitalize="none"
@@ -187,16 +180,30 @@ export default function LoginScreen() {
               />
 
               <Label>{t('auth.password')}</Label>
-              <Field
-                secureTextEntry
-                autoComplete="password"
-                textContentType="password"
-                value={password}
-                onChangeText={setPassword}
-                placeholder={t('auth.passwordPlaceholder')}
-                returnKeyType="done"
-                onSubmitEditing={onSubmit}
-              />
+              <View style={styles.pwWrap}>
+                <Field
+                  secureTextEntry={!showPassword}
+                  autoComplete="password"
+                  textContentType="password"
+                  value={password}
+                  onChangeText={setPassword}
+                  placeholder={t('auth.passwordPlaceholder')}
+                  returnKeyType="done"
+                  onSubmitEditing={onSubmit}
+                  style={{ paddingRight: 46 }}
+                />
+                <Pressable
+                  accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                  onPress={() => setShowPassword((v) => !v)}
+                  hitSlop={10}
+                  style={styles.eyeBtn}>
+                  <FontAwesome
+                    name={showPassword ? 'eye-slash' : 'eye'}
+                    size={17}
+                    color={colors.textMuted}
+                  />
+                </Pressable>
+              </View>
 
               <Pressable
                 onPress={() => {
@@ -211,7 +218,12 @@ export default function LoginScreen() {
 
               <ErrorText message={error} />
               <ButtonStack>
-                <PrimaryButton label={t('auth.logIn')} onPress={onSubmit} loading={loading} gradient />
+                <PrimaryButton
+                  label={t('auth.logIn')}
+                  onPress={onSubmit}
+                  loading={loading}
+                  gradient
+                />
               </ButtonStack>
               <GoogleAuthButton onError={setError} />
 
@@ -229,11 +241,13 @@ export default function LoginScreen() {
       <Modal
         visible={forgotOpen}
         transparent
+        statusBarTranslucent
+        navigationBarTranslucent
         animationType="fade"
         onRequestClose={() => setForgotOpen(false)}>
         <KeyboardAvoidingView
           style={styles.modalBackdrop}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setForgotOpen(false)} />
           <View style={[styles.modalSheet, { backgroundColor: colors.card }]}>
             <Text style={[styles.modalTitle, { color: colors.text }]}>Reset password</Text>
@@ -299,6 +313,15 @@ const styles = StyleSheet.create({
     padding: 12,
     marginTop: 16,
     marginBottom: 8,
+  },
+  pwWrap: {
+    position: 'relative',
+  },
+  eyeBtn: {
+    position: 'absolute',
+    right: 14,
+    top: 16,
+    padding: 4,
   },
   forgot: {
     alignSelf: 'flex-end',

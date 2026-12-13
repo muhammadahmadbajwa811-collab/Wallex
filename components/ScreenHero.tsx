@@ -1,12 +1,11 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
+import { LinearGradient } from 'expo-linear-gradient';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import Colors from '@/constants/Colors';
-import { resolveAppTextStyle } from '@/constants/Typography';
 import { useColorScheme } from '@/components/useColorScheme';
+import Colors from '@/constants/Colors';
 import { safeGoBack } from '@/lib/uiFeedback';
 
 type Props = {
@@ -19,7 +18,7 @@ type Props = {
   showBack?: boolean;
 };
 
-/** Coral gradient header used across Budge-style screens. */
+/** Coral gradient header used across Wallex sub-screens. */
 export function ScreenHero({ title, subtitle, right, children, compact, showBack }: Props) {
   const colors = Colors[useColorScheme()];
   const insets = useSafeAreaInsets();
@@ -74,27 +73,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     marginBottom: 14,
   },
-  backText: resolveAppTextStyle({
+  backText: {
     color: '#fff',
     fontWeight: '700',
     fontSize: 14,
-  }),
+  },
   topRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 12,
   },
-  title: resolveAppTextStyle({
+  title: {
     color: '#fff',
     fontSize: 28,
     fontWeight: '800',
     letterSpacing: -0.3,
-  }),
-  subtitle: resolveAppTextStyle({
+  },
+  subtitle: {
     color: 'rgba(255,255,255,0.85)',
     marginTop: 10,
     fontSize: 14,
     lineHeight: 20,
     fontWeight: '500',
-  }),
+  },
 });

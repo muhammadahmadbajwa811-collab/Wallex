@@ -5,7 +5,7 @@ type ConfirmOptions = {
   destructive?: boolean;
 };
 
-type ConfirmRequest = {
+export type ConfirmRequest = {
   id: number;
   title: string;
   message: string;
@@ -40,7 +40,13 @@ function looksDestructive(title: string, confirmLabel: string) {
     blob.includes('remove') ||
     blob.includes('void') ||
     blob.includes('write off') ||
-    blob.includes('undo')
+    blob.includes('undo') ||
+    blob.includes('clear') ||
+    blob.includes('sign out') ||
+    blob.includes('log out') ||
+    blob.includes('حذف') ||
+    blob.includes('مٹائیں') ||
+    blob.includes('हटाएँ')
   );
 }
 
@@ -68,10 +74,26 @@ export function requestConfirm(
   });
 }
 
-export function resolveConfirm(ok: boolean) {
-  const current = queue.shift();
-  if (!current) return;
-  current.resolve(ok);
+/** Resolve the active confirm dialog. Passing expectedId prevents double-taps resolving the next queued dialog. */
+export function resolveConfirm(ok: boolean, expectedId?: number) {
+  const head = queue[0];
+  if (!head) return;
+  if (expectedId != null && head.id !== expectedId) return;
+  queue.shift();
+  head.resolve(ok);
+  notify();
+}
+
+/** Cancel and dismiss all queued dialogs (e.g., on sign-out / account deletion so dialogs never linger on Login). */
+export function clearPendingConfirms() {
+  while (queue.length > 0) {
+    const req = queue.shift();
+    try {
+      req?.resolve(false);
+    } catch {
+      // ignore
+    }
+  }
   notify();
 }
 

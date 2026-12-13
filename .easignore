@@ -3,6 +3,10 @@ docs/
 *.pdf
 dist/
 dist-android-check/
+dist-android-check2/
+eas-build-fail.json
+eas-clean.json
+eas-fail-log.txt
 .claude/
 agent-transcripts/
 *.log

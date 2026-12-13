@@ -1,115 +1,104 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppText } from '@/components/AppText';
 import { ScreenHero } from '@/components/ScreenHero';
 import { Card } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
-import { useLanguage } from '@/lib/i18n';
+import { SUPPORT_EMAIL, SUPPORT_SUBJECT } from '@/constants/Support';
+import { languageWantsRtl, useLanguage } from '@/lib/i18n';
 import { showMessage } from '@/lib/uiFeedback';
-
-const WHATSAPP = '+1-000-000-0000';
-const EMAIL = 'support@example.com';
 
 const FAQS: { q: string; a: string }[] = [
   {
     q: 'How does transaction capture work?',
-    a: 'On an Android development build, Expense Tracker can read bank app notifications you allow. It parses amount and category, then either queues a balance check or auto-saves when confident.',
+    a: 'On Android, Wallex can read bank and wallet notifications from apps you link. It parses the amount, direction, sender/receiver, and category on your phone, then queues a balance check or auto-saves when confident.',
   },
   {
     q: 'Is my financial data private?',
-    a: 'Your ledger stays on this phone by default. Cloud backup is optional. Notification access only reads bank alerts when capture is enabled — we do not sell your data.',
+    a: 'Guest data stays strictly on your phone. Signed-in accounts sync encrypted over HTTPS to your private Wallex cloud backup by default, and you can switch to phone-only storage at any time in Settings → Storage. We never sell your data.',
   },
   {
-    q: 'How do I erase my data?',
-    a: 'Open Erase data in Settings. You can wipe this phone, cloud backup, or both. This cannot be undone.',
+    q: 'How do I delete my account or erase my data?',
+    a: 'Open Settings → Erase data to wipe this phone, your cloud backup, or both, or open Settings → Profile → Delete account to permanently remove your login and all stored data.',
   },
   {
-    q: 'Why do I need notification access?',
-    a: 'Android only shares posted notifications with apps you explicitly allow. Without access, capture cannot see bank alerts.',
+    q: 'Why does capture need Android notification access?',
+    a: 'Android only shares posted notifications with apps you explicitly allow. Capture stays off until you enable it, and only inspects notifications from the bank apps you link.',
   },
   {
-    q: 'If I uninstall the app, will my data come back later?',
-    a: 'Phone-only data is wiped from the app folder on uninstall, but Android can restore it from Google Backup when you reinstall (same Google account, Backup turned on). For a guaranteed restore on any phone, sign in and use This phone + cloud.',
+    q: 'Will my data come back if I reinstall Wallex?',
+    a: 'If you sign in and use This phone + cloud (or Cloud), your accounts, transactions, loans, goals, and subscriptions restore automatically on any phone. Phone-only data relies on your phone’s Google Backup.',
   },
   {
-    q: 'Will capture work on Samsung, Xiaomi, Vivo, Realme, Infinix?',
-    a: 'Yes on Android development builds. Many brands sleep apps aggressively — open Transaction capture, follow the tip for your phone, and use Battery + Autostart. Alerts received while the app was asleep are saved and processed when you open it again.',
+    q: 'Will capture work on Samsung, Xiaomi, Vivo, Realme, and Infinix?',
+    a: 'Yes. Many Android brands restrict background services aggressively — open Transaction capture, follow the guidance for your phone, and allow Unrestricted battery / Autostart. Missed alerts are buffered safely and processed when you reopen Wallex.',
   },
   {
     q: 'What are categories, capture keywords, and blocked keywords?',
-    a: 'Categories / Keywords lets you manage spending labels and the words that map bank alerts to them. Blocked keywords skip OTPs, promos, and other non-spend messages.',
+    a: 'Categories / Keywords lets you customize spending categories and the words that map bank alerts to them. Blocked keywords filter out OTPs, promotions, and non-transaction alerts.',
   },
   {
-    q: 'Do I need accounts set up first?',
-    a: 'Yes. Confirming a captured alert creates a transaction on a wallet or bank account you already added in the app.',
+    q: 'What happens if a bank alert arrives for a bank I haven’t added yet?',
+    a: 'Wallex notifies you to add that bank account — tapping the notification takes you straight to Add account with that bank pre-selected, and the alert stays waiting in Balance checks.',
   },
 ];
 
 export default function HelpCentreScreen() {
   const colors = Colors[useColorScheme()];
-  const { t } = useLanguage();
+  const insets = useSafeAreaInsets();
+  const { t, code } = useLanguage();
+  const rtl = languageWantsRtl(code);
   const [openIndex, setOpenIndex] = useState<number | null>(0);
 
-  async function openWhatsApp() {
-    const url = `https://wa.me/${WHATSAPP.replace(/\D/g, '')}`;
-    try {
-      await Linking.openURL(url);
-    } catch {
-      showMessage('Could not open WhatsApp', `Placeholder number: ${WHATSAPP}`);
-    }
-  }
-
   async function openEmail() {
+    const mailto = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(SUPPORT_SUBJECT)}`;
     try {
-      await Linking.openURL(`mailto:${EMAIL}`);
+      await Linking.openURL(mailto);
     } catch {
-      showMessage('Could not open email', EMAIL);
+      showMessage('Email support', `Reach us at ${SUPPORT_EMAIL}`);
     }
   }
 
   return (
-    <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 28 }}>
       <ScreenHero
         title={t('help.title', 'Help centre')}
-        subtitle="Contact us or browse FAQs"
+        subtitle="Contact support or browse FAQs"
         compact
         showBack
       />
 
       <View style={styles.inner}>
         <Card style={[styles.card, { paddingVertical: 4 }]}>
-          <Pressable onPress={() => void openWhatsApp()} style={styles.linkRow}>
-            <View style={[styles.icon, { backgroundColor: colors.primarySoft }]}>
-              <FontAwesome name="whatsapp" size={16} color={colors.primary} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <AppText style={{ color: colors.text, fontWeight: '700' }}>
-                {t('help.whatsapp', 'WhatsApp')}
-              </AppText>
-              <AppText style={{ color: colors.textMuted, marginTop: 2, fontSize: 13 }}>{WHATSAPP}</AppText>
-            </View>
-            <AppText style={{ color: colors.primary }}>›</AppText>
-          </Pressable>
-          <Pressable onPress={() => void openEmail()} style={styles.linkRow}>
+          <Pressable
+            onPress={() => void openEmail()}
+            accessibilityRole="button"
+            accessibilityLabel={`Email support at ${SUPPORT_EMAIL}`}
+            style={styles.linkRow}>
             <View style={[styles.icon, { backgroundColor: colors.primarySoft }]}>
               <FontAwesome name="envelope" size={14} color={colors.primary} />
             </View>
             <View style={{ flex: 1 }}>
               <AppText style={{ color: colors.text, fontWeight: '700' }}>
-                {t('help.email', 'Email')}
+                {t('help.email', 'Email support')}
               </AppText>
-              <AppText style={{ color: colors.textMuted, marginTop: 2, fontSize: 13 }}>{EMAIL}</AppText>
+              <AppText style={{ color: colors.textMuted, marginTop: 2, fontSize: 13 }}>
+                {SUPPORT_EMAIL}
+              </AppText>
             </View>
-            <AppText style={{ color: colors.primary }}>›</AppText>
+            <FontAwesome
+              name={rtl ? 'chevron-left' : 'chevron-right'}
+              size={12}
+              color={colors.primary}
+            />
           </Pressable>
         </Card>
-
-        <AppText style={{ color: colors.textMuted, marginTop: 10, fontSize: 12, lineHeight: 17 }}>
-          Contact details are placeholders and will be replaced later.
-        </AppText>
 
         <AppText style={[styles.section, { color: colors.text }]}>{t('help.faq', 'FAQs')}</AppText>
         <Card style={[styles.card, { paddingVertical: 4 }]}>
@@ -125,8 +114,10 @@ export default function HelpCentreScreen() {
                 }>
                 <Pressable
                   onPress={() => setOpenIndex(open ? null : index)}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: open }}
                   style={styles.faqHeader}>
-                  <AppText style={{ color: colors.text, fontWeight: '700', flex: 1, paddingRight: 12 }}>
+                  <AppText style={{ color: colors.text, fontWeight: '700', flex: 1, paddingEnd: 12 }}>
                     {item.q}
                   </AppText>
                   <FontAwesome
@@ -151,7 +142,7 @@ export default function HelpCentreScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  inner: { padding: 20, paddingBottom: 40, marginTop: -8 },
+  inner: { padding: 20, marginTop: -8 },
   card: { borderRadius: 18 },
   section: { marginTop: 22, marginBottom: 10, fontSize: 16, fontWeight: '800' },
   linkRow: {
@@ -161,8 +152,8 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   icon: {
-    width: 32,
-    height: 32,
+    width: 34,
+    height: 34,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',

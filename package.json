@@ -1,7 +1,7 @@
 {
-  "name": "expense-tracker",
+  "name": "wallex",
   "main": "index.js",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
     "@react-native-async-storage/async-storage": "2.2.0",
@@ -52,7 +52,8 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "export:android": "npx expo export --platform android",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:capture": "node scripts/test-capture.mjs"
   },
   "private": true
 }

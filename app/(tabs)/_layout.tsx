@@ -1,8 +1,8 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Tabs } from 'expo-router';
 import type { ColorValue } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useClientOnlyValue } from '@/components/useClientOnlyValue';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import { APP_FONT_FAMILY } from '@/constants/Typography';
@@ -12,13 +12,22 @@ function TabIcon(props: {
   name: React.ComponentProps<typeof FontAwesome>['name'];
   color: ColorValue;
 }) {
-  return <FontAwesome size={22} style={{ marginBottom: 4 }} color={props.color as string} name={props.name} />;
+  return (
+    <FontAwesome
+      size={22}
+      style={{ marginBottom: 4 }}
+      color={props.color as string}
+      name={props.name}
+    />
+  );
 }
 
 export default function TabLayout() {
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme];
   const { t } = useLanguage();
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(insets.bottom, 10);
 
   return (
     <Tabs
@@ -29,8 +38,8 @@ export default function TabLayout() {
           backgroundColor: colors.card,
           borderTopColor: colors.border,
           borderTopWidth: 1,
-          height: 80,
-          paddingBottom: 14,
+          height: 60 + bottomPad,
+          paddingBottom: bottomPad,
           paddingTop: 8,
           elevation: 16,
           shadowColor: '#000',
@@ -54,7 +63,7 @@ export default function TabLayout() {
           fontWeight: '700',
         },
         headerShadowVisible: false,
-        headerShown: useClientOnlyValue(false, false),
+        headerShown: false,
       }}>
       <Tabs.Screen
         name="index"

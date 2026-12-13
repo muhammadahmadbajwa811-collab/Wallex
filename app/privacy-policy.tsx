@@ -1,57 +1,67 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ScreenHero } from '@/components/ScreenHero';
 import { Card } from '@/components/ui';
 import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
+import { SUPPORT_EMAIL } from '@/constants/Support';
 import { useLanguage } from '@/lib/i18n';
+
+const EFFECTIVE_DATE = 'Effective date: December 2026';
 
 const SECTIONS: { heading: string; body: string }[] = [
   {
-    heading: 'Local ledger',
-    body: 'Expense Tracker stores your accounts, transactions, budgets, and preferences on this device by default. You can use the app fully offline.',
+    heading: 'Overview & Data We Collect',
+    body: 'Wallex helps you track personal accounts, transactions, loans, goals, and subscriptions. Depending on how you use the app, Wallex stores financial entries you create (amounts, categories, notes, optional receipts), profile details (name, email, optional phone, age, avatar), and app preferences.',
   },
   {
-    heading: 'Phone reinstall (Google Backup)',
-    body: 'On Android, when Backup by Google One is enabled on your phone, the system may back up this app’s local data to your Google account and restore it after you uninstall and install again. That is separate from Expense Tracker cloud backup and does not send your ledger to our servers.',
+    heading: 'Guest Mode vs. Signed-In Cloud Sync',
+    body: 'Guest mode stores all data strictly on your device and never uploads to our servers. When you create an account, Wallex defaults to “This phone + cloud” storage so your data stays available offline and backs up securely to your private cloud account. You can switch to “This phone” (local-only, no cloud uploads) at any time in Settings → Storage.',
   },
   {
-    heading: 'Optional cloud backup',
-    body: 'If you create an account and turn on cloud backup, selected data may sync to our servers so you can restore it on another device. You can switch back to phone-only storage at any time.',
+    heading: 'Service Providers',
+    body: 'Cloud sync, authentication, and optional receipt/avatar storage are powered by Supabase over encrypted HTTPS connections with row-level access controls scoped to your user ID. If you choose “Continue with Google”, Google Sign-In is used solely to authenticate your account.',
   },
   {
-    heading: 'Notification access',
-    body: 'Transaction capture needs Android notification access. When enabled, the app reads bank and wallet alerts from apps you link — only to suggest or save transactions. Capture stays off until you turn it on.',
+    heading: 'Android Notification Access (Optional)',
+    body: 'Transaction capture is completely off by default. When you explicitly enable it and grant Android Notification Access, Wallex reads notifications only from bank and wallet apps you link, parses transaction details on-device, and ignores OTPs, security alerts, and promotional messages. Notification text is never sold or shared with advertisers.',
   },
   {
-    heading: 'Blocked keywords',
-    body: 'Built-in and custom blocked keywords help ignore OTPs, promotions, and security messages so they are not treated as spending.',
+    heading: 'Security & Device Backup',
+    body: 'Your App Lock PIN is stored as a salted cryptographic hash inside device secure storage (Android Keystore / iOS Keychain) and is excluded from cloud backups. On Android, system Google Backup may back up local app preferences if enabled in your device settings.',
   },
   {
-    heading: 'Erase data',
-    body: 'You can erase data on this phone, in the cloud, or both from Settings → Erase data. Erasure is permanent and cannot be undone.',
+    heading: 'Data & Account Deletion',
+    body: 'You can permanently erase local phone data, cloud data, or both from Settings → Erase data, or permanently delete your login account and all associated cloud records and uploaded files from Settings → Profile → Delete account. Deletion is permanent and cannot be undone.',
   },
   {
-    heading: 'We do not sell your data',
-    body: 'We do not sell your personal or financial information to third parties. Support contact details in Help centre may be placeholders until production launch.',
+    heading: 'No Sale of Personal Data & Contact',
+    body: `Wallex does not sell your personal or financial information to third parties. For privacy questions or account deletion assistance, contact us at ${SUPPORT_EMAIL}.`,
   },
 ];
 
 export default function PrivacyPolicyScreen() {
   const colors = Colors[useColorScheme()];
+  const insets = useSafeAreaInsets();
   const { t } = useLanguage();
 
   return (
-    <ScrollView style={[styles.container, { backgroundColor: colors.background }]}>
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 28 }}>
       <ScreenHero
         title={t('privacy.title', 'Privacy policy')}
-        subtitle="How Expense Tracker handles your information"
+        subtitle="How Wallex protects and handles your data"
         compact
         showBack
       />
 
       <View style={styles.inner}>
         <Card style={styles.card}>
+          <Text style={{ color: colors.textMuted, fontSize: 12, fontWeight: '700', marginBottom: 14 }}>
+            {EFFECTIVE_DATE}
+          </Text>
           {SECTIONS.map((section, index) => (
             <View
               key={section.heading}
@@ -72,6 +82,6 @@ export default function PrivacyPolicyScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  inner: { padding: 20, paddingBottom: 40, marginTop: -8 },
+  inner: { padding: 20, marginTop: -8 },
   card: { borderRadius: 18 },
 });

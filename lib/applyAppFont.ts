@@ -1,4 +1,4 @@
-import { Platform, StyleSheet, Text, TextInput } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
 import { APP_FONT_FAMILY, resolveAppTextStyle } from '@/constants/Typography';
 
@@ -6,11 +6,21 @@ type StyleMap = Record<string, Record<string, unknown>>;
 
 let patched = false;
 
+const RESOLVED_ANDROID_FAMILIES = new Set([
+  'sans-serif-light',
+  'sans-serif-medium',
+  'sans-serif-black',
+  'sans-serif-thin',
+  'sans-serif-condensed',
+]);
+
 function looksLikeTextStyle(style: Record<string, unknown>) {
   if (!style || typeof style !== 'object') return false;
-  // Script / custom faces keep their own family; still allow weight resolution
-  // when they already set fontFamily to a non-app face.
   const family = style.fontFamily;
+  // Already resolved to a concrete Android Roboto weight face — never overwrite back to regular.
+  if (typeof family === 'string' && RESOLVED_ANDROID_FAMILIES.has(family)) {
+    return false;
+  }
   if (
     family != null &&
     family !== APP_FONT_FAMILY &&
@@ -34,7 +44,7 @@ function looksLikeTextStyle(style: Record<string, unknown>) {
 
 function injectWebCss() {
   if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-  const id = 'expense-tracker-app-font';
+  const id = 'wallex-app-font';
   if (document.getElementById(id)) return;
   const style = document.createElement('style');
   style.id = id;
@@ -58,10 +68,9 @@ function patchStyleSheetCreate() {
     for (const key of Object.keys(styles)) {
       const value = styles[key];
       if (looksLikeTextStyle(value)) {
-        next[key] = resolveAppTextStyle(value as Parameters<typeof resolveAppTextStyle>[0]) as Record<
-          string,
-          unknown
-        >;
+        next[key] = resolveAppTextStyle(
+          value as Parameters<typeof resolveAppTextStyle>[0]
+        ) as Record<string, unknown>;
       } else {
         next[key] = value;
       }
@@ -70,33 +79,10 @@ function patchStyleSheetCreate() {
   }) as typeof StyleSheet.create;
 }
 
-type WithDefaults = {
-  defaultProps?: { style?: unknown };
-};
-
-function patchTextDefaults() {
-  // Android: do not force `sans-serif` on every Text — that cancels fontWeight.
-  // StyleSheet.create already maps weights via resolveAppTextStyle.
-  if (Platform.OS === 'android') return;
-
-  for (const Comp of [Text, TextInput] as WithDefaults[]) {
-    const prev = Comp.defaultProps?.style;
-    Comp.defaultProps = {
-      ...Comp.defaultProps,
-      style: prev
-        ? [{ fontFamily: APP_FONT_FAMILY }, prev]
-        : { fontFamily: APP_FONT_FAMILY },
-    };
-  }
-}
-
-/** Call once at app boot so every screen matches Home’s typeface. */
+/** Call once at app boot so every screen matches Home’s typeface cleanly. */
 export function applyAppFont() {
   patchStyleSheetCreate();
-  patchTextDefaults();
   injectWebCss();
 }
 
-// Also patch on import so early StyleSheet.create callers are covered
-// when this module is pulled in from index.js before expo-router/entry.
 applyAppFont();

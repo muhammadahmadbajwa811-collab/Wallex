@@ -1,32 +1,35 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import type { Session, User } from '@supabase/supabase-js';
+import { makeRedirectUri } from 'expo-auth-session';
+import * as QueryParams from 'expo-auth-session/build/QueryParams';
+import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
 import React, {
   createContext,
   useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
-import type { Session, User } from '@supabase/supabase-js';
-import { makeRedirectUri } from 'expo-auth-session';
-import * as QueryParams from 'expo-auth-session/build/QueryParams';
-import * as Linking from 'expo-linking';
-import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 
-import { ensureProfile, updateProfile } from '@/lib/profiles';
+import { applyClientIdentity, resetClientIdentityMarker } from '@/lib/clientMode';
 import {
-  loadGuestDisplayName,
   isGuest as readGuestFlag,
+  loadGuestDisplayName,
   makeGuestUser,
   setGuestMode,
 } from '@/lib/guest';
-import { applyClientIdentity, resetClientIdentityMarker } from '@/lib/clientMode';
 import { initGuestLedger } from '@/lib/localLedger';
 import { ensureLocalHydrated, requestSync, startBackgroundSync } from '@/lib/offline';
+import { ensureProfile, updateProfile } from '@/lib/profiles';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 
 WebBrowser.maybeCompleteAuthSession();
+
+export const PASSWORD_RECOVERY_KEY = 'wallex_password_recovery';
 
 type AuthContextValue = {
   session: Session | null;
@@ -49,13 +52,16 @@ type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-function getAuthRedirectUri() {
-  // Web must return to http(s)://… — browsers cannot open expensetracker://
+/** Deduplicates PKCE/token callback URLs handled simultaneously by WebBrowser, Linking, and callback screen. */
+const inFlightAuthUrls = new Map<string, Promise<Session | null>>();
+const handledAuthUrls = new Set<string>();
+
+export function getAuthRedirectUri() {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    return `${window.location.origin}/`;
+    return `${window.location.origin}/auth/callback`;
   }
   return makeRedirectUri({
-    scheme: 'expensetracker',
+    scheme: 'wallex',
     path: 'auth/callback',
   });
 }
@@ -63,6 +69,11 @@ function getAuthRedirectUri() {
 async function createSessionFromUrl(url: string): Promise<Session | null> {
   const { params, errorCode } = QueryParams.getQueryParams(url);
   if (errorCode) throw new Error(errorCode);
+
+  const typeParam = typeof params.type === 'string' ? params.type.toLowerCase() : undefined;
+  if (typeParam === 'recovery') {
+    await AsyncStorage.setItem(PASSWORD_RECOVERY_KEY, '1').catch(() => undefined);
+  }
 
   const access_token = params.access_token;
   const refresh_token = params.refresh_token;
@@ -75,9 +86,8 @@ async function createSessionFromUrl(url: string): Promise<Session | null> {
     return data.session;
   }
 
-  // PKCE / email links: ?code=… or ?token_hash=…
   const tokenHash = params.token_hash;
-  const type = params.type as
+  const type = typeParam as
     | 'signup'
     | 'invite'
     | 'magiclink'
@@ -92,7 +102,7 @@ async function createSessionFromUrl(url: string): Promise<Session | null> {
     });
     if (error) throw error;
     if (type === 'recovery') {
-      await AsyncStorage.setItem('expense_tracker_password_recovery', '1');
+      await AsyncStorage.setItem(PASSWORD_RECOVERY_KEY, '1').catch(() => undefined);
     }
     return data.session;
   }
@@ -107,7 +117,7 @@ async function createSessionFromUrl(url: string): Promise<Session | null> {
   return null;
 }
 
-/** Finish OAuth / magic-link from a deep link or browser return URL. */
+/** Finish OAuth / magic-link / recovery from a deep link or browser return URL (idempotent). */
 export async function completeAuthFromUrl(url: string | null | undefined): Promise<Session | null> {
   if (!url || !isSupabaseConfigured) return null;
   if (
@@ -119,9 +129,31 @@ export async function completeAuthFromUrl(url: string | null | undefined): Promi
     const { data } = await supabase.auth.getSession();
     return data.session;
   }
-  const next = await createSessionFromUrl(url);
-  if (next) await ensureProfileForSession(next);
-  return next;
+
+  if (handledAuthUrls.has(url)) {
+    const { data } = await supabase.auth.getSession();
+    return data.session;
+  }
+
+  const existing = inFlightAuthUrls.get(url);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const next = await createSessionFromUrl(url);
+      if (next) {
+        handledAuthUrls.add(url);
+        if (handledAuthUrls.size > 30) handledAuthUrls.clear();
+        await ensureProfileForSession(next);
+      }
+      return next;
+    } finally {
+      inFlightAuthUrls.delete(url);
+    }
+  })();
+
+  inFlightAuthUrls.set(url, task);
+  return task;
 }
 
 function friendlyAuthError(message: string | undefined | null): string {
@@ -134,10 +166,13 @@ function friendlyAuthError(message: string | undefined | null): string {
     lower.includes('timed out') ||
     lower.includes('gateway')
   ) {
-    return 'Email service timed out. Check spam in a minute, or try Resend code / Sign up again.';
+    return 'Email service timed out. Check your spam folder in a moment, or try Resend code.';
   }
   if (lower.includes('rate limit') || lower.includes('too many')) {
     return 'Too many attempts. Wait a minute and try again.';
+  }
+  if (lower.includes('user already registered') || lower.includes('already exists')) {
+    return 'An account with this email already exists. Log in instead.';
   }
   return raw;
 }
@@ -163,9 +198,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [isGuest, setIsGuest] = useState(false);
+  const authEventSeenRef = useRef(false);
 
   useEffect(() => {
     let mounted = true;
+    authEventSeenRef.current = false;
 
     if (!isSupabaseConfigured) {
       void (async () => {
@@ -181,27 +218,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    // Only stop the spinner on timeout — never wipe a restoring session.
     const timeout = setTimeout(() => {
       if (mounted) setLoading(false);
     }, 12000);
 
+    const { data: subscription } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!mounted) return;
+      authEventSeenRef.current = true;
+      clearTimeout(timeout);
+      void (async () => {
+        if (event === 'PASSWORD_RECOVERY') {
+          await AsyncStorage.setItem(PASSWORD_RECOVERY_KEY, '1').catch(() => undefined);
+        }
+        if (nextSession?.user) {
+          await setGuestMode(false);
+          if (!mounted) return;
+          resetClientIdentityMarker();
+          applyClientIdentity('account', nextSession.user.id);
+          setIsGuest(false);
+          setSession(nextSession);
+        } else {
+          setSession(null);
+          if (!readGuestFlag()) {
+            applyClientIdentity('none');
+          }
+        }
+        setLoading(false);
+      })();
+    });
+
     void (async () => {
       try {
         const { data } = await supabase.auth.getSession();
-        if (!mounted) return;
+        if (!mounted || authEventSeenRef.current) return;
         clearTimeout(timeout);
         if (data.session?.user) {
-          // Account session always wins — never keep guest flag alongside it.
           await setGuestMode(false);
-          if (!mounted) return;
+          if (!mounted || authEventSeenRef.current) return;
           setIsGuest(false);
           setSession(data.session);
           applyClientIdentity('account', data.session.user.id);
         } else {
           const { loadGuestFlag } = await import('@/lib/guest');
           const flag = await loadGuestFlag();
-          if (!mounted) return;
+          if (!mounted || authEventSeenRef.current) return;
           setIsGuest(flag);
           setSession(null);
           applyClientIdentity(flag ? 'guest' : 'none');
@@ -213,30 +273,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (mounted) setLoading(false);
       }
     })();
-
-    const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (!mounted) return;
-      clearTimeout(timeout);
-      void (async () => {
-        if (nextSession?.user) {
-          // Drop guest mode, then point caches at the account *before* flipping React state
-          // so isGuest()/sessionCache never disagree mid-switch.
-          await setGuestMode(false);
-          if (!mounted) return;
-          resetClientIdentityMarker();
-          applyClientIdentity('account', nextSession.user.id);
-          setIsGuest(false);
-          setSession(nextSession);
-        } else {
-          setSession(null);
-          // Don't wipe guest identity if we just entered guest mode.
-          if (!readGuestFlag()) {
-            applyClientIdentity('none');
-          }
-        }
-        setLoading(false);
-      })();
-    });
 
     return () => {
       mounted = false;
@@ -261,10 +297,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [session?.user.id, isGuest]);
 
-  // Guest ↔ account ledgers stay separate. We no longer auto-merge guest data
-  // into an account on sign-in (that caused guest rows to show in the account).
-
-  // Complete OAuth / magic-link / email-confirm when the app is opened via deep link.
+  // Complete OAuth / magic-link / email-confirm / recovery when opened via deep link.
   useEffect(() => {
     if (!isSupabaseConfigured) return;
 
@@ -295,12 +328,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await supabase.auth.signOut();
       setSession(null);
     }
-    // Flip guest flag + caches before React paints so list APIs never use the account ledger.
     await setGuestMode(true);
     resetClientIdentityMarker();
     applyClientIdentity('guest');
     setIsGuest(true);
-    // Keep the guest sandbox as-is — do not wipe it when leaving an account.
     await initGuestLedger();
     await loadGuestDisplayName();
   }, [session]);
@@ -345,7 +376,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
     });
     if (error) return { error: friendlyAuthError(error.message), needsEmailConfirmation: false };
-    // No session ⇒ Supabase requires email confirmation / OTP.
+
+    // Supabase returns a fake user with empty identities array when email already exists.
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return {
+        error: 'An account with this email already exists. Log in instead.',
+        needsEmailConfirmation: false,
+      };
+    }
+
     const needsEmailConfirmation = !data.session;
     if (data.session) {
       await ensureProfileForSession(data.session);
@@ -367,7 +406,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       type: 'signup',
     });
     if (error) {
-      // Some projects use type "email" for the confirm template.
       const retry = await supabase.auth.verifyOtp({
         email: email.trim(),
         token: cleaned,
@@ -409,7 +447,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const redirectTo = getAuthRedirectUri();
 
-      // Web: full-page OAuth; supabase detectSessionInUrl restores the session on return.
       if (Platform.OS === 'web') {
         const { error } = await supabase.auth.signInWithOAuth({
           provider: 'google',
@@ -446,7 +483,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: 'Google sign-in was not completed.' };
       }
 
-      // Prefer hash tokens; fall back to PKCE ?code= exchange (common on native).
       const next = await completeAuthFromUrl(result.url);
       if (!next) {
         return { error: 'Google sign-in finished, but no session was created. Try again.' };
@@ -457,7 +493,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!message || message.toLowerCase() === 'unknown') {
         return {
           error:
-            'Google sign-in failed. On web, add http://localhost:8081/ to Supabase Redirect URLs.',
+            'Google sign-in failed. On web, add your callback URL to Supabase Redirect URLs.',
         };
       }
       return { error: friendlyAuthError(message) };
@@ -465,6 +501,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    await AsyncStorage.removeItem(PASSWORD_RECOVERY_KEY).catch(() => undefined);
     if (isGuest && !session) {
       await leaveGuestMode();
       return;
@@ -474,7 +511,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSession(null);
     resetClientIdentityMarker();
     applyClientIdentity('none');
-    await supabase.auth.signOut();
+    await supabase.auth.signOut().catch(() => undefined);
     const { cancelAllLocalNotifications } = await import('@/lib/notifications');
     await cancelAllLocalNotifications().catch(() => undefined);
   }, [isGuest, session, leaveGuestMode]);

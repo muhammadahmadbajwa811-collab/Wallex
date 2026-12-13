@@ -5,8 +5,14 @@ node_modules/
 
 # Expo
 .expo/
+.expo-web-tmp/
+.wallet-checkpoint/
 dist/
+dist-android-check/
 dist-android-check2/
+eas-build-fail.json
+eas-clean.json
+eas-fail-log.txt
 web-build/
 expo-env.d.ts
 
@@ -41,3 +47,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# local assignment docs (kept on PC, excluded from git)
+docs/assignment/
