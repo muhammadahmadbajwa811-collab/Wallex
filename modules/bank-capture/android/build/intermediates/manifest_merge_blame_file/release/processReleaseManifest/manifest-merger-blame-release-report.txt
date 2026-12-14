@@ -1,0 +1,325 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+3    package="expo.modules.bankcapture" >
+4
+5    <uses-sdk android:minSdkVersion="24" />
+6    <!--
+7    Do NOT declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS or QUERY_ALL_PACKAGES here.
+8    Both permissions combined with NotificationListener are common Play Protect signals
+9    for sideloaded APKs. Battery/autostart screens and known banking packages are declared
+10    via explicit <queries> entries instead.
+11    -->
+12
+13    <queries>
+13-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:9:3-105:13
+14
+15        <!-- OEM battery & autostart settings screens -->
+16        <package android:name="com.miui.securitycenter" />
+16-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:11:5-55
+16-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:11:14-52
+17        <package android:name="com.miui.powerkeeper" />
+17-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:12:5-52
+17-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:12:14-49
+18        <package android:name="com.huawei.systemmanager" />
+18-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:13:5-56
+18-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:13:14-53
+19        <package android:name="com.hihonor.systemmanager" />
+19-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:14:5-57
+19-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:14:14-54
+20        <package android:name="com.coloros.safecenter" />
+20-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:15:5-54
+20-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:15:14-51
+21        <package android:name="com.oppo.safe" />
+21-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:16:5-45
+21-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:16:14-42
+22        <package android:name="com.oplus.safecenter" />
+22-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:17:5-52
+22-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:17:14-49
+23        <package android:name="com.oplus.battery" />
+23-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:18:5-49
+23-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:18:14-46
+24        <package android:name="com.coloros.oppoguardelf" />
+24-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:19:5-56
+24-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:19:14-53
+25        <package android:name="com.oneplus.security" />
+25-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:20:5-52
+25-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:20:14-49
+26        <package android:name="com.vivo.permissionmanager" />
+26-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:21:5-58
+26-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:21:14-55
+27        <package android:name="com.vivo.abe" />
+27-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:22:5-44
+27-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:22:14-41
+28        <package android:name="com.iqoo.secure" />
+28-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:23:5-47
+28-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:23:14-44
+29        <package android:name="com.samsung.android.lool" />
+29-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:24:5-56
+29-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:24:14-53
+30        <package android:name="com.samsung.android.sm" />
+30-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:25:5-54
+30-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:25:14-51
+31        <package android:name="com.samsung.android.sm_cn" />
+31-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:26:5-57
+31-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:26:14-54
+32        <package android:name="com.transsion.phonemanager" />
+32-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:27:5-58
+32-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:27:14-55
+33        <package android:name="com.itel.safecenter" />
+33-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:28:5-51
+33-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:28:14-48
+34        <package android:name="com.asus.mobilemanager" />
+34-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:29:5-54
+34-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:29:14-51
+35
+36        <!-- Verified Pakistani banks & digital wallets (for installed-app detection) -->
+37        <package android:name="com.techlogix.mobilinkcustomer" />
+37-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:32:5-62
+37-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:32:14-59
+38        <package android:name="com.ibm.jazzcashbiz" />
+38-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:33:5-51
+38-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:33:14-48
+39        <package android:name="com.techvista.jazzcash" />
+39-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:34:5-54
+39-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:34:14-51
+40        <package android:name="pk.com.telenor.phoenix" />
+40-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:35:5-54
+40-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:35:14-51
+41        <package android:name="pk.com.telenor.easypaisa" />
+41-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:36:5-56
+41-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:36:14-53
+42        <package android:name="com.sadapay.app" />
+42-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:37:5-47
+42-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:37:14-44
+43        <package android:name="com.sadapay.android" />
+43-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:38:5-51
+43-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:38:14-48
+44        <package android:name="com.nayapay.app" />
+44-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:39:5-47
+44-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:39:14-44
+45        <package android:name="com.jsbl.zindigi" />
+45-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:40:5-48
+45-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:40:14-45
+46        <package android:name="com.hbl.konnect" />
+46-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:41:5-47
+46-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:41:14-44
+47        <package android:name="com.hbl.konnect.agent" />
+47-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:42:5-53
+47-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:42:14-50
+48        <package android:name="com.upaisa.android" />
+48-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:43:5-50
+48-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:43:14-47
+49        <package android:name="pk.com.ufone.upaisa" />
+49-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:44:5-51
+49-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:44:14-48
+50        <package android:name="pk.upaisa.com" />
+50-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:45:5-45
+50-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:45:14-42
+51        <package android:name="com.hbl.android.hblmobilebanking" />
+51-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:46:5-64
+51-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:46:14-61
+52        <package android:name="com.hbl.mobile" />
+52-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:47:5-46
+52-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:47:14-43
+53        <package android:name="com.konasl.hblmobile" />
+53-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:48:5-52
+53-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:48:14-49
+54        <package android:name="com.hbl.android.hblmobile" />
+54-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:49:5-57
+54-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:49:14-54
+55        <package android:name="app.com.brd" />
+55-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:50:5-43
+55-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:50:14-40
+56        <package android:name="com.ubl.digital" />
+56-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:51:5-47
+56-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:51:14-44
+57        <package android:name="com.ubl.digital.app" />
+57-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:52:5-51
+57-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:52:14-48
+58        <package android:name="com.mcb.mcblive" />
+58-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:53:5-47
+58-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:53:14-44
+59        <package android:name="com.mcb.android" />
+59-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:54:5-47
+59-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:54:14-44
+60        <package android:name="com.ofss.digx.mobile.android.allied" />
+60-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:55:5-67
+60-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:55:14-64
+61        <package android:name="com.abl.myabl" />
+61-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:56:5-45
+61-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:56:14-42
+62        <package android:name="com.abl.mobilebanking" />
+62-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:57:5-53
+62-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:57:14-50
+63        <package android:name="com.ofss.fcdb.mobile.android.phone.meezan" />
+63-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:58:5-73
+63-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:58:14-70
+64        <package android:name="com.ofss.fcdb.mobile.android.phone.meezan.launcher" />
+64-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:59:5-82
+64-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:59:14-79
+65        <package android:name="com.meezanbank.app" />
+65-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:60:5-50
+65-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:60:14-47
+66        <package android:name="com.meezan.mbanking" />
+66-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:61:5-51
+66-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:61:14-48
+67        <package android:name="org.meezan.android" />
+67-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:62:5-50
+67-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:62:14-47
+68        <package android:name="com.base.bankalfalah" />
+68-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:63:5-52
+68-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:63:14-49
+69        <package android:name="com.bankalfalah.alfa" />
+69-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:64:5-52
+69-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:64:14-49
+70        <package android:name="com.habibmetro.insta" />
+70-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:65:5-52
+70-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:65:14-49
+71        <package android:name="com.habibmetro.mobile" />
+71-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:66:5-53
+71-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:66:14-50
+72        <package android:name="com.bop.digibop" />
+72-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:67:5-47
+72-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:67:14-44
+73        <package android:name="com.bop.mobile" />
+73-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:68:5-46
+73-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:68:14-43
+74        <package android:name="com.paysys.nbpdigital" />
+74-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:69:5-53
+74-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:69:14-50
+75        <package android:name="com.nbp.mobilebanking" />
+75-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:70:5-53
+75-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:70:14-50
+76        <package android:name="com.nbp.mobile" />
+76-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:71:5-46
+76-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:71:14-43
+77        <package android:name="com.avanza.ambitwizfbl" />
+77-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:72:5-54
+77-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:72:14-51
+78        <package android:name="com.ibl.faysalbank" />
+78-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:73:5-50
+78-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:73:14-47
+79        <package android:name="com.faysalbank.android" />
+79-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:74:5-54
+79-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:74:14-51
+80        <package android:name="com.askari.gb.askariapp" />
+80-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:75:5-55
+80-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:75:14-52
+81        <package android:name="com.akbl.digital" />
+81-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:76:5-48
+81-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:76:14-45
+82        <package android:name="com.askaribank.mobile" />
+82-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:77:5-53
+82-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:77:14-50
+83        <package android:name="com.sc.mobile.pk" />
+83-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:78:5-48
+83-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:78:14-45
+84        <package android:name="com.scb.breezemobile" />
+84-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:79:5-52
+84-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:79:14-49
+85        <package android:name="com.p3.soneridigital" />
+85-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:80:5-52
+85-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:80:14-49
+86        <package android:name="com.soneri.digital" />
+86-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:81:5-50
+86-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:81:14-47
+87        <package android:name="com.soneribank.mobile" />
+87-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:82:5-53
+87-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:82:14-50
+88        <package android:name="com.jsbl.jsmobile" />
+88-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:83:5-49
+88-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:83:14-46
+89        <package android:name="com.jsbl.mobile" />
+89-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:84:5-47
+89-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:84:14-44
+90        <package android:name="com.dibp.mobilebanking" />
+90-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:85:5-54
+90-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:85:14-51
+91        <package android:name="com.dib.mobilebanking" />
+91-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:86:5-53
+91-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:86:14-50
+92        <package android:name="com.dibpak.mobile" />
+92-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:87:5-49
+92-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:87:14-46
+93        <package android:name="com.bankislami.mobileapp" />
+93-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:88:5-56
+93-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:88:14-53
+94        <package android:name="com.bankislami.mobile" />
+94-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:89:5-53
+94-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:89:14-50
+95        <package android:name="com.bankmakramah.mobile" />
+95-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:90:5-55
+95-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:90:14-52
+96        <package android:name="com.summitbank.mobile" />
+96-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:91:5-53
+96-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:91:14-50
+97        <package android:name="com.fwbl.mobile" />
+97-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:92:5-47
+97-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:92:14-44
+98        <package android:name="com.albaraka.pk.digital" />
+98-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:93:5-55
+98-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:93:14-52
+99        <package android:name="com.albaraka.mobile" />
+99-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:94:5-51
+99-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:94:14-48
+100
+101        <intent>
+101-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:96:5-98:14
+102            <action android:name="android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS" />
+102-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:97:7-87
+102-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:97:15-84
+103        </intent>
+104        <intent>
+104-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:99:5-101:14
+105            <action android:name="android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS" />
+105-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:100:7-87
+105-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:100:15-84
+106        </intent>
+107        <intent>
+107-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:102:5-104:14
+108            <action android:name="android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS" />
+108-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:103:7-86
+108-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:103:15-83
+109        </intent>
+110    </queries>
+111
+112    <application>
+112-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:107:3-127:17
+113
+114        <!--
+115      exported must be false (Android / Play Protect guidance).
+116      The system still binds this service after the user enables Notification access.
+117        -->
+118        <service
+118-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:112:5-126:15
+119            android:name="expo.modules.bankcapture.TransactionNotificationListener"
+119-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:113:7-78
+120            android:exported="false"
+120-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:114:7-31
+121            android:label="Wallex transaction capture"
+121-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:115:7-49
+122            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" >
+122-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:116:7-81
+123            <intent-filter>
+123-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:117:7-119:23
+124                <action android:name="android.service.notification.NotificationListenerService" />
+124-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:118:9-91
+124-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:118:17-88
+125            </intent-filter>
+126
+127            <meta-data
+127-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:120:7-122:57
+128                android:name="android.service.notification.default_filter_types"
+128-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:121:9-73
+129                android:value="alerting|conversations|silent" />
+129-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:122:9-54
+130            <meta-data
+130-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:123:7-125:35
+131                android:name="android.service.notification.disabled_filter_types"
+131-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:124:9-74
+132                android:value="ongoing" />
+132-->C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\AndroidManifest.xml:125:9-32
+133        </service>
+134    </application>
+135
+136</manifest>

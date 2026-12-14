@@ -1,0 +1,7 @@
+expo.modules.bankcapture.bank-capture-pngs-0 C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\build\generated\res\pngs\release
+expo.modules.bankcapture.bank-capture-resValues-1 C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\build\generated\res\resValues\release
+expo.modules.bankcapture.bank-capture-mergeReleaseResources-2 C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\build\intermediates\incremental\release\mergeReleaseResources\merged.dir
+expo.modules.bankcapture.bank-capture-mergeReleaseResources-3 C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\build\intermediates\incremental\release\mergeReleaseResources\stripped.dir
+expo.modules.bankcapture.bank-capture-release-4 C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\build\intermediates\merged_res\release\mergeReleaseResources
+expo.modules.bankcapture.bank-capture-main-5 C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\main\res
+expo.modules.bankcapture.bank-capture-release-6 C:\Users\user\OneDrive\Desktop\Wallex\modules\bank-capture\android\src\release\res
