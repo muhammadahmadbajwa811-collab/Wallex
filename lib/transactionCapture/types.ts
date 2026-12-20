@@ -2,6 +2,8 @@ export type ParsedDirection = 'expense' | 'income' | 'transfer' | 'atm' | 'unkno
 
 export type PaymentRail = 'raast' | 'ibft' | 'card' | 'atm' | 'wallet' | 'bank' | 'unknown';
 
+export type CaptureSourceChannel = 'bank_app' | 'sms' | 'gmail';
+
 export type CaptureMode = 'review' | 'auto';
 
 export type CaptureStatus = 'pending' | 'confirmed' | 'dismissed' | 'auto_saved';
@@ -25,6 +27,10 @@ export type CapturePrefs = {
   bankAccountMap: Record<string, string>;
   /** Extra user-supplied Android package names outside the built-in bank registry. */
   customPackages: CustomCapturePackage[];
+  /** Opt-in: detect bank transaction alerts arriving as Android SMS notifications. */
+  captureSms: boolean;
+  /** Opt-in: detect bank transaction alerts arriving as Gmail notifications. */
+  captureGmail: boolean;
 };
 
 export type KeywordOverrides = {
@@ -52,9 +58,15 @@ export type ParsedNotification = {
   direction: ParsedDirection;
   rail: PaymentRail;
   category: string;
+  /** Clean sender/receiver/merchant name extracted from the notification. */
   merchantHint: string | null;
+  /** Optional counterparty bank/wallet extracted alongside counterparty name (e.g. "Meezan Bank"). */
+  counterpartyBank?: string | null;
+  /** Extracted bank reference / TID / Tx ID / STAN / RRN for cross-channel zero-duplicate matching. */
+  txRef?: string | null;
   bankId: string | null;
   bankLabel: string | null;
+  sourceChannel?: CaptureSourceChannel;
   confidence: number;
   blocked: boolean;
   blockReason?: string;
@@ -71,6 +83,7 @@ export type CaptureQueueItem = {
   postTime: number;
   createdAt: string;
   packageName: string;
+  sourceChannel?: CaptureSourceChannel;
   title: string;
   body: string;
   parsed: ParsedNotification;
@@ -98,6 +111,7 @@ export type CaptureDiagnosticEvent = {
   id: string;
   at: number;
   packageName: string;
+  sourceChannel?: CaptureSourceChannel;
   bankLabel: string | null;
   title: string;
   preview: string;

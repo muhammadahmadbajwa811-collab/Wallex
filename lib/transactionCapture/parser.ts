@@ -1,8 +1,18 @@
-import { findCaptureBankByPackage, type CaptureBank } from '../../constants/bankPackages';
+import {
+  detectCaptureBankFromText,
+  findCaptureBankByAccountName,
+  findCaptureBankByPackage,
+  type CaptureBank,
+} from '../../constants/bankPackages';
 import { normalizeKeyword } from '../../constants/notificationKeywords';
-import type { ParsedDirection, ParsedNotification, PaymentRail } from './types';
+import type {
+  CaptureSourceChannel,
+  ParsedDirection,
+  ParsedNotification,
+  PaymentRail,
+} from './types';
 
-export type { ParsedDirection, ParsedNotification, PaymentRail };
+export type { CaptureSourceChannel, ParsedDirection, ParsedNotification, PaymentRail };
 
 export type ParseContext = {
   categoryKeywords: Record<string, string[]>;
@@ -10,6 +20,7 @@ export type ParseContext = {
   atmKeywords: string[];
   blockedKeywords: string[];
   packageName?: string | null;
+  sourceChannel?: CaptureSourceChannel;
   title?: string | null;
   customBankLabel?: string | null;
   /** Optional list of user's own account names / bank labels for self-transfer detection. */
@@ -126,6 +137,26 @@ function clauseAfter(text: string, endIndex: number): string {
   const slice = text.slice(endIndex, Math.min(text.length, endIndex + 36));
   const boundary = slice.search(/[\n;|]|\.\s/);
   return boundary >= 0 ? slice.slice(0, boundary) : slice;
+}
+
+/**
+ * Extract transaction reference / TID / Tx ID / Ref / RRN / STAN for zero-duplicate
+ * cross-channel matching across Bank App, SMS, and Gmail.
+ */
+export function extractTransactionRef(text: string): string | null {
+  const patterns = [
+    /\b(?:tx\s*id|trx\s*id|transaction\s*(?:id|no\.?|ref(?:erence)?)|tid|rrn|stan|auth(?:\s*code)?)(?:\s*(?:no\.?|#))?\s*(?:is|:|-|#)?\s*([A-Z0-9][A-Z0-9-]{4,24})\b/i,
+    /\bref(?:erence)?(?:\s*(?:no\.?|#|id))?\s*(?:is|:|-|#)?\s*([A-Z0-9][A-Z0-9-]{5,24})\b/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    const raw = m?.[1]?.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!raw || raw.length < 6 || raw.length > 24) continue;
+    // Must contain at least 3 digits so English words like "NUMBER" are never treated as a TID.
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length >= 3) return raw;
+  }
+  return null;
 }
 
 export function extractMoneyFigures(text: string): {
@@ -256,10 +287,10 @@ const PROMO_CUE_RE =
   /\b(?:discount|offer|cashback|voucher|promo|promotion|flat\s+\d+%|up\s+to\s+\d+%|off\s+on|enjoy|unlock|activate|order\s+your|card\s+is\s+live|takes\s+\d+\s+(?:sec|second|min|minute)|splitting\s+a\s+meal|apply\s+now|shop\s+now|refer|invite|win\s+|free\s+delivery|zero\s+fee|earn\s+up\s+to|limited\s+time|get\s+started|complete\s+your)\b/i;
 
 const STRONG_INCOME_RE =
-  /\b(?:you\s+(?:have\s+)?received|credited(?:\s+to|\s+into|\s+in)?|received\s+(?:from|in|into|pkr|rs\.?|usd|eur|gbp|aed)|deposited(?:\s+in|\s+into|\s+to)?|transferred\s+(?:in)?to\s+your\s+(?:account|a\/c|wallet|bank)|incoming\s+(?:transfer|payment|funds)|money\s+received|funds\s+received|salary\s+credit(?:ed)?|refund(?:ed)?|cashback\s+(?:received|credited)|(?:pkr|rs\.?)\s*[0-9,.]+\s*cr\b|cr\s*(?:pkr|rs\.?)|money\s+in)\b/i;
+  /\b(?:you\s+(?:have\s+)?received|(?:sent|transferred|paid)\s+you\b|credited(?:\s+to|\s+into|\s+in|\s+with)?|received\s+(?:from|in|into|pkr|rs\.?|usd|eur|gbp|aed)|deposited(?:\s+in|\s+into|\s+to)?|transferred\s+(?:in)?to\s+your\s+(?:account|a\/c|wallet|bank)|incoming\s+(?:transfer|payment|funds)|money\s+received|funds\s+received|credit\s+alert|salary\s+credit(?:ed)?|refund(?:ed)?|cashback\s+(?:received|credited)|(?:pkr|rs\.?)\s*[0-9,.]+\s*cr\b|cr\s*(?:pkr|rs\.?)|money\s+in)\b/i;
 
 const STRONG_EXPENSE_RE =
-  /\b(?:you\s+(?:have\s+)?(?:sent|paid|spent|transferred|withdrew|purchased)|debited(?:\s+from)?|deducted(?:\s+from)?|charged\s+(?:on|to|from)|spent\s+(?:at|on)|paid\s+(?:to|at|for)|withdrawn(?:\s+from)?|cash\s*out|purchase\s+(?:of|at)|bill\s+payment|money\s+sent|sent\s+(?:pkr|rs\.?|usd|eur|gbp|aed)|(?:pkr|rs\.?)\s*[0-9,.]+\s*dr\b|dr\s*(?:pkr|rs\.?)|outgoing|payment\s+to|transferred\s+to(?!\s+your\s+(?:account|a\/c|wallet|bank)))\b/i;
+  /\b(?:you\s+(?:have\s+)?(?:sent|paid|spent|transferred|withdrew|purchased)|debited(?:\s+from|\s+with)?|deducted(?:\s+from)?|charged\s+(?:on|to|from)|spent\s+(?:at|on)|paid\s+(?:to|at|for)|withdrawn(?:\s+from)?|cash\s*out|purchase\s+(?:of|at)|debit\s+alert|bill\s+payment|money\s+sent|sent\s+(?:pkr|rs\.?|usd|eur|gbp|aed)|(?:pkr|rs\.?)\s*[0-9,.]+\s*dr\b|dr\s*(?:pkr|rs\.?)|outgoing|payment\s+to|transferred(?:[^\n;]{0,48}?)\s+to\s+(?!your\s+(?:account|a\/c|wallet|bank)))\b/i;
 
 const GENERIC_EXPENSE_RE = /\b(?:spent|paid|debited|deducted|withdrawn|purchase|sent|charged)\b/i;
 const GENERIC_INCOME_RE = /\b(?:credited|received|deposited|refund|salary|cashback)\b/i;
@@ -333,93 +364,226 @@ function stripNoiseForCategory(rawText: string, bank: CaptureBank | undefined): 
 
 /** Generic non-name words that MUST NEVER become sender/receiver counterparty_name. */
 const INVALID_COUNTERPARTY_RE =
-  /^(?:(?:your|my|the|an?|our|this)\s+(?:account|a\/c|ac|wallet|card|bank|bank\s+account|savings\s+account|current\s+account|raast\s+id|iban)|your|my|the|an?|our|this|account|a\/c|ac|card|pk\d[\da-z]*|rs\.?|pkr|usd|eur|gbp|aed|\d+|received|received\s+from|sent|sent\s+to|transfer|transfer\s+to|transfer\s+from|raast|raast\s+id|ibft|ibft-\d|p2p|rtp|atm|iban|bank|wallet|payment|funds|money|credited|debited|transaction|cashback|salary|bill|bill\s+payment|cash\s+out|cash\s+withdrawal|withdrawal|deposit|unknown|n\/a)$/i;
+  /^(?:(?:your|my|the|an?|our|this)\s+(?:account|a\/c|ac|wallet|card|bank|bank\s+account|savings\s+account|current\s+account|raast\s+id|iban|number|mobile|app)|your|my|the|an?|our|this|account|a\/c|ac|card|debit\s+card|credit\s+card|savings|current|pk\d[\da-z]*|rs\.?|pkr|usd|eur|gbp|aed|\d+|received|received\s+from|sent|sent\s+to|paid|paid\s+to|spent|spent\s+at|transfer|transfer\s+to|transfer\s+from|transferred|raast|raast\s+id|ibft|ibft-\d|p2p|rtp|atm|iban|bank|wallet|payment|funds|money|credited|debited|transaction|cashback|salary|bill|bill\s+payment|cash\s+out|cash\s+withdrawal|withdrawal|deposit|online|pos|merchant|customer|dear\s+customer|alert|credit\s+alert|debit\s+alert|unknown|n\/a)$/i;
 
 function smartTitleCaseName(raw: string): string {
-  // Only re-case when the entire name is ALL CAPS and multi-character (e.g. "MAHA AAMIR" -> "Maha Aamir").
-  // Preserve short acronyms like "KFC", "PSO", "PTCL" (single word <= 4 letters).
   const words = raw.split(/\s+/).filter(Boolean);
   const allUpper = raw === raw.toUpperCase() && /[A-Z]/.test(raw);
   if (!allUpper) return words.join(' ');
   if (words.length === 1 && words[0]!.length <= 4) return words[0]!;
   return words
     .map((w) => {
-      if (w.length <= 2 && /^[A-Z]+$/.test(w)) return w;
+      // Keep single/two-letter initials uppercase (e.g. "M.", "S.M.", "PK")
+      if (/^[A-Z]{1,2}\.?$/.test(w)) return w;
+      // Handle hyphenated names like "AL-FATAH" -> "Al-Fatah"
+      if (w.includes('-')) {
+        return w
+          .split('-')
+          .map((p) => (p ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : ''))
+          .join('-');
+      }
       return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
     })
     .join(' ');
 }
 
-function cleanCounterpartyName(raw: string): string | null {
-  let s = raw.trim();
-  // Remove leading articles / prepositions that sometimes slip in.
-  s = s.replace(/^(?:mr\.?|mrs\.?|ms\.?|dr\.?|the|a\/c|account)\s+/i, '').trim();
-  // Strip trailing masked tokens like "IAA*", "****4125", "*4125", "XXXX1234", "A/C *4125".
-  s = s.replace(/\s+(?:a\/c|ac|account|iban|card)?\s*[a-z0-9]*\*+[a-z0-9]*$/i, '').trim();
-  s = s.replace(/\s+(?:xxxx|x{3,})\d*$/i, '').trim();
-  // Repeat once in case two trailing mask tokens existed.
-  s = s.replace(/\s+[a-z0-9]*\*+[a-z0-9]*$/i, '').trim();
-  // Strip trailing standalone bank/rail/currency words or punctuation.
-  s = s.replace(/[\s\-–—:|,.*#]+$/g, '').trim();
-  s = s.replace(/^[\s\-–—:|,.*#]+/g, '').trim();
-  // Strip trailing digits-only account fragments ("MAHA AAMIR 4125" -> "MAHA AAMIR").
+function cleanCounterpartyCandidate(
+  raw: string,
+  ownBank: CaptureBank | undefined
+): { name: string | null; bankName: string | null } {
+  let s = raw.replace(/\s+/g, ' ').trim();
+  let bankName: string | null = null;
+
+  // Case 1: Phone/account comes BEFORE parenthesized real name, e.g. "0300-1234567 (Zainab Bibi)"
+  const phoneThenParen = s.match(/^(?:\+?92|0)?3\d{2}[-\s]?\d{7}\s*\(([^()]{2,44})\)/);
+  if (phoneThenParen?.[1]) {
+    s = phoneThenParen[1].trim();
+  }
+
+  // Case 2: Inspect parenthesized suffix like "Sara Tariq (NayaPay)" or "MUHAMMAD AHMAD (03001234567)"
+  const parenMatch = s.match(/\(([^()]{2,36})\)\s*$/);
+  if (parenMatch?.[1]) {
+    const inside = parenMatch[1].trim();
+    const matchedBank = findCaptureBankByAccountName(inside);
+    if (matchedBank) {
+      bankName = matchedBank.label;
+    }
+    // Strip parenthesized bank, phone number, or masked account from the name
+    if (matchedBank || /^(?:\+?\d[\d\s\-*]{4,}|[a-z]*\*+\d*)$/i.test(inside)) {
+      s = s.slice(0, parenMatch.index).trim();
+    }
+  }
+
+  // Case 3: Possessive bank/wallet suffix: "Hamza Malik's NayaPay" / "Ali's JazzCash account"
+  const possessive = s.match(/^(.+?)(?:'s|’s)\s+([A-Za-z][A-Za-z\s]{1,24})$/i);
+  if (possessive?.[1] && possessive[2]) {
+    const tailBank = findCaptureBankByAccountName(
+      possessive[2].replace(/\b(?:account|a\/c|wallet|bank)\b/gi, '').trim()
+    );
+    if (tailBank) {
+      bankName = bankName ?? tailBank.label;
+      s = possessive[1].trim();
+    } else if (/^(?:account|a\/c|wallet|bank|raast)$/i.test(possessive[2].trim())) {
+      s = possessive[1].trim();
+    }
+  }
+
+  // Case 4: Trailing delimiter + bank name, e.g. "Ali Khan - HBL" or "Sara Ahmed / Meezan Bank"
+  const delimBank = s.match(/^(.+?)\s*[-–—/|]\s*([A-Za-z][A-Za-z\s]{1,24})$/);
+  if (delimBank?.[1] && delimBank[2]) {
+    const tailBank = findCaptureBankByAccountName(delimBank[2].trim());
+    if (tailBank) {
+      bankName = bankName ?? tailBank.label;
+      s = delimBank[1].trim();
+    }
+  }
+
+  // Remove leading honorifics / articles / labels
+  s = s
+    .replace(/^(?:mr\.?|mrs\.?|ms\.?|miss|dr\.?|the|a\/c\s*title|account\s*title|a\/c|account)\s+/i, '')
+    .trim();
+
+  // Strip trailing Pakistani mobile numbers (03XXXXXXXXX, +923XXXXXXXXX, 923XXXXXXXXX)
+  s = s.replace(/\s+(?:\+?92|0)?3\d{2}[-\s]?\d{7}\b.*$/i, '').trim();
+
+  // Strip trailing IBANs (PK12MEZN0000...)
+  s = s.replace(/\s+PK\d{2}[A-Z0-9]{6,}$/i, '').trim();
+
+  // Strip trailing masked tokens like "IAA*", "****4125", "*4125", "XXXX1234", "A/C *4125"
+  for (let i = 0; i < 2; i += 1) {
+    s = s.replace(/\s+(?:a\/c|ac|account|iban|card)?\s*[a-z0-9]*\*+[a-z0-9]*$/i, '').trim();
+    s = s.replace(/\s+(?:xxxx|x{3,})\d*$/i, '').trim();
+  }
+
+  // Strip trailing standalone bank/account words if name has other words before them
+  s = s.replace(/\s+(?:account|a\/c|wallet|raast\s*id|ibft)$/i, '').trim();
+
+  // Strip trailing POS country code "PK" (e.g., "AL-FATAH SUPERMARKET LAHORE PK")
+  s = s.replace(/\s+PK$/i, '').trim();
+
+  // Strip trailing digits-only account fragments ("MAHA AAMIR 4125" -> "MAHA AAMIR")
   if (/[a-z]/i.test(s)) {
     s = s.replace(/\s+\d{3,}$/g, '').trim();
   }
-  if (s.length < 2 || s.length > 44) return null;
-  if (INVALID_COUNTERPARTY_RE.test(s)) return null;
-  if (/^\d[\d\s\-*]+$/.test(s)) return null;
-  return smartTitleCaseName(s);
+
+  // Clean stray boundary punctuation (preserve single-letter initials ending in dot only when internal)
+  s = s.replace(/^[\s\-–—:|,.*#]+/g, '').trim();
+  s = s.replace(/[\s\-–—:|,*#]+$/g, '').trim();
+  if (s.endsWith('.') && !/\b[A-Z]\.$/.test(s)) {
+    s = s.replace(/\.+$/, '').trim();
+  }
+
+  if (s.length < 2 || s.length > 48) return { name: null, bankName };
+  if (INVALID_COUNTERPARTY_RE.test(s)) return { name: null, bankName };
+  if (/^\d[\d\s\-*+]+$/.test(s)) return { name: null, bankName };
+
+  // Never let the user's OWN sending bank brand stand alone as counterparty name (e.g. "UBL" or "JazzCash")
+  if (ownBank) {
+    const lower = s.toLowerCase();
+    if (
+      lower === ownBank.label.toLowerCase() ||
+      ownBank.senderAliases.some((a) => a.toLowerCase() === lower)
+    ) {
+      return { name: null, bankName };
+    }
+  }
+
+  return { name: smartTitleCaseName(s), bankName };
 }
 
-function extractStructuredMerchant(
+/**
+ * Direction-aware sender / receiver / merchant extractor supporting Pakistani Bank Apps,
+ * SMS alerts, and Gmail bank notifications.
+ */
+function extractCounterparty(
   rawText: string,
-  bank: CaptureBank | undefined,
+  ownBank: CaptureBank | undefined,
   direction: ParsedDirection
-): string | null {
-  const clean = stripNoiseForCategory(rawText, bank);
-  const optAmt =
-    `(?:\\s+(?:money|funds|payment|of|an?|amount|(?:PKR|Rs\\.?|USD|\\$|EUR|GBP|AED)\\s*${NUM_PATTERN}(?:\\s*\\/-)?|${NUM_PATTERN}\\s*(?:PKR|Rs\\.?)))*`;
-  const stopLookahead =
-    '(?=\\s+(?:in(?:to)?\\s+your|to\\s+your|in\\s+(?:a\\/c|ac|account)|into\\s+(?:a\\/c|ac|account)|on\\s+\\d|on\\s+(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|for\\s+|via\\s+|using\\s+|from\\s+|with\\s+|dated\\s+|ref\\b|tid\\b|tx\\s*id|trx\\s*id|avail\\b|bal\\b|a\\/c\\b|ac\\s*#|iban\\b|at\\s+\\d)|\\s*[\\n.,;(|]|$)';
+): { name: string | null; bankName: string | null } {
+  // Remove balance sentences so "Available balance: Rs..." never pollutes names,
+  // while keeping bank/counterparty names intact.
+  const text = rawText
+    .replace(
+      /(?:avail(?:able)?|curr(?:ent)?|rem(?:aining)?|new|updated|closing|account|a\/c)?\s*bal(?:ance)?\s*(?:is|of|:|-)?\s*(?:PKR|Rs\.?|USD|\$|EUR|GBP|AED)?\s*[0-9,]+(?:\.[0-9]{1,2})?(?:\s*(?:PKR|Rs\.?|\/-))?/gi,
+      ' '
+    )
+    .replace(/\r/g, '\n');
 
-  const nameGroup = "([A-Za-z0-9][A-Za-z0-9 &'._/*-]{1,48}?)";
+  const optAmt =
+    `(?:\\s+(?:money|funds|payment|amount|of|an?|with|(?:PKR|Rs\\.?|USD|\\$|EUR|GBP|AED)\\s*${NUM_PATTERN}(?:\\s*\\/-)?|${NUM_PATTERN}\\s*(?:PKR|Rs\\.?)))*`;
+
+  // Stop BEFORE metadata/date/account clauses or true sentence ends — NEVER chop initials like "M. Ahmad"!
+  const stopLookahead =
+    '(?=\\s+(?:in(?:to)?\\s+your|to\\s+your|from\\s+your|in\\s+(?:a\\/c|ac\\b|account)|into\\s+(?:a\\/c|ac\\b|account)|on\\s+\\d|on\\s+(?:card|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\\b|for\\s+(?:info|details|queries|more)|via\\s+|using\\s+|through\\s+|dated\\s+|ref(?:erence)?\\b|tid\\b|tx\\s*id|trx\\s*id|stan\\b|rrn\\b|fee\\b|charges\\b|avail\\b|bal\\b|a\\/c\\s*\\*|ac\\s*#|iban\\b|at\\s+\\d|of\\s+(?:PKR|Rs\\.?|USD|\\$))|\\.(?:\\s+(?:on|via|in|into|for|at|tx|tid|trx|ref|avail|bal|your|thank|call|if|please|date|time|fee)\\b|\\s*$)|\\s*[\\n;,|]|$)';
+
+  // Allow letters, digits, spaces, apostrophes, hyphens, dots (for "M. Ahmad"), &, /, *, and parenthesized phone/bank
+  const nameGroup = "([A-Za-z0-9][A-Za-z0-9 &'’._/*+()-]{1,60}?)";
+
+  const labeledIncoming: RegExp[] = [
+    new RegExp(
+      `(?:^|[\\n;|])\\s*(?:sender(?:\\s+name)?|remitter|from\\s+(?:a\\/c|account)?\\s*title|received\\s+from|from)\\s*[:\\-]\\s*${nameGroup}${stopLookahead}`,
+      'im'
+    ),
+  ];
+
+  const labeledOutgoing: RegExp[] = [
+    new RegExp(
+      `(?:^|[\\n;|])\\s*(?:beneficiary(?:\\s+name)?|receiver(?:\\s+name)?|recipient(?:\\s+name)?|merchant(?:\\s+name)?|payee|to\\s+(?:a\\/c|account)?\\s*title|paid\\s+to|sent\\s+to|to)\\s*[:\\-]\\s*${nameGroup}${stopLookahead}`,
+      'im'
+    ),
+  ];
 
   const incomingPatterns: RegExp[] = [
-    // Incoming sender: "PKR 1,000 received from MAHA AAMIR IAA* in your UBL A/C *4125"
+    // Subject-first (single line only — never cross newline from title): "Muhammad Usman sent you Rs. 2,500"
+    /(?:^|\n)[ \t]*([A-Z][A-Za-z.'’-]{1,22}(?:[ \t]+[A-Z][A-Za-z.'’-]{1,22}){0,3})[ \t]+(?:has[ \t]+)?(?:sent|transferred|paid)[ \t]+you\b/,
+    // "PKR 1,000 received from MAHA AAMIR IAA* in your UBL A/C *4125"
     new RegExp(`\\breceived${optAmt}\\s+from\\s+${nameGroup}${stopLookahead}`, 'i'),
-    new RegExp(`\\bcredited(?:[^\\n.;]{0,36}?)\\s+from\\s+${nameGroup}${stopLookahead}`, 'i'),
-    new RegExp(`\\btransfer(?:red)?(?:[^\\n.;]{0,36}?)\\s+from\\s+${nameGroup}${stopLookahead}`, 'i'),
-    ...(direction === 'income'
-      ? [new RegExp(`\\bfrom\\s+${nameGroup}${stopLookahead}`, 'i')]
-      : []),
+    // "A/C *4125 credited with PKR 15,000.00 by MUHAMMAD SALMAN KHAN via Raast"
+    new RegExp(`\\bcredited(?:[^\\n;]{0,52}?)\\s+(?:from|by)\\s+${nameGroup}${stopLookahead}`, 'i'),
+    // "PKR 2,000 transferred to your account from Usman Tariq"
+    new RegExp(`\\btransfer(?:red)?(?:[^\\n;]{0,52}?)\\s+from\\s+${nameGroup}${stopLookahead}`, 'i'),
+    // "Deposited by Ali Raza"
+    new RegExp(`\\bdeposited(?:[^\\n;]{0,44}?)\\s+(?:by|from)\\s+${nameGroup}${stopLookahead}`, 'i'),
+    // Generic incoming "from <NAME>"
+    new RegExp(`\\bfrom\\s+${nameGroup}${stopLookahead}`, 'i'),
   ];
 
   const outgoingPatterns: RegExp[] = [
-    // Outgoing receiver / merchant:
+    // "You spent PKR 1,450 at Foodpanda" / "POS Purchase of PKR 3,200 at AL-FATAH SUPERMARKET"
     new RegExp(
-      `\\b(?:spent|paid|purchase(?:d)?|pos|charged)${optAmt}\\s+(?:at|to)\\s+${nameGroup}${stopLookahead}`,
+      `\\b(?:spent|paid|purchase(?:d)?|pos(?:\\s+purchase)?|charged|billed)${optAmt}\\s+(?:at|to|towards|in\\s+favou?r\\s+of)\\s+${nameGroup}${stopLookahead}`,
       'i'
     ),
-    new RegExp(`\\b(?:sent|transferred|transfer)${optAmt}\\s+to\\s+${nameGroup}${stopLookahead}`, 'i'),
-    new RegExp(`\\bdebited(?:[^\\n.;]{0,36}?)\\s+(?:to|at)\\s+${nameGroup}${stopLookahead}`, 'i'),
-    // Title-cased merchant after "at":
-    new RegExp(`\\bat\\s+([A-Z][A-Za-z0-9 &'._-]{2,36})${stopLookahead}`),
+    // "Transferred Rs. 2,000 from Savings to Ali Khan" / "You sent Rs. 1,000 to Bilal Ahmed"
+    new RegExp(
+      `\\b(?:sent|transferred|transfer|payment)${optAmt}(?:\\s+from\\s+[^\\n;]{1,36}?)?\\s+(?:to|towards|in\\s+favou?r\\s+of)\\s+${nameGroup}${stopLookahead}`,
+      'i'
+    ),
+    // "A/C *4125 debited with PKR 4,500.00 towards / to / at HASSAN RAZA"
+    new RegExp(
+      `\\bdebited(?:[^\\n;]{0,52}?)\\s+(?:to|at|towards|in\\s+favou?r\\s+of|for)\\s+${nameGroup}${stopLookahead}`,
+      'i'
+    ),
+    // Title-cased merchant after "at": "at KFC Pakistan"
+    new RegExp(`\\bat\\s+([A-Z][A-Za-z0-9 &'’._-]{2,42})${stopLookahead}`),
   ];
 
-  const patterns: RegExp[] =
+  const orderedPatterns: RegExp[] =
     direction === 'income'
-      ? [...incomingPatterns, ...outgoingPatterns]
-      : [...incomingPatterns, ...outgoingPatterns];
+      ? [...labeledIncoming, ...incomingPatterns]
+      : direction === 'expense' || direction === 'transfer'
+        ? [...labeledOutgoing, ...outgoingPatterns]
+        : [...labeledIncoming, ...labeledOutgoing, ...incomingPatterns, ...outgoingPatterns];
 
-  for (const re of patterns) {
-    const m = clean.match(re);
+  for (const re of orderedPatterns) {
+    const m = text.match(re);
     const rawCandidate = m?.[1];
     if (!rawCandidate) continue;
-    const cleaned = cleanCounterpartyName(rawCandidate);
-    if (cleaned) return cleaned;
+    const cleaned = cleanCounterpartyCandidate(rawCandidate, ownBank);
+    if (cleaned.name) return cleaned;
   }
-  return null;
+
+  return { name: null, bankName: null };
 }
 
 const GENERIC_CATEGORY_KW_RE =
@@ -431,9 +595,14 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
   const rawText = [title, bodyTrim].filter(Boolean).join('\n').trim();
   const hay = normalizeKeyword(rawText);
   const reasons: string[] = [];
+  const sourceChannel: CaptureSourceChannel = ctx.sourceChannel ?? 'bank_app';
 
-  const bank = ctx.packageName ? findCaptureBankByPackage(ctx.packageName) : undefined;
+  // Resolve owning bank: by Android package for bank apps, or by SMS short code / title / body for SMS & Gmail.
+  const bankByPkg = ctx.packageName ? findCaptureBankByPackage(ctx.packageName) : undefined;
+  const bank = bankByPkg ?? detectCaptureBankFromText(title, bodyTrim);
   const bankLabel = bank?.label ?? ctx.customBankLabel ?? null;
+
+  const txRef = extractTransactionRef(rawText);
 
   // 1. Hard-blocked check (word-boundary safe)
   const blockedHit = longestWordMatch(hay, ctx.blockedKeywords);
@@ -447,8 +616,11 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
       rail: 'unknown',
       category: 'Other',
       merchantHint: null,
+      counterpartyBank: null,
+      txRef,
       bankId: bank?.id ?? null,
       bankLabel,
+      sourceChannel,
       confidence: 0,
       blocked: true,
       blockReason: blockedHit,
@@ -462,8 +634,7 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
   const hasExecutedVerb = EXECUTED_TX_VERB_RE.test(rawText);
 
   // 2b. Promotional / marketing notification guard:
-  // Blocks promo/discount/onboarding alerts (even if they mention a brand like Netflix or Raast!)
-  // when there is no executed transaction verb + amount.
+  // Blocks promo/discount/onboarding alerts when there is no executed transaction verb + amount.
   if (PROMO_CUE_RE.test(rawText) && (!hasExecutedVerb || money.amount == null)) {
     return {
       amount: null,
@@ -474,14 +645,48 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
       rail: 'unknown',
       category: 'Other',
       merchantHint: null,
+      counterpartyBank: null,
+      txRef,
       bankId: bank?.id ?? null,
       bankLabel,
+      sourceChannel,
       confidence: 0,
       blocked: true,
       blockReason: 'promotional notification',
       reasons: ['Ignored promotional / marketing message'],
       rawText,
     };
+  }
+
+  // 2c. Extra strict gate for SMS & Gmail: must clearly look like a bank/card transaction
+  // (never accidentally capture personal chats like "send me Rs 500 please").
+  if (sourceChannel === 'sms' || sourceChannel === 'gmail') {
+    const hasBankStructure =
+      Boolean(bank) ||
+      /\b(?:a\/c|iban|raast|ibft|1link|debit\s+card|credit\s+card|bank\s+account|tx\s*id|tid|trx\s*id|stan|rrn)\b/i.test(
+        rawText
+      );
+    if (!hasBankStructure || !hasExecutedVerb || money.amount == null) {
+      return {
+        amount: null,
+        reportedBalance: money.reportedBalance,
+        feeAmount: null,
+        currency: null,
+        direction: 'unknown',
+        rail: 'unknown',
+        category: 'Other',
+        merchantHint: null,
+        counterpartyBank: null,
+        txRef,
+        bankId: bank?.id ?? null,
+        bankLabel,
+        sourceChannel,
+        confidence: 0,
+        blocked: false,
+        reasons: [`Ignored non-bank ${sourceChannel.toUpperCase()} message`],
+        rawText,
+      };
+    }
   }
 
   if (money.amount != null) {
@@ -492,6 +697,9 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
   }
   if (money.feeAmount != null) {
     reasons.push(`Fee detected: ${money.feeAmount}`);
+  }
+  if (txRef) {
+    reasons.push(`Ref: ${txRef}`);
   }
 
   // 3. Direction & rail
@@ -504,6 +712,7 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
   const rail = inferRail(rawText, bank, atmHit);
 
   if (bankLabel) reasons.push(`Bank: ${bankLabel}`);
+  if (sourceChannel !== 'bank_app') reasons.push(`Source: ${sourceChannel.toUpperCase()}`);
   if (rail !== 'unknown') reasons.push(`Rail: ${rail.toUpperCase()}`);
 
   // 4. Category keyword match (runs on bank-stripped text so Raast/IBFT merchants keep their category!)
@@ -518,10 +727,10 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
     }
   }
 
-  const structuredMerchant = extractStructuredMerchant(rawText, bank, direction);
+  const counterparty = extractCounterparty(rawText, bank, direction);
   let category = 'Other';
-  // NEVER fall back to transferHit ("received from", "raast") or atmHit as counterparty name!
-  let merchantHint: string | null = structuredMerchant;
+  let merchantHint: string | null = counterparty.name;
+  const counterpartyBank: string | null = counterparty.bankName;
 
   if (money.isStandaloneFee) {
     direction = 'expense';
@@ -558,9 +767,17 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
           : 'Other';
     reasons.push(`Transfer cue ("${transferHit}")`);
   } else if (direction === 'income') {
-    category = structuredMerchant ? 'Friends & family' : 'Salary';
+    category = merchantHint ? 'Friends & family' : 'Salary';
   } else if (direction === 'expense') {
     category = 'Other';
+  }
+
+  if (merchantHint) {
+    reasons.push(
+      direction === 'income'
+        ? `Sender: ${merchantHint}`
+        : `Receiver/Merchant: ${merchantHint}`
+    );
   }
 
   // 5. Confidence scoring (explainable & bounded)
@@ -574,13 +791,12 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
   }
   if (bestCat || money.isStandaloneFee) {
     confidence += 0.15;
-  } else if (structuredMerchant) {
+  } else if (merchantHint) {
     confidence += 0.08;
   } else if (atmHit && direction === 'atm') {
     confidence += 0.12;
   }
 
-  // Without a numeric transaction amount, confidence stays strictly below queue threshold.
   if (money.amount == null) {
     confidence = Math.min(confidence, 0.2);
   } else {
@@ -596,8 +812,11 @@ export function parseBankNotification(body: string, ctx: ParseContext): ParsedNo
     rail,
     category,
     merchantHint,
+    counterpartyBank,
+    txRef,
     bankId: bank?.id ?? null,
     bankLabel,
+    sourceChannel,
     confidence,
     blocked: false,
     reasons,

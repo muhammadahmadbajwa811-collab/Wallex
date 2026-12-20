@@ -628,6 +628,11 @@ export default function BalanceChecksScreen() {
                     </Text>
                     <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 1 }}>
                       {formatPostWhen(item)}
+                      {(item.sourceChannel ?? item.parsed.sourceChannel) === 'sms'
+                        ? ' · SMS'
+                        : (item.sourceChannel ?? item.parsed.sourceChannel) === 'gmail'
+                          ? ' · Gmail'
+                          : ''}
                       {item.parsed.rail && item.parsed.rail !== 'unknown'
                         ? ` · ${item.parsed.rail.toUpperCase()}`
                         : ''}

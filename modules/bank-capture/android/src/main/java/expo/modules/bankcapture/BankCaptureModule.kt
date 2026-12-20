@@ -20,19 +20,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 class BankCaptureModule : Module() {
   private val ownerToken = Any()
 
+  private fun attachSink() {
+    BankCaptureBridge.setSink(ownerToken) { event, payload ->
+      sendEvent(event, payload)
+    }
+  }
+
   override fun definition() = ModuleDefinition {
     Name("BankCapture")
     Events("onBankNotification")
 
-    // Only mark JS as observing once a listener actually attaches (prevents startup drops).
-    OnStartObserving("onBankNotification") {
-      BankCaptureBridge.setSink(ownerToken) { event, payload ->
-        sendEvent(event, payload)
-      }
+    // Register immediately on module creation (matches proven v1.1.2 behavior) AND keep active
+    // across JS observer lifecycle so live notifications never drop while the app is open.
+    OnCreate {
+      attachSink()
     }
 
-    OnStopObserving("onBankNotification") {
-      BankCaptureBridge.clearSink(ownerToken)
+    OnStartObserving("onBankNotification") {
+      attachSink()
     }
 
     OnDestroy {
@@ -52,11 +57,18 @@ class BankCaptureModule : Module() {
       val context = appContext.reactContext
       val accessGranted = context?.let { isListenerEnabled(it) } ?: false
       val pendingCount = context?.let { NotificationSpillStore.count(it) } ?: 0
+      val cfg = context?.let { NativeCaptureConfigStore.load(it) }
+      val defaultSms = context?.let { NativeCaptureConfigStore.getDefaultSmsPackageSafe(it) } ?: ""
       mapOf(
         "accessGranted" to accessGranted,
         "serviceBound" to TransactionNotificationListener.isServiceBound,
         "pendingCount" to pendingCount,
         "lastEventAt" to TransactionNotificationListener.lastEventAt.toDouble(),
+        "configEnabled" to (cfg?.enabled ?: false),
+        "allowedPackageCount" to (cfg?.bankPackages?.size ?: 0),
+        "captureSms" to (cfg?.captureSms ?: false),
+        "captureGmail" to (cfg?.captureGmail ?: false),
+        "defaultSmsPackage" to defaultSms,
         "manufacturer" to (Build.MANUFACTURER ?: ""),
         "brand" to (Build.BRAND ?: ""),
         "model" to (Build.MODEL ?: ""),
@@ -65,9 +77,27 @@ class BankCaptureModule : Module() {
       )
     }
 
-    AsyncFunction("syncCaptureConfig") { enabled: Boolean, allowedPackages: List<String> ->
+    AsyncFunction("syncCaptureConfig") {
+        enabled: Boolean,
+        allowedPackages: List<String>,
+        captureSms: Boolean,
+        captureGmail: Boolean,
+        smsPackages: List<String>,
+        gmailPackages: List<String> ->
       val context = appContext.reactContext ?: return@AsyncFunction false
-      NativeCaptureConfigStore.save(context, enabled, allowedPackages)
+      NativeCaptureConfigStore.save(
+        context = context,
+        enabled = enabled,
+        bankPackages = allowedPackages,
+        captureSms = captureSms,
+        captureGmail = captureGmail,
+        smsPackages = smsPackages,
+        gmailPackages = gmailPackages
+      )
+      // If access is granted and user enabled capture while service was unbound, ask Android to bind.
+      if (enabled && isListenerEnabled(context) && !TransactionNotificationListener.isServiceBound) {
+        TransactionNotificationListener.requestRebindSafe(context)
+      }
       true
     }
 
@@ -98,7 +128,7 @@ class BankCaptureModule : Module() {
 
     AsyncFunction("scanActiveNotifications") {
       val context = appContext.reactContext ?: return@AsyncFunction 0
-      TransactionNotificationListener.scanActive(context)
+      TransactionNotificationListener.scanActive(context, emitLive = false)
     }
 
     AsyncFunction("requestRebindListener") {
@@ -341,6 +371,8 @@ class BankCaptureModule : Module() {
 }
 
 object BankCaptureBridge {
+  private val mainHandler = Handler(Looper.getMainLooper())
+
   @Volatile
   private var owner: Any? = null
 
@@ -362,11 +394,16 @@ object BankCaptureBridge {
   }
 
   fun emitIfObserving(record: SpillRecord) {
-    val sink = emit ?: return
-    try {
-      sink("onBankNotification", record.toEventMap())
-    } catch (_: Exception) {
-      // Record stays safely in NotificationSpillStore until next peek + ack.
+    val payload = record.toEventMap()
+    // Dispatch on Android Main Looper so React Native Fabric / Expo Modules never drop
+    // live events sent from the NotificationListenerService worker thread.
+    mainHandler.post {
+      val sink = emit ?: return@post
+      try {
+        sink("onBankNotification", payload)
+      } catch (_: Exception) {
+        // Record stays safely in NotificationSpillStore until next peek + ack.
+      }
     }
   }
 }

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Wallex",
     "slug": "expense-tracker",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "wallex",
@@ -15,7 +15,7 @@
     },
     "android": {
       "package": "com.wallex.app",
-      "versionCode": 17,
+      "versionCode": 18,
       "softwareKeyboardLayoutMode": "resize",
       "userInterfaceStyle": "automatic",
       "allowBackup": true,

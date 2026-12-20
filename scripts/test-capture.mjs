@@ -40,10 +40,22 @@ try {
   compileFile(path.join('constants', 'notificationKeywords.ts'));
   compileFile(path.join('lib', 'transactionCapture', 'types.ts'));
   compileFile(path.join('lib', 'transactionCapture', 'parser.ts'));
+  compileFile(path.join('lib', 'transactionCapture', 'dedupe.ts'));
+
+  // Stub AsyncStorage so pure helpers in dedupe.ts load cleanly in Node.
+  const Module = require('node:module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === '@react-native-async-storage/async-storage') {
+      return { default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {}, multiRemove: async () => {} } };
+    }
+    return origLoad.apply(this, arguments);
+  };
 
   const bankPackages = require(path.join(outDir, 'constants', 'bankPackages.js'));
   const kw = require(path.join(outDir, 'constants', 'notificationKeywords.js'));
   const parser = require(path.join(outDir, 'lib', 'transactionCapture', 'parser.js'));
+  const dedupe = require(path.join(outDir, 'lib', 'transactionCapture', 'dedupe.js'));
 
   const baseCtx = {
     categoryKeywords: kw.DEFAULT_CATEGORY_KEYWORDS,
@@ -427,6 +439,241 @@ try {
     assert.equal(res.amount, 4200);
     assert.equal(res.direction, 'expense');
     assert.equal(res.category, 'Shopping');
+  });
+
+  // --- 8. V3 Tests: SMS & Gmail Channels, Complete Counterparty Names & Zero-Duplicate Cross-Channel ---
+  test('Legacy UBL package ID is restored in registry', () => {
+    assert.equal(bankPackages.findCaptureBankByPackage('com.techlogix.mobilinkcustomer.ubl')?.id, 'ubl');
+  });
+
+  test('SMS short codes accurately resolve owning bank (UBL 8257, JazzCash 8558, Easypaisa 3737, HBL 4250, Meezan 9909)', () => {
+    assert.equal(bankPackages.detectCaptureBankFromText('8257', 'PKR 1,000 credited to A/C *4125')?.id, 'ubl');
+    assert.equal(bankPackages.detectCaptureBankFromText('8558', 'Rs 500 received from Ali')?.id, 'jazzcash');
+    assert.equal(bankPackages.detectCaptureBankFromText('3737', 'Rs 2,000 sent to Bilal')?.id, 'easypaisa');
+    assert.equal(bankPackages.detectCaptureBankFromText('4250', 'PKR 3,500 debited from A/C')?.id, 'hbl');
+    assert.equal(bankPackages.detectCaptureBankFromText('9909', 'PKR 12,000 credited to A/C')?.id, 'meezan');
+  });
+
+  test('SMS bank notification parses bank, amount, sender & TID cleanly', () => {
+    const res = parser.parseBankNotification(
+      'Rs. 5,000.00 received from MUHAMMAD AHMAD (03001234567) in your JazzCash Account. TID: 01234567890.',
+      { ...baseCtx, packageName: 'com.google.android.apps.messaging', sourceChannel: 'sms', title: '8558' }
+    );
+    assert.equal(res.blocked, false);
+    assert.equal(res.bankId, 'jazzcash');
+    assert.equal(res.amount, 5000);
+    assert.equal(res.direction, 'income');
+    assert.equal(res.merchantHint, 'Muhammad Ahmad');
+    assert.equal(res.txRef, '01234567890');
+  });
+
+  test('SMS personal chat mentioning Rs. is ignored (NOT captured as bank transaction)', () => {
+    const res = parser.parseBankNotification(
+      'Hey bro can you please send me Rs. 500 for dinner tonight?',
+      { ...baseCtx, packageName: 'com.google.android.apps.messaging', sourceChannel: 'sms', title: 'Hamza' }
+    );
+    assert.equal(res.amount, null);
+  });
+
+  test('Gmail bank alert parses bank, amount, receiver & TID cleanly', () => {
+    const res = parser.parseBankNotification(
+      'Debit Alert\nDear Customer, PKR 6,500.00 debited from your UBL A/C *4125.\nBeneficiary: Omar Farooq\nRef No: UBL99482716',
+      { ...baseCtx, packageName: 'com.google.android.gm', sourceChannel: 'gmail', title: 'UBL Digital' }
+    );
+    assert.equal(res.blocked, false);
+    assert.equal(res.bankId, 'ubl');
+    assert.equal(res.amount, 6500);
+    assert.equal(res.direction, 'expense');
+    assert.equal(res.merchantHint, 'Omar Farooq');
+    assert.equal(res.txRef, 'UBL99482716');
+  });
+
+  test('Gmail non-bank promotional email is ignored/blocked', () => {
+    const res = parser.parseBankNotification(
+      'Flash Sale! Order now and get Rs. 1,000 discount voucher on electronics.',
+      { ...baseCtx, packageName: 'com.google.android.gm', sourceChannel: 'gmail', title: 'Daraz Offers' }
+    );
+    assert.equal(res.amount, null);
+  });
+
+  test('Subject-first sender: "Muhammad Usman sent you Rs. 2,500"', () => {
+    const res = parser.parseBankNotification(
+      'Muhammad Usman sent you Rs. 2,500 via Raast.',
+      { ...baseCtx, packageName: 'com.sadapay.app', title: 'SadaPay' }
+    );
+    assert.equal(res.direction, 'income');
+    assert.equal(res.amount, 2500);
+    assert.equal(res.merchantHint, 'Muhammad Usman');
+  });
+
+  test('Phone number BEFORE parenthesized sender name extracts real name ("Zainab Bibi")', () => {
+    const res = parser.parseBankNotification(
+      'You have received Rs. 1,500 from 0300-1234567 (Zainab Bibi) in your Easypaisa Account.',
+      { ...baseCtx, packageName: 'pk.com.telenor.phoenix', title: 'Easypaisa' }
+    );
+    assert.equal(res.direction, 'income');
+    assert.equal(res.amount, 1500);
+    assert.equal(res.merchantHint, 'Zainab Bibi');
+  });
+
+  test('Preserves initials like "M. Ahmad Bajwa" AND extracts parenthesized counterparty bank', () => {
+    const res = parser.parseBankNotification(
+      'IBFT received from M. AHMAD BAJWA (Meezan Bank) of PKR 10,000 in your UBL A/C *4125.',
+      { ...baseCtx, packageName: 'app.com.brd', title: 'UBL Digital' }
+    );
+    assert.equal(res.direction, 'income');
+    assert.equal(res.amount, 10000);
+    assert.equal(res.merchantHint, 'M. Ahmad Bajwa');
+    assert.equal(res.counterpartyBank, 'Meezan Bank');
+  });
+
+  test('Strips possessive bank suffix ("Hamza Malik\'s NayaPay") cleanly', () => {
+    const res = parser.parseBankNotification(
+      "You transferred Rs. 1,200 to Hamza Malik's NayaPay.",
+      { ...baseCtx, packageName: 'com.sadapay.app', title: 'SadaPay' }
+    );
+    assert.equal(res.direction, 'expense');
+    assert.equal(res.amount, 1200);
+    assert.equal(res.merchantHint, 'Hamza Malik');
+    assert.equal(res.counterpartyBank, 'NayaPay');
+  });
+
+  test('Extracts sender from "credited ... by <NAME>" phrasing', () => {
+    const res = parser.parseBankNotification(
+      'Your A/C *4125 has been credited with PKR 15,000.00 by MUHAMMAD SALMAN KHAN via Raast.',
+      { ...baseCtx, packageName: 'com.hbl.android.hblmobilebanking', title: 'HBL Mobile' }
+    );
+    assert.equal(res.direction, 'income');
+    assert.equal(res.amount, 15000);
+    assert.equal(res.merchantHint, 'Muhammad Salman Khan');
+  });
+
+  test('Extracts receiver from "debited ... towards <NAME>" phrasing', () => {
+    const res = parser.parseBankNotification(
+      'Your A/C *4125 has been debited with PKR 4,500.00 towards HASSAN RAZA on 15-Dec-2026.',
+      { ...baseCtx, packageName: 'com.ofss.fcdb.mobile.android.phone.meezan', title: 'Meezan Bank' }
+    );
+    assert.equal(res.direction, 'expense');
+    assert.equal(res.amount, 4500);
+    assert.equal(res.merchantHint, 'Hassan Raza');
+  });
+
+  test('Outgoing "Transferred Rs. 2,000 from Savings to Ali Khan" picks receiver Ali Khan, NOT Savings', () => {
+    const res = parser.parseBankNotification(
+      'Transferred Rs. 2,000 from Savings to Ali Khan - HBL.',
+      { ...baseCtx, packageName: 'com.mcb.mcblive', title: 'MCB Live' }
+    );
+    assert.equal(res.direction, 'expense');
+    assert.equal(res.amount, 2000);
+    assert.equal(res.merchantHint, 'Ali Khan');
+    assert.equal(res.counterpartyBank, 'HBL');
+  });
+
+  test('Extracts labeled Sender field cleanly from structured Gmail / SMS alerts', () => {
+    const res = parser.parseBankNotification(
+      'Credit Alert\nAmount: PKR 22,000\nSender: Fatima Noor\nStatus: Credited to your Meezan A/C',
+      { ...baseCtx, packageName: 'com.google.android.gm', sourceChannel: 'gmail', title: 'Meezan Bank' }
+    );
+    assert.equal(res.direction, 'income');
+    assert.equal(res.bankId, 'meezan');
+    assert.equal(res.amount, 22000);
+    assert.equal(res.merchantHint, 'Fatima Noor');
+  });
+
+  test('POS purchase extracts full merchant name cleanly without trailing PK or card mask', () => {
+    const res = parser.parseBankNotification(
+      'POS Purchase of PKR 3,200.00 at AL-FATAH SUPERMARKET LAHORE PK on card **4321.',
+      { ...baseCtx, packageName: 'com.hbl.android.hblmobilebanking', title: 'HBL Mobile' }
+    );
+    assert.equal(res.direction, 'expense');
+    assert.equal(res.amount, 3200);
+    assert.equal(res.merchantHint, 'Al-Fatah Supermarket Lahore');
+  });
+
+  test('Strips trailing mobile number after receiver name ("ALI RAZA 03219876543")', () => {
+    const res = parser.parseBankNotification(
+      'Rs. 2,000.00 sent to ALI RAZA 03219876543 via Easypaisa. Fee Rs. 0. TID 987654321.',
+      { ...baseCtx, packageName: 'com.google.android.apps.messaging', sourceChannel: 'sms', title: '3737' }
+    );
+    assert.equal(res.direction, 'expense');
+    assert.equal(res.bankId, 'easypaisa');
+    assert.equal(res.amount, 2000);
+    assert.equal(res.merchantHint, 'Ali Raza');
+    assert.equal(res.txRef, '987654321');
+  });
+
+  test('Cross-channel dedupe Layer 1: Bank App + SMS + Gmail with same TID collapse to ONE transaction', () => {
+    const t0 = Date.now();
+    const appPush = parser.parseBankNotification(
+      'PKR 1,000 received from MAHA AAMIR IAA* in your UBL A/C *4125 via Raast. Tx ID 7594527494.',
+      { ...baseCtx, packageName: 'app.com.brd', sourceChannel: 'bank_app', title: 'UBL' }
+    );
+    const sms = parser.parseBankNotification(
+      'Dear Customer, PKR 1,000.00 credited to your UBL A/C *4125 from MAHA AAMIR. Ref 7594527494.',
+      { ...baseCtx, packageName: 'com.google.android.apps.messaging', sourceChannel: 'sms', title: '8257' }
+    );
+    const gmail = parser.parseBankNotification(
+      'Credit Alert: PKR 1,000 received in UBL A/C *4125 from MAHA AAMIR. TID: 7594527494.',
+      { ...baseCtx, packageName: 'com.google.android.gm', sourceChannel: 'gmail', title: 'UBL Digital' }
+    );
+    assert.equal(appPush.txRef, '7594527494');
+    assert.equal(sms.txRef, '7594527494');
+    assert.equal(gmail.txRef, '7594527494');
+    assert.equal(
+      dedupe.matchesCrossChannelSignature(
+        { ...appPush, postTime: t0 },
+        { ...sms, postTime: t0 + 5000 }
+      ),
+      'tx_ref'
+    );
+    assert.equal(
+      dedupe.matchesCrossChannelSignature(
+        { ...appPush, postTime: t0 },
+        { ...gmail, postTime: t0 + 35000 }
+      ),
+      'tx_ref'
+    );
+  });
+
+  test('Cross-channel dedupe Layer 2: Bank App + Gmail WITHOUT TID within 10 min collapse cleanly', () => {
+    const t0 = Date.now();
+    const appPush = parser.parseBankNotification(
+      'You spent Rs. 1,450 at Foodpanda.',
+      { ...baseCtx, packageName: 'com.sadapay.app', sourceChannel: 'bank_app', title: 'SadaPay' }
+    );
+    const gmail = parser.parseBankNotification(
+      'Card receipt: PKR 1,450.00 paid at Foodpanda on your SadaPay card.',
+      { ...baseCtx, packageName: 'com.google.android.gm', sourceChannel: 'gmail', title: 'SadaPay' }
+    );
+    assert.equal(
+      dedupe.matchesCrossChannelSignature(
+        { ...appPush, postTime: t0 },
+        { ...gmail, postTime: t0 + 120_000 }
+      ),
+      'cross_channel'
+    );
+  });
+
+  test('Two genuine separate same-amount transactions on SAME channel (no TID) are NOT collapsed', () => {
+    const t0 = Date.now();
+    assert.equal(
+      dedupe.matchesCrossChannelSignature(
+        { txRef: null, bankId: 'sadapay', sourceChannel: 'bank_app', amount: 500, direction: 'expense', postTime: t0 },
+        { txRef: null, bankId: 'sadapay', sourceChannel: 'bank_app', amount: 500, direction: 'expense', postTime: t0 + 180_000 }
+      ),
+      null
+    );
+  });
+
+  test('Cross-channel dedupe respects opposite directions (debit vs credit of same amount NOT collapsed as duplicate)', () => {
+    const t0 = Date.now();
+    assert.equal(
+      dedupe.matchesCrossChannelSignature(
+        { txRef: null, bankId: 'ubl', sourceChannel: 'bank_app', amount: 5000, direction: 'expense', postTime: t0 },
+        { txRef: null, bankId: 'ubl', sourceChannel: 'sms', amount: 5000, direction: 'income', postTime: t0 + 10_000 }
+      ),
+      null
+    );
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.\n`);

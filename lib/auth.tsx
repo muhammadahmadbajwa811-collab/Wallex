@@ -13,9 +13,10 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import { applyClientIdentity, resetClientIdentityMarker } from '@/lib/clientMode';
+import { subscribeConnectivity } from '@/lib/connectivity';
 import {
   isGuest as readGuestFlag,
   loadGuestDisplayName,
@@ -25,7 +26,12 @@ import {
 import { initGuestLedger } from '@/lib/localLedger';
 import { ensureLocalHydrated, requestSync, startBackgroundSync } from '@/lib/offline';
 import { ensureProfile, updateProfile } from '@/lib/profiles';
-import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { authStorage } from '@/lib/secureStore';
+import {
+  getSupabaseSessionStorageKey,
+  isSupabaseConfigured,
+  supabase,
+} from '@/lib/supabase';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -55,6 +61,33 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 /** Deduplicates PKCE/token callback URLs handled simultaneously by WebBrowser, Linking, and callback screen. */
 const inFlightAuthUrls = new Map<string, Promise<Session | null>>();
 const handledAuthUrls = new Set<string>();
+
+/**
+ * Read the persisted Supabase session straight from local authStorage.
+ * When the phone opens offline >1 hour after last use, GoTrue leaves the valid refresh_token
+ * intact in storage even though __loadSession() returns `session: null` due to network error.
+ * Reading the persisted snapshot keeps the user signed in offline until connectivity returns.
+ */
+async function readPersistedSessionSnapshot(): Promise<Session | null> {
+  try {
+    const raw = await authStorage.getItem(getSupabaseSessionStorageKey());
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<Session> & { currentSession?: Partial<Session> };
+    const candidate = parsed?.user?.id ? parsed : parsed?.currentSession;
+    if (
+      candidate &&
+      typeof candidate.access_token === 'string' &&
+      typeof candidate.refresh_token === 'string' &&
+      candidate.user &&
+      typeof candidate.user.id === 'string'
+    ) {
+      return candidate as Session;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export function getAuthRedirectUri() {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -198,7 +231,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [isGuest, setIsGuest] = useState(false);
+
   const authEventSeenRef = useRef(false);
+  const currentUserIdRef = useRef<string | null>(null);
+  const explicitSignOutRef = useRef(false);
+  const offlineFallbackActiveRef = useRef(false);
+  const silentRefreshBusyRef = useRef(false);
+
+  const activateAccountSession = useCallback(async (nextSession: Session, isOfflineFallback = false) => {
+    const nextUid = nextSession.user.id;
+    offlineFallbackActiveRef.current = isOfflineFallback;
+    await setGuestMode(false);
+    setIsGuest(false);
+    setSession(nextSession);
+
+    // Only reset/re-apply identity caches when the actual signed-in user CHANGES —
+    // NEVER on routine hourly TOKEN_REFRESHED events for the same user!
+    if (currentUserIdRef.current !== nextUid) {
+      currentUserIdRef.current = nextUid;
+      applyClientIdentity('account', nextUid);
+    }
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -218,9 +271,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
+    // If cold-start network refresh hangs (e.g. captive portal / slow 4G),
+    // restore the locally persisted session instead of falsely logging the user out!
     const timeout = setTimeout(() => {
-      if (mounted) setLoading(false);
-    }, 12000);
+      void (async () => {
+        if (!mounted) return;
+        const persisted = await readPersistedSessionSnapshot();
+        if (!mounted) return;
+        if (persisted?.user) {
+          await activateAccountSession(persisted, true);
+        }
+        if (mounted) setLoading(false);
+      })();
+    }, 6000);
 
     const { data: subscription } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
@@ -230,18 +293,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (event === 'PASSWORD_RECOVERY') {
           await AsyncStorage.setItem(PASSWORD_RECOVERY_KEY, '1').catch(() => undefined);
         }
+
         if (nextSession?.user) {
-          await setGuestMode(false);
           if (!mounted) return;
-          resetClientIdentityMarker();
-          applyClientIdentity('account', nextSession.user.id);
-          setIsGuest(false);
-          setSession(nextSession);
-        } else {
-          setSession(null);
-          if (!readGuestFlag()) {
-            applyClientIdentity('none');
+          await activateAccountSession(nextSession, false);
+          if (mounted) setLoading(false);
+          return;
+        }
+
+        // nextSession is null: distinguish genuine sign-out from transient offline refresh failure!
+        if (!explicitSignOutRef.current && event !== 'SIGNED_OUT') {
+          const persisted = await readPersistedSessionSnapshot();
+          if (!mounted) return;
+          if (persisted?.user) {
+            await activateAccountSession(persisted, true);
+            if (mounted) setLoading(false);
+            return;
           }
+        }
+
+        // Even on SIGNED_OUT, double-check storage unless user explicitly signed out.
+        if (!explicitSignOutRef.current && event === 'SIGNED_OUT') {
+          const persisted = await readPersistedSessionSnapshot();
+          if (!mounted) return;
+          if (persisted?.user) {
+            await activateAccountSession(persisted, true);
+            if (mounted) setLoading(false);
+            return;
+          }
+        }
+
+        // Genuinely signed out (or no saved session on disk).
+        offlineFallbackActiveRef.current = false;
+        currentUserIdRef.current = null;
+        setSession(null);
+        const { loadGuestFlag } = await import('@/lib/guest');
+        const guestOn = readGuestFlag() || (await loadGuestFlag());
+        if (!mounted) return;
+        if (guestOn) {
+          setIsGuest(true);
+          applyClientIdentity('guest');
+        } else {
+          setIsGuest(false);
+          applyClientIdentity('none');
         }
         setLoading(false);
       })();
@@ -253,22 +347,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!mounted || authEventSeenRef.current) return;
         clearTimeout(timeout);
         if (data.session?.user) {
-          await setGuestMode(false);
-          if (!mounted || authEventSeenRef.current) return;
-          setIsGuest(false);
-          setSession(data.session);
-          applyClientIdentity('account', data.session.user.id);
-        } else {
-          const { loadGuestFlag } = await import('@/lib/guest');
-          const flag = await loadGuestFlag();
-          if (!mounted || authEventSeenRef.current) return;
-          setIsGuest(flag);
-          setSession(null);
-          applyClientIdentity(flag ? 'guest' : 'none');
+          await activateAccountSession(data.session, false);
+          return;
         }
+        // If getSession() returned null because of offline/flaky network while refresh token
+        // is still safely stored on disk, restore it instead of logging the user out!
+        const persisted = await readPersistedSessionSnapshot();
+        if (!mounted || authEventSeenRef.current) return;
+        if (persisted?.user) {
+          await activateAccountSession(persisted, true);
+          return;
+        }
+
+        const { loadGuestFlag } = await import('@/lib/guest');
+        const flag = await loadGuestFlag();
+        if (!mounted || authEventSeenRef.current) return;
+        setIsGuest(flag);
+        setSession(null);
+        currentUserIdRef.current = null;
+        applyClientIdentity(flag ? 'guest' : 'none');
       } catch {
-        if (!mounted) return;
+        if (!mounted || authEventSeenRef.current) return;
         clearTimeout(timeout);
+        const persisted = await readPersistedSessionSnapshot();
+        if (!mounted || authEventSeenRef.current) return;
+        if (persisted?.user) {
+          await activateAccountSession(persisted, true);
+        }
       } finally {
         if (mounted) setLoading(false);
       }
@@ -279,7 +384,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       clearTimeout(timeout);
       subscription.subscription.unsubscribe();
     };
-  }, []);
+  }, [activateAccountSession]);
+
+  // Whenever connectivity returns or app foregrounds while using an offline-cached session,
+  // silently refresh the access token so cloud sync resumes seamlessly without ever logging out.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !session?.user?.id || isGuest) return;
+
+    const trySilentRefresh = async () => {
+      if (silentRefreshBusyRef.current) return;
+      const expMs = session.expires_at ? session.expires_at * 1000 : 0;
+      const needsRefresh = offlineFallbackActiveRef.current || (expMs > 0 && expMs - Date.now() < 5 * 60 * 1000);
+      if (!needsRefresh) return;
+      silentRefreshBusyRef.current = true;
+      try {
+        const { data } = await supabase.auth.refreshSession();
+        if (data.session?.user) {
+          offlineFallbackActiveRef.current = false;
+          setSession(data.session);
+        }
+      } catch {
+        // Still offline — stay signed in with cached session.
+      } finally {
+        silentRefreshBusyRef.current = false;
+      }
+    };
+
+    const unsubConn = subscribeConnectivity((online) => {
+      if (online) void trySilentRefresh();
+    });
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void trySilentRefresh();
+    });
+    return () => {
+      unsubConn();
+      appSub.remove();
+    };
+  }, [session?.user?.id, session?.expires_at, isGuest]);
 
   useEffect(() => {
     if (session?.user.id && !isGuest) {
@@ -292,10 +433,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       applyClientIdentity('guest');
       return;
     }
-    if (!session && !isGuest) {
+    if (!session && !isGuest && !loading) {
       applyClientIdentity('none');
     }
-  }, [session?.user.id, isGuest]);
+  }, [session?.user.id, isGuest, loading]);
 
   // Complete OAuth / magic-link / email-confirm / recovery when opened via deep link.
   useEffect(() => {
@@ -318,27 +459,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const enterGuestMode = useCallback(async () => {
-    if (session) {
-      try {
-        const { cancelAllLocalNotifications } = await import('@/lib/notifications');
-        await cancelAllLocalNotifications();
-      } catch {
-        // guest can still continue
+    explicitSignOutRef.current = true;
+    try {
+      if (session) {
+        try {
+          const { cancelAllLocalNotifications } = await import('@/lib/notifications');
+          await cancelAllLocalNotifications();
+        } catch {
+          // guest can still continue
+        }
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+        setSession(null);
+        currentUserIdRef.current = null;
       }
-      await supabase.auth.signOut();
-      setSession(null);
+      await setGuestMode(true);
+      resetClientIdentityMarker();
+      applyClientIdentity('guest');
+      setIsGuest(true);
+      await initGuestLedger();
+      await loadGuestDisplayName();
+    } finally {
+      explicitSignOutRef.current = false;
     }
-    await setGuestMode(true);
-    resetClientIdentityMarker();
-    applyClientIdentity('guest');
-    setIsGuest(true);
-    await initGuestLedger();
-    await loadGuestDisplayName();
   }, [session]);
 
   const leaveGuestMode = useCallback(async () => {
     await setGuestMode(false);
     setIsGuest(false);
+    currentUserIdRef.current = null;
     resetClientIdentityMarker();
     applyClientIdentity('none');
   }, []);
@@ -377,7 +525,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     if (error) return { error: friendlyAuthError(error.message), needsEmailConfirmation: false };
 
-    // Supabase returns a fake user with empty identities array when email already exists.
     if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
       return {
         error: 'An account with this email already exists. Log in instead.',
@@ -501,19 +648,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    await AsyncStorage.removeItem(PASSWORD_RECOVERY_KEY).catch(() => undefined);
-    if (isGuest && !session) {
-      await leaveGuestMode();
-      return;
+    explicitSignOutRef.current = true;
+    try {
+      await AsyncStorage.removeItem(PASSWORD_RECOVERY_KEY).catch(() => undefined);
+      if (isGuest && !session) {
+        await leaveGuestMode();
+        return;
+      }
+      await setGuestMode(false);
+      offlineFallbackActiveRef.current = false;
+      currentUserIdRef.current = null;
+      setIsGuest(false);
+      setSession(null);
+      resetClientIdentityMarker();
+      applyClientIdentity('none');
+      await supabase.auth.signOut().catch(() => undefined);
+      const { cancelAllLocalNotifications } = await import('@/lib/notifications');
+      await cancelAllLocalNotifications().catch(() => undefined);
+    } finally {
+      explicitSignOutRef.current = false;
     }
-    await setGuestMode(false);
-    setIsGuest(false);
-    setSession(null);
-    resetClientIdentityMarker();
-    applyClientIdentity('none');
-    await supabase.auth.signOut().catch(() => undefined);
-    const { cancelAllLocalNotifications } = await import('@/lib/notifications');
-    await cancelAllLocalNotifications().catch(() => undefined);
   }, [isGuest, session, leaveGuestMode]);
 
   const value = useMemo(

@@ -2,7 +2,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Link, useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { GoogleAuthButton } from '@/components/GoogleAuthButton';
@@ -77,12 +77,27 @@ export default function SignupScreen() {
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
       <KeyboardScreen contentContainerStyle={styles.content}>
         <LinearGradient
-          colors={[colors.gradientFrom, colors.accent]}
+          colors={['#FF6842', '#FF3B2F']}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
           style={styles.hero}>
-          <Text style={styles.heroTitle}>{t('auth.signup.heroTitle')}</Text>
-          <Text style={styles.heroSub}>{t('auth.signup.heroSub')}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+            <Image
+              source={require('../../assets/images/icon.png')}
+              style={{
+                width: 48,
+                height: 48,
+                borderRadius: 14,
+                borderWidth: 1.5,
+                borderColor: 'rgba(255,255,255,0.45)',
+              }}
+              resizeMode="cover"
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.heroTitle}>{t('auth.signup.heroTitle')}</Text>
+              <Text style={styles.heroSub}>{t('auth.signup.heroSub')}</Text>
+            </View>
+          </View>
         </LinearGradient>
 
         <View style={styles.form}>

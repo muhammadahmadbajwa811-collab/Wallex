@@ -224,7 +224,7 @@ export default function TransactionCaptureScreen() {
     try {
       const merged = await setCapturePrefs(next, user.id);
       setPrefs(merged);
-      if (next.enabled) {
+      if (next.enabled || next.captureSms || next.captureGmail) {
         await refreshAndScanCapture(user.id).catch(() => 0);
         await refresh();
       }
@@ -409,7 +409,13 @@ export default function TransactionCaptureScreen() {
           dot: colors.success,
           title: 'Listener live & connected',
           sub: prefs?.enabled
-            ? 'Listening for linked bank notifications.'
+            ? `Listening live for ${[
+                'bank apps',
+                prefs.captureSms ? 'SMS' : null,
+                prefs.captureGmail ? 'Gmail' : null,
+              ]
+                .filter(Boolean)
+                .join(', ')}.`
             : 'Access is granted. Turn on Enable capture below.',
         }
       : {
@@ -575,6 +581,50 @@ export default function TransactionCaptureScreen() {
             <Switch
               value={Boolean(prefs?.enabled)}
               onValueChange={(v) => void patchPrefs({ enabled: v })}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor="#fff"
+            />
+          </View>
+        </Card>
+
+        {/* Optional SMS & Gmail Notification Sources */}
+        <Text style={[styles.section, { color: colors.text }]}>Extra alert sources</Text>
+        <Card style={styles.card}>
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, paddingRight: 12 }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>
+                Detect SMS bank notifications
+              </Text>
+              <Text style={{ color: colors.textMuted, marginTop: 4, fontSize: 12, lineHeight: 17 }}>
+                Reads bank alert notifications from your Messages app (no SMS permission needed).
+                Personal chats are ignored, and duplicates with bank apps are automatically merged.
+              </Text>
+            </View>
+            <Switch
+              value={Boolean(prefs?.captureSms)}
+              disabled={!prefs?.enabled}
+              onValueChange={(v) => void patchPrefs({ captureSms: v })}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor="#fff"
+            />
+          </View>
+
+          <View style={[styles.divider, { backgroundColor: colors.border }]} />
+
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, paddingRight: 12 }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>
+                Detect Gmail bank notifications
+              </Text>
+              <Text style={{ color: colors.textMuted, marginTop: 4, fontSize: 12, lineHeight: 17 }}>
+                Reads bank transaction alerts from Gmail notifications. Personal emails are ignored,
+                and transactions already captured via your bank app or SMS are never double-counted.
+              </Text>
+            </View>
+            <Switch
+              value={Boolean(prefs?.captureGmail)}
+              disabled={!prefs?.enabled}
+              onValueChange={(v) => void patchPrefs({ captureGmail: v })}
               trackColor={{ false: colors.border, true: colors.primary }}
               thumbColor="#fff"
             />

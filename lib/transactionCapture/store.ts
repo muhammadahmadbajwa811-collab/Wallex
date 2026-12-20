@@ -2,7 +2,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { isGuest, isGuestUserId } from '@/lib/guest';
 import { getSessionCacheUser } from '@/lib/sessionCache';
-import type { CaptureDiagnosticEvent, CaptureQueueItem } from './types';
+import { matchesCrossChannelSignature } from './dedupe';
+import type {
+  CaptureDiagnosticEvent,
+  CaptureQueueItem,
+  CaptureSourceChannel,
+  ParsedDirection,
+} from './types';
 
 export type { CaptureDiagnosticEvent, CaptureQueueItem };
 
@@ -10,8 +16,8 @@ const QUEUE_BASE = 'wallex_capture_queue_v2';
 const LEGACY_QUEUE_BASE = 'tx_capture_queue_v1';
 const DIAG_BASE = 'wallex_capture_diag_v2';
 const MAX_QUEUE = 200;
-const MAX_DIAG = 30;
-const SELF_TRANSFER_WINDOW_MS = 3 * 60 * 1000;
+const MAX_DIAG = 40;
+const SELF_TRANSFER_WINDOW_MS = 4 * 60 * 1000;
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -92,6 +98,7 @@ async function readQueueFromDisk(owner: string): Promise<CaptureQueueItem[]> {
                     : Date.now(),
               createdAt: r.createdAt || new Date().toISOString(),
               packageName: r.packageName || '',
+              sourceChannel: r.sourceChannel ?? 'bank_app',
               title: r.title || '',
               body: r.body || '',
               parsed: {
@@ -227,8 +234,43 @@ export async function updateCaptureItem(
 }
 
 /**
+ * Find an existing queue item representing the EXACT SAME transaction that already arrived
+ * via another channel (Bank App vs SMS vs Gmail) or with the exact same bank reference / TID.
+ */
+export async function findCrossChannelDuplicate(
+  candidate: {
+    id: string;
+    txRef?: string | null;
+    bankId: string | null;
+    sourceChannel: CaptureSourceChannel;
+    amount: number | null;
+    direction: ParsedDirection;
+    postTime: number;
+  },
+  explicitUserId?: string | null
+): Promise<{ item: CaptureQueueItem; reason: 'tx_ref' | 'cross_channel' } | null> {
+  const all = await hydrateQueue(explicitUserId);
+  for (const row of all) {
+    if (row.id === candidate.id) continue;
+    if (row.status === 'dismissed') continue;
+    const hit = matchesCrossChannelSignature(candidate, {
+      txRef: row.parsed.txRef,
+      bankId: row.parsed.bankId,
+      sourceChannel: row.sourceChannel ?? row.parsed.sourceChannel ?? 'bank_app',
+      amount: row.parsed.amount,
+      direction: row.parsed.direction,
+      postTime: row.postTime,
+    });
+    if (hit) {
+      return { item: row, reason: hit };
+    }
+  }
+  return null;
+}
+
+/**
  * Look for an opposite-direction capture from a different bank for the exact same amount
- * within ±3 minutes — strong signal of a self-transfer between two of the user's own accounts.
+ * within ±4 minutes — works even across different channels (e.g. Bank App + SMS/Gmail).
  */
 export async function findOppositeBankMatch(
   candidate: {
@@ -253,11 +295,10 @@ export async function findOppositeBankMatch(
     if (row.parsed.amount == null || Math.abs(row.parsed.amount - candidate.amount) > 0.01) {
       continue;
     }
-    if (candidate.bankId && row.parsed.bankId && candidate.bankId === row.parsed.bankId) {
-      continue;
-    }
-    if (
-      !candidate.bankId &&
+    // Must be two DIFFERENT banks (or distinct packages when bankId is unknown).
+    if (candidate.bankId && row.parsed.bankId) {
+      if (candidate.bankId === row.parsed.bankId) continue;
+    } else if (
       candidate.packageName &&
       row.packageName &&
       candidate.packageName.toLowerCase() === row.packageName.toLowerCase()

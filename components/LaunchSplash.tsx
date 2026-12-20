@@ -28,20 +28,24 @@ type Props = {
 /**
  * Cold-start animated splash:
  * Solid Wallex orange (#FF5B3D) screen with crisp white designer tick drawing left → right once.
+ * Waits for native splash hand-off + tick decode before starting the sweep so App Lock / Keystore
+ * never causes the animation to skip or vanish.
  */
 export function LaunchSplash({ onDone }: Props) {
   const { loading: authLoading } = useAuth();
-  // Start at 0 so the full tick NEVER flashes before the drawing sweep begins.
   const reveal = useSharedValue(0);
   const fade = useSharedValue(1);
+  const [imageReady, setImageReady] = useState(false);
+  const [nativeHidden, setNativeHidden] = useState(false);
   const [drawn, setDrawn] = useState(false);
+  const startedRef = useRef(false);
+  const dismissedRef = useRef(false);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
-  const dismissed = useRef(false);
 
   const finish = useCallback(() => {
-    if (dismissed.current) return;
-    dismissed.current = true;
+    if (dismissedRef.current) return;
+    dismissedRef.current = true;
     onDoneRef.current();
   }, []);
 
@@ -49,6 +53,7 @@ export function LaunchSplash({ onDone }: Props) {
     setDrawn(true);
   }, []);
 
+  // Hide the native splash first, then allow the tick sweep to begin on the very next paint.
   useEffect(() => {
     markLaunchSplashPlayed();
     applySystemStatusBarStyle('light', false);
@@ -57,17 +62,38 @@ export function LaunchSplash({ onDone }: Props) {
     } catch {
       // Options unavailable in some environments.
     }
+    let alive = true;
     requestAnimationFrame(() => {
-      SplashScreen.hideAsync().catch(() => undefined);
+      void SplashScreen.hideAsync()
+        .catch(() => undefined)
+        .finally(() => {
+          if (alive) setNativeHidden(true);
+        });
     });
-    reveal.value = withTiming(
-      1,
-      { duration: DRAW_MS, easing: Easing.inOut(Easing.cubic) },
-      (finished) => {
-        if (finished) runOnJS(markDrawn)();
-      }
-    );
-  }, [markDrawn, reveal]);
+    // Fallback in case onLoad takes longer or is skipped on fast memory cache hit.
+    const imgFallback = setTimeout(() => {
+      if (alive) setImageReady(true);
+    }, 120);
+    return () => {
+      alive = false;
+      clearTimeout(imgFallback);
+    };
+  }, []);
+
+  // Start the left → right white tick draw ONLY after native splash is gone and image decoded.
+  useEffect(() => {
+    if (!nativeHidden || !imageReady || startedRef.current) return;
+    startedRef.current = true;
+    requestAnimationFrame(() => {
+      reveal.value = withTiming(
+        1,
+        { duration: DRAW_MS, easing: Easing.inOut(Easing.cubic) },
+        (finished) => {
+          if (finished) runOnJS(markDrawn)();
+        }
+      );
+    });
+  }, [nativeHidden, imageReady, markDrawn, reveal]);
 
   useEffect(() => {
     if (authLoading || !drawn) return;
@@ -83,7 +109,7 @@ export function LaunchSplash({ onDone }: Props) {
     return () => clearTimeout(hold);
   }, [authLoading, drawn, fade, finish]);
 
-  // Hard failsafe: guarantee splash always dismisses even if reduced-motion or animation stalls.
+  // Hard failsafe: guarantee splash always dismisses even if reduced-motion stalls animations.
   useEffect(() => {
     const bail = setTimeout(() => {
       finish();
@@ -112,6 +138,8 @@ export function LaunchSplash({ onDone }: Props) {
             style={styles.tick}
             resizeMode="contain"
             tintColor="#FFFFFF"
+            onLoad={() => setImageReady(true)}
+            onError={() => setImageReady(true)}
           />
         </Animated.View>
       </View>
@@ -129,8 +157,8 @@ const styles = StyleSheet.create({
     backgroundColor: SPLASH_BG,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 100,
-    elevation: 100,
+    zIndex: 9999,
+    elevation: 9999,
   },
   stage: {
     width: TICK_WIDTH,

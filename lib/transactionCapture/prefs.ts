@@ -1,6 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { ALL_KNOWN_BANK_PACKAGES, CAPTURE_BANKS } from '@/constants/bankPackages';
+import {
+  ALL_KNOWN_BANK_PACKAGES,
+  CAPTURE_BANKS,
+  GMAIL_APP_PACKAGES,
+  SMS_APP_PACKAGES,
+} from '@/constants/bankPackages';
 import {
   ALWAYS_BLOCKED_KEYWORDS,
   DEFAULT_ATM_KEYWORDS,
@@ -45,12 +50,15 @@ const DEFAULT_PREFS: CapturePrefs = {
   linkedBankIds: [],
   bankAccountMap: {},
   customPackages: [],
+  captureSms: false,
+  captureGmail: false,
 };
 
 let prefsCache: { owner: string; value: CapturePrefs } | null = null;
 let overridesCache: { owner: string; value: KeywordOverrides } | null = null;
 let blockedUserCache: { owner: string; value: string[] } | null = null;
 let parseBundleCache: { owner: string; value: CaptureParseBundle } | null = null;
+let nativeSyncChain: Promise<void> = Promise.resolve();
 
 function resolveOwner(explicitUserId?: string | null): string | null {
   if (explicitUserId) {
@@ -134,18 +142,38 @@ export function resolveAllowedPackages(prefs: CapturePrefs): string[] {
   return Array.from(new Set([...bankPkgs, ...customPkgs]));
 }
 
-/** Push the current user's capture config to the native Kotlin listener store. */
-export async function syncNativeCaptureConfig(explicitUserId?: string | null): Promise<void> {
-  const mod = getBankCaptureModule();
-  if (!mod?.syncCaptureConfig) return;
-  const owner = resolveOwner(explicitUserId);
-  if (!owner) {
-    await mod.syncCaptureConfig(false, []);
-    return;
-  }
-  const prefs = await getCapturePrefs(owner);
-  const allowed = prefs.enabled ? resolveAllowedPackages(prefs) : [];
-  await mod.syncCaptureConfig(prefs.enabled, allowed);
+/**
+ * Push the current user's capture config (banks + SMS + Gmail) to the native Kotlin listener store.
+ * Strictly serialized so an older call can never overwrite a newer user toggle!
+ */
+export function syncNativeCaptureConfig(explicitUserId?: string | null): Promise<void> {
+  const run = nativeSyncChain.then(async () => {
+    const mod = getBankCaptureModule();
+    if (!mod?.syncCaptureConfig) return;
+    const owner = resolveOwner(explicitUserId);
+    if (!owner) {
+      await mod.syncCaptureConfig(false, [], {
+        captureSms: false,
+        captureGmail: false,
+        smsPackages: SMS_APP_PACKAGES,
+        gmailPackages: GMAIL_APP_PACKAGES,
+      });
+      return;
+    }
+    const prefs = await getCapturePrefs(owner);
+    const allowed = prefs.enabled ? resolveAllowedPackages(prefs) : [];
+    await mod.syncCaptureConfig(prefs.enabled, allowed, {
+      captureSms: Boolean(prefs.enabled && prefs.captureSms),
+      captureGmail: Boolean(prefs.enabled && prefs.captureGmail),
+      smsPackages: SMS_APP_PACKAGES,
+      gmailPackages: GMAIL_APP_PACKAGES,
+    });
+  });
+  nativeSyncChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
 }
 
 export async function getCapturePrefs(explicitUserId?: string | null): Promise<CapturePrefs> {
@@ -194,6 +222,8 @@ export async function getCapturePrefs(explicitUserId?: string | null): Promise<C
       linkedBankIds,
       bankAccountMap,
       customPackages: normalizeCustomPackages(parsed.customPackages),
+      captureSms: Boolean(parsed.captureSms),
+      captureGmail: Boolean(parsed.captureGmail),
     };
     prefsCache = { owner, value };
     return value;
@@ -232,6 +262,8 @@ export async function setCapturePrefs(
       next.customPackages !== undefined
         ? normalizeCustomPackages(next.customPackages)
         : [...cur.customPackages],
+    captureSms: next.captureSms ?? cur.captureSms,
+    captureGmail: next.captureGmail ?? cur.captureGmail,
   };
   if (owner) {
     await AsyncStorage.setItem(scoped(PREFS_BASE, owner), JSON.stringify(merged));
@@ -606,6 +638,11 @@ export async function resetCaptureKeywordData(explicitUserId?: string | null): P
   invalidateCaptureCaches();
   const mod = getBankCaptureModule();
   if (mod?.syncCaptureConfig) {
-    await mod.syncCaptureConfig(false, []);
+    await mod.syncCaptureConfig(false, [], {
+      captureSms: false,
+      captureGmail: false,
+      smsPackages: SMS_APP_PACKAGES,
+      gmailPackages: GMAIL_APP_PACKAGES,
+    });
   }
 }

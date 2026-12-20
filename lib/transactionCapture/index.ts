@@ -3,12 +3,17 @@ import { AppState, Platform } from 'react-native';
 import {
   ALL_KNOWN_BANK_PACKAGES,
   findCaptureBankByPackage,
+  GMAIL_APP_PACKAGES,
+  isGmailPackage,
+  isSmsPackage,
+  SMS_APP_PACKAGES,
 } from '@/constants/bankPackages';
 import { listAccounts } from '@/lib/accounts';
-import { deleteExpense } from '@/lib/expenses';
+import { deleteExpense, listExpenses } from '@/lib/expenses';
 import { isGuestUserId } from '@/lib/guest';
 import {
   getBankCaptureModule,
+  type CaptureSourceChannel,
   type DeviceHints,
   type ListenerHealth,
   type NativePostedNotification,
@@ -21,6 +26,7 @@ import {
   invalidateCaptureSeenMemory,
   isCaptureSeen,
   markCaptureSeen,
+  normalizeCanonicalDirection,
 } from './dedupe';
 import { parseBankNotification } from './parser';
 import {
@@ -32,6 +38,7 @@ import {
 } from './prefs';
 import {
   appendCaptureDiagnostic,
+  findCrossChannelDuplicate,
   findOppositeBankMatch,
   invalidateCaptureQueueMemory,
   updateCaptureItem,
@@ -39,9 +46,9 @@ import {
 } from './store';
 import type { CaptureQueueItem } from './types';
 
-export type { DeviceHints, ListenerHealth, NativePostedNotification };
+export type { CaptureSourceChannel, DeviceHints, ListenerHealth, NativePostedNotification };
 
-/** Strict FIFO serialization so bursts of simultaneous bank alerts never race. */
+/** Strict FIFO serialization so bursts of simultaneous Bank App + SMS + Gmail alerts never race. */
 let processChain: Promise<void> = Promise.resolve();
 
 function serialize<T>(fn: () => Promise<T>): Promise<T> {
@@ -51,6 +58,24 @@ function serialize<T>(fn: () => Promise<T>): Promise<T> {
     () => undefined
   );
   return run;
+}
+
+function resolveChannelForEvent(
+  event: NativePostedNotification,
+  pkg: string
+): CaptureSourceChannel {
+  if (event.sourceChannel === 'sms' || event.sourceChannel === 'gmail' || event.sourceChannel === 'bank_app') {
+    return event.sourceChannel;
+  }
+  if (isGmailPackage(pkg)) return 'gmail';
+  if (isSmsPackage(pkg)) return 'sms';
+  return 'bank_app';
+}
+
+function channelDisplayName(channel: CaptureSourceChannel): string {
+  if (channel === 'sms') return 'SMS';
+  if (channel === 'gmail') return 'Gmail';
+  return 'Bank app';
 }
 
 async function notifyUnlinkedBankIfNeeded(params: {
@@ -79,6 +104,40 @@ async function notifyUnlinkedBankIfNeeded(params: {
   }
 }
 
+/**
+ * Layer 3 backup guard: checks if an identical captured transaction was ALREADY saved
+ * into the user's ledger within ±10 minutes (e.g. Bank App was confirmed before delayed Gmail arrived).
+ */
+async function hasMatchingRecentLedgerTransaction(opts: {
+  accountId: string | null;
+  amount: number;
+  direction: 'expense' | 'income' | 'atm' | 'transfer' | 'unknown';
+  postTime: number;
+  sourceChannel: CaptureSourceChannel;
+}): Promise<boolean> {
+  if (opts.sourceChannel === 'bank_app') return false; // Only cross-channel delayed alerts (SMS/Gmail) need ledger check
+  if (!opts.accountId) return false;
+  const wantDir = normalizeCanonicalDirection(opts.direction);
+  if (wantDir === 'other') return false;
+  const wantType = wantDir === 'in' ? 'income' : 'expense';
+  try {
+    const recent = await listExpenses(25);
+    const windowMs = 10 * 60 * 1000;
+    for (const tx of recent) {
+      if (tx.account_id !== opts.accountId) continue;
+      if (tx.type !== wantType) continue;
+      if (Math.abs(Number(tx.amount) - opts.amount) > 0.01) continue;
+      const txMs = tx.created_at ? Date.parse(tx.created_at) : 0;
+      if (txMs > 0 && Math.abs(txMs - opts.postTime) <= windowMs) {
+        return true;
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  return false;
+}
+
 async function handleSingleNotification(
   event: NativePostedNotification,
   userId: string,
@@ -92,19 +151,30 @@ async function handleSingleNotification(
   }
 
   const bundle = await getCaptureParseBundle(userId);
-  // ACK & drop notifications that arrive while capture is turned off so native spill doesn't grow stale.
   if (!opts?.bypassEnabledCheck && !bundle.prefs.enabled) {
     return { ack: true };
   }
 
   const pkg = (event.packageName || '').trim().toLowerCase();
-  const bank = findCaptureBankByPackage(pkg);
-  const customPkg = bundle.prefs.customPackages.find((c) => c.packageName === pkg);
+  const sourceChannel = resolveChannelForEvent(event, pkg);
+  const bank = sourceChannel === 'bank_app' ? findCaptureBankByPackage(pkg) : undefined;
+  const customPkg =
+    sourceChannel === 'bank_app'
+      ? bundle.prefs.customPackages.find((c) => c.packageName === pkg)
+      : undefined;
 
-  if (!bank && !customPkg) {
+  if (sourceChannel === 'sms' && !opts?.bypassEnabledCheck && !bundle.prefs.captureSms) {
+    return { ack: true };
+  }
+  if (sourceChannel === 'gmail' && !opts?.bypassEnabledCheck && !bundle.prefs.captureGmail) {
+    return { ack: true };
+  }
+
+  if (sourceChannel === 'bank_app' && !bank && !customPkg) {
     await appendCaptureDiagnostic(
       {
         packageName: pkg,
+        sourceChannel,
         bankLabel: null,
         title: event.title || pkg,
         preview: (event.text || '').slice(0, 90),
@@ -117,6 +187,7 @@ async function handleSingleNotification(
   }
 
   if (
+    sourceChannel === 'bank_app' &&
     bank &&
     !customPkg &&
     !isListeningToAllBuiltInBanks(bundle.prefs) &&
@@ -125,6 +196,7 @@ async function handleSingleNotification(
     await appendCaptureDiagnostic(
       {
         packageName: pkg,
+        sourceChannel,
         bankLabel: bank.label,
         title: event.title || bank.label,
         preview: (event.text || '').slice(0, 90),
@@ -145,6 +217,7 @@ async function handleSingleNotification(
     atmKeywords: bundle.atmKeywords,
     blockedKeywords: bundle.blockedKeywords,
     packageName: pkg,
+    sourceChannel,
     title: event.title,
     customBankLabel: customPkg?.label ?? null,
   });
@@ -153,11 +226,34 @@ async function handleSingleNotification(
     await appendCaptureDiagnostic(
       {
         packageName: pkg,
+        sourceChannel,
         bankLabel: parsed.bankLabel,
         title: event.title || parsed.bankLabel || pkg,
         preview: (event.text || '').slice(0, 90),
         outcome: 'blocked',
-        detail: `Blocked by "${parsed.blockReason ?? 'keyword'}"`,
+        detail: `Blocked by "${parsed.blockReason ?? 'keyword'}" (${channelDisplayName(sourceChannel)})`,
+      },
+      userId
+    );
+    return { ack: true };
+  }
+
+  // Respect unchecked banks for SMS/Gmail too if the user explicitly narrowed built-in banks.
+  if (
+    (sourceChannel === 'sms' || sourceChannel === 'gmail') &&
+    parsed.bankId &&
+    !isListeningToAllBuiltInBanks(bundle.prefs) &&
+    !bundle.prefs.linkedBankIds.includes(parsed.bankId)
+  ) {
+    await appendCaptureDiagnostic(
+      {
+        packageName: pkg,
+        sourceChannel,
+        bankLabel: parsed.bankLabel,
+        title: event.title || parsed.bankLabel || pkg,
+        preview: (event.text || '').slice(0, 90),
+        outcome: 'ignored',
+        detail: `${parsed.bankLabel} is unchecked in Linked apps (${channelDisplayName(sourceChannel)})`,
       },
       userId
     );
@@ -169,6 +265,7 @@ async function handleSingleNotification(
     await appendCaptureDiagnostic(
       {
         packageName: pkg,
+        sourceChannel,
         bankLabel: parsed.bankLabel,
         title: event.title || parsed.bankLabel || pkg,
         preview: (event.text || '').slice(0, 90),
@@ -176,7 +273,7 @@ async function handleSingleNotification(
         detail:
           parsed.reportedBalance != null
             ? `Balance-only alert (${parsed.reportedBalance}) — not a transaction`
-            : 'No transaction amount detected (promotional or informational alert)',
+            : `Ignored non-transaction ${channelDisplayName(sourceChannel)} alert`,
       },
       userId
     );
@@ -193,26 +290,115 @@ async function handleSingleNotification(
   };
   const fingerprint = computeCaptureFingerprint(fpInput);
   const adjacentFp = computeAdjacentCaptureFingerprint(fpInput);
+  const itemId = `cap_${fingerprint.slice(3)}`;
 
-  if (
-    await isCaptureSeen(userId, fingerprint, event.sbnKey, {
-      adjacentFp,
-      amount: parsed.amount,
-      direction: parsed.direction,
-    })
-  ) {
+  // ── Layer 1 & 2 (Persistent Seen Log): Exact txRef / Fingerprint / Cross-channel collapse ──
+  const seenCheck = await isCaptureSeen(userId, fingerprint, event.sbnKey, {
+    adjacentFp,
+    amount: parsed.amount,
+    direction: parsed.direction,
+    txRef: parsed.txRef,
+    bankId: parsed.bankId,
+    sourceChannel,
+    postTime,
+  });
+  if (seenCheck.seen) {
     await appendCaptureDiagnostic(
       {
         packageName: pkg,
+        sourceChannel,
         bankLabel: parsed.bankLabel,
         title: event.title || parsed.bankLabel || pkg,
         preview: (event.text || '').slice(0, 90),
         outcome: 'duplicate',
-        detail: 'Duplicate notification skipped',
+        detail:
+          seenCheck.reason === 'tx_ref'
+            ? `Same transaction ref (${parsed.txRef}) already captured via another channel`
+            : seenCheck.reason === 'cross_channel'
+              ? `Duplicate ${channelDisplayName(sourceChannel)} alert skipped (already captured via another channel)`
+              : 'Duplicate notification skipped',
       },
       userId
     );
     return { ack: true };
+  }
+
+  // ── Layer 1 & 2 (Live Queue Cross-Channel Dedupe + Smart Enrichment) ──
+  const crossDup = await findCrossChannelDuplicate(
+    {
+      id: itemId,
+      txRef: parsed.txRef,
+      bankId: parsed.bankId,
+      sourceChannel,
+      amount: parsed.amount,
+      direction: parsed.direction,
+      postTime,
+    },
+    userId
+  );
+  if (crossDup) {
+    const existing = crossDup.item;
+    let enriched: CaptureQueueItem = existing;
+    // If existing item is still pending and this second channel (e.g. SMS or Gmail) carries
+    // a richer sender/receiver name, counterparty bank, fee, or txRef, enrich in place!
+    if (existing.status === 'pending') {
+      const betterName = !existing.parsed.merchantHint && parsed.merchantHint ? parsed.merchantHint : existing.parsed.merchantHint;
+      const betterBank = !existing.parsed.counterpartyBank && parsed.counterpartyBank ? parsed.counterpartyBank : existing.parsed.counterpartyBank;
+      const betterFee = existing.parsed.feeAmount == null && parsed.feeAmount != null ? parsed.feeAmount : existing.parsed.feeAmount;
+      const betterRef = !existing.parsed.txRef && parsed.txRef ? parsed.txRef : existing.parsed.txRef;
+      const betterBankId = !existing.parsed.bankId && parsed.bankId ? parsed.bankId : existing.parsed.bankId;
+      const betterBankLabel = !existing.parsed.bankLabel && parsed.bankLabel ? parsed.bankLabel : existing.parsed.bankLabel;
+
+      const changed =
+        betterName !== existing.parsed.merchantHint ||
+        betterBank !== existing.parsed.counterpartyBank ||
+        betterFee !== existing.parsed.feeAmount ||
+        betterRef !== existing.parsed.txRef ||
+        betterBankId !== existing.parsed.bankId;
+
+      if (changed) {
+        enriched =
+          (await updateCaptureItem(
+            existing.id,
+            {
+              parsed: {
+                ...existing.parsed,
+                merchantHint: betterName,
+                counterpartyBank: betterBank,
+                feeAmount: betterFee,
+                txRef: betterRef,
+                bankId: betterBankId,
+                bankLabel: betterBankLabel,
+              },
+            },
+            userId
+          )) ?? existing;
+      }
+    }
+
+    await markCaptureSeen(userId, fingerprint, event.sbnKey, {
+      amount: parsed.amount,
+      direction: parsed.direction,
+      txRef: parsed.txRef ?? existing.parsed.txRef,
+      bankId: parsed.bankId ?? existing.parsed.bankId,
+      sourceChannel,
+      postTime,
+    });
+    await appendCaptureDiagnostic(
+      {
+        packageName: pkg,
+        sourceChannel,
+        bankLabel: parsed.bankLabel ?? existing.parsed.bankLabel,
+        title: event.title || parsed.bankLabel || pkg,
+        preview: (event.text || '').slice(0, 90),
+        outcome: 'duplicate',
+        detail: `Merged duplicate ${channelDisplayName(sourceChannel)} alert with existing ${channelDisplayName(
+          existing.sourceChannel ?? 'bank_app'
+        )} entry (no double count)`,
+      },
+      userId
+    );
+    return { ack: true, item: enriched };
   }
 
   let accounts = await listAccounts(true).catch(() => []);
@@ -226,7 +412,40 @@ async function handleSingleNotification(
     allowFallback: false,
   });
 
-  const itemId = `cap_${fingerprint.slice(3)}`;
+  // ── Layer 3: Recent ledger check for delayed cross-channel SMS/Gmail alerts ──
+  if (
+    await hasMatchingRecentLedgerTransaction({
+      accountId: matchedAccount?.id ?? null,
+      amount: parsed.amount,
+      direction: parsed.direction,
+      postTime,
+      sourceChannel,
+    })
+  ) {
+    await markCaptureSeen(userId, fingerprint, event.sbnKey, {
+      amount: parsed.amount,
+      direction: parsed.direction,
+      txRef: parsed.txRef,
+      bankId: parsed.bankId,
+      sourceChannel,
+      postTime,
+    });
+    await appendCaptureDiagnostic(
+      {
+        packageName: pkg,
+        sourceChannel,
+        bankLabel: parsed.bankLabel,
+        title: event.title || parsed.bankLabel || pkg,
+        preview: (event.text || '').slice(0, 90),
+        outcome: 'duplicate',
+        detail: `Skipped ${channelDisplayName(sourceChannel)} alert — matching transaction already recorded in ledger`,
+      },
+      userId
+    );
+    return { ack: true };
+  }
+
+  // ── Layer 4: Symmetric Self-Transfer Pairing Across All Channels ──
   const opposite = await findOppositeBankMatch(
     {
       amount: parsed.amount,
@@ -239,10 +458,8 @@ async function handleSingleNotification(
     userId
   );
 
-  // Self-transfer canonicalization: always keep the SENDING leg as ONE Transfer, never both alerts!
   if (opposite) {
     if (parsed.direction === 'income' && opposite.parsed.direction === 'expense') {
-      // Sending leg already exists -> dismiss this receiving leg and upgrade the sending leg to Transfer.
       const toAcctId =
         matchedAccount && matchedAccount.id !== opposite.suggestedAccountId
           ? matchedAccount.id
@@ -251,6 +468,10 @@ async function handleSingleNotification(
       await markCaptureSeen(userId, fingerprint, event.sbnKey, {
         amount: parsed.amount,
         direction: parsed.direction,
+        txRef: parsed.txRef,
+        bankId: parsed.bankId,
+        sourceChannel,
+        postTime,
       });
 
       let upgradedSending = await updateCaptureItem(
@@ -265,8 +486,13 @@ async function handleSingleNotification(
 
       const fromAcctId = opposite.suggestedAccountId ?? null;
 
-      if (opposite.status === 'auto_saved' && opposite.expenseId && fromAcctId && toAcctId && fromAcctId !== toAcctId) {
-        // Convert the auto-saved expense into one clean internal Transfer.
+      if (
+        opposite.status === 'auto_saved' &&
+        opposite.expenseId &&
+        fromAcctId &&
+        toAcctId &&
+        fromAcctId !== toAcctId
+      ) {
         try {
           await deleteExpense(opposite.expenseId);
           accounts = await listAccounts(true).catch(() => accounts);
@@ -291,11 +517,14 @@ async function handleSingleNotification(
               toAccountIdOverride: toAcctId,
               isAuto: true,
             });
-            upgradedSending = (await updateCaptureItem(opposite.id, { pairedItemId: itemId }, userId)) ?? pendingAgain;
+            upgradedSending =
+              (await updateCaptureItem(opposite.id, { pairedItemId: itemId }, userId)) ??
+              pendingAgain;
           }
           await appendCaptureDiagnostic(
             {
               packageName: pkg,
+              sourceChannel,
               bankLabel: parsed.bankLabel,
               title: event.title || parsed.bankLabel || 'Bank alert',
               preview: (event.text || '').slice(0, 90),
@@ -309,6 +538,7 @@ async function handleSingleNotification(
           await appendCaptureDiagnostic(
             {
               packageName: pkg,
+              sourceChannel,
               bankLabel: parsed.bankLabel,
               title: event.title || parsed.bankLabel || 'Bank alert',
               preview: (event.text || '').slice(0, 90),
@@ -340,6 +570,7 @@ async function handleSingleNotification(
           await appendCaptureDiagnostic(
             {
               packageName: pkg,
+              sourceChannel,
               bankLabel: parsed.bankLabel,
               title: event.title || parsed.bankLabel || 'Bank alert',
               preview: (event.text || '').slice(0, 90),
@@ -355,6 +586,7 @@ async function handleSingleNotification(
         await appendCaptureDiagnostic(
           {
             packageName: pkg,
+            sourceChannel,
             bankLabel: parsed.bankLabel,
             title: event.title || parsed.bankLabel || 'Bank alert',
             preview: (event.text || '').slice(0, 90),
@@ -380,7 +612,6 @@ async function handleSingleNotification(
     }
 
     if (parsed.direction === 'expense' && opposite.parsed.direction === 'income') {
-      // Receiving leg arrived first -> remove/dismiss the receiving leg and keep THIS sending leg as Transfer.
       if (opposite.status === 'auto_saved' && opposite.expenseId) {
         await deleteExpense(opposite.expenseId).catch(() => undefined);
         accounts = await listAccounts(true).catch(() => accounts);
@@ -393,6 +624,10 @@ async function handleSingleNotification(
       await markCaptureSeen(userId, opposite.fingerprint, opposite.sbnKey, {
         amount: opposite.parsed.amount,
         direction: opposite.parsed.direction,
+        txRef: opposite.parsed.txRef,
+        bankId: opposite.parsed.bankId,
+        sourceChannel: opposite.sourceChannel ?? 'bank_app',
+        postTime: opposite.postTime,
       });
     }
   }
@@ -418,6 +653,7 @@ async function handleSingleNotification(
       sbnKey: event.sbnKey,
       postTime,
       packageName: pkg,
+      sourceChannel,
       title: event.title || parsed.bankLabel || 'Bank alert',
       body: event.text || '',
       parsed,
@@ -435,6 +671,10 @@ async function handleSingleNotification(
     await markCaptureSeen(userId, fingerprint, event.sbnKey, {
       amount: parsed.amount,
       direction: parsed.direction,
+      txRef: parsed.txRef,
+      bankId: parsed.bankId,
+      sourceChannel,
+      postTime,
     });
     return { ack: true, item };
   }
@@ -484,13 +724,14 @@ async function handleSingleNotification(
       await appendCaptureDiagnostic(
         {
           packageName: pkg,
+          sourceChannel,
           bankLabel: parsed.bankLabel,
           title: item.title,
           preview: (item.body || '').slice(0, 90),
           outcome: 'auto_saved',
           detail: canAutoSaveTransfer
-            ? `Auto-saved self-transfer (${parsed.amount}) from ${matchedAccount.name}`
-            : `Auto-saved ${parsed.amount} (${parsed.category}) to ${matchedAccount.name}`,
+            ? `Auto-saved self-transfer (${parsed.amount}) via ${channelDisplayName(sourceChannel)}`
+            : `Auto-saved ${parsed.amount} (${parsed.category}) to ${matchedAccount.name} via ${channelDisplayName(sourceChannel)}`,
         },
         userId
       );
@@ -500,6 +741,7 @@ async function handleSingleNotification(
       await appendCaptureDiagnostic(
         {
           packageName: pkg,
+          sourceChannel,
           bankLabel: parsed.bankLabel,
           title: item.title,
           preview: (item.body || '').slice(0, 90),
@@ -515,15 +757,18 @@ async function handleSingleNotification(
   await appendCaptureDiagnostic(
     {
       packageName: pkg,
+      sourceChannel,
       bankLabel: parsed.bankLabel,
       title: item.title,
       preview: (item.body || '').slice(0, 90),
       outcome: 'queued',
       detail: isSelfTransferCandidate
-        ? `Queued sending side of self-transfer (${parsed.amount})`
+        ? `Queued sending side of self-transfer (${parsed.amount}) via ${channelDisplayName(sourceChannel)}`
         : needsAccountCreation
-          ? `Queued: ${parsed.bankLabel} is not added in Wallex yet`
-          : `Queued for review · ${parsed.amount} (${parsed.category})`,
+          ? `Queued (${channelDisplayName(sourceChannel)}): ${parsed.bankLabel} is not added in Wallex yet`
+          : `Queued via ${channelDisplayName(sourceChannel)} · ${parsed.amount} (${parsed.category})${
+              parsed.merchantHint ? ` · ${parsed.merchantHint}` : ''
+            }`,
     },
     userId
   );
@@ -545,7 +790,6 @@ export async function processPostedNotification(
 
 /**
  * Peek all un-ACKed native spilled alerts, process them serially, and ACK only those handled.
- * Safe to call repeatedly (auth ready, foreground resume, pull-to-refresh).
  */
 export async function drainPendingFromNative(userId: string): Promise<number> {
   if (Platform.OS !== 'android' || !userId || isGuestUserId(userId)) return 0;
@@ -566,7 +810,7 @@ export async function drainPendingFromNative(userId: string): Promise<number> {
             if (event.spillId) ackIds.push(event.spillId);
           }
         } catch {
-          // Continue processing remaining notifications; do not ACK failed event so it can retry.
+          // Keep un-ACKed so it retries safely on next drain.
         }
       }
     } finally {
@@ -578,23 +822,31 @@ export async function drainPendingFromNative(userId: string): Promise<number> {
   });
 }
 
-/** Scan currently visible status-bar notifications and drain anything captured. */
+/** Sync config, rebind if sleeping, scan currently visible status-bar alerts, and drain. */
 export async function refreshAndScanCapture(userId: string): Promise<number> {
   if (Platform.OS !== 'android' || !userId || isGuestUserId(userId)) return 0;
   const mod = getBankCaptureModule();
   if (!mod) return 0;
   await syncNativeCaptureConfig(userId);
+  const health = await mod.getListenerHealth?.().catch(() => null);
+  if (health?.accessGranted && !health.serviceBound) {
+    await mod.requestRebindListener?.().catch(() => false);
+  }
   await mod.scanActiveNotifications().catch(() => 0);
   return drainPendingFromNative(userId);
 }
 
 /**
- * Push a simulated bank alert through the exact same parser + queue pipeline
- * (works on Android, iOS, and Web for testing rules and UX).
+ * Push a simulated notification through the exact same parser + cross-channel dedupe + queue pipeline.
  */
 export async function simulateBankNotification(
   userId: string,
-  input: { packageName: string; title: string; text: string },
+  input: {
+    packageName: string;
+    title: string;
+    text: string;
+    sourceChannel?: CaptureSourceChannel;
+  },
   opts?: { forceReview?: boolean }
 ): Promise<CaptureQueueItem | undefined> {
   if (!userId || isGuestUserId(userId)) {
@@ -604,6 +856,7 @@ export async function simulateBankNotification(
     const res = await handleSingleNotification(
       {
         packageName: input.packageName,
+        sourceChannel: input.sourceChannel,
         title: input.title,
         text: input.text,
         postTime: Date.now(),
@@ -616,8 +869,9 @@ export async function simulateBankNotification(
 }
 
 /**
- * Mount the native capture bridge ONLY once auth has finished loading for a signed-in user.
- * Never drains native spills when userId is null or guest.
+ * Mount the live native capture bridge once auth has finished loading for a signed-in user.
+ * Syncs config, requests rebind if Android let the listener sleep, scans active alerts,
+ * drains spilled alerts, and listens live for every incoming bank/SMS/Gmail notification.
  */
 export function startTransactionCaptureBridge(userId: string | null | undefined) {
   if (Platform.OS !== 'android' || !userId || isGuestUserId(userId)) {
@@ -628,20 +882,30 @@ export function startTransactionCaptureBridge(userId: string | null | undefined)
 
   let active = true;
   warmCaptureParseBundle(userId);
-  void syncNativeCaptureConfig(userId).then(() => {
-    if (active) void drainPendingFromNative(userId);
-  });
+
+  const bootSync = async () => {
+    await syncNativeCaptureConfig(userId);
+    if (!active) return;
+    const health = await mod.getListenerHealth?.().catch(() => null);
+    if (health?.accessGranted && !health.serviceBound) {
+      await mod.requestRebindListener?.().catch(() => false);
+    }
+    if (!active) return;
+    await mod.scanActiveNotifications?.().catch(() => 0);
+    if (!active) return;
+    await drainPendingFromNative(userId);
+  };
 
   const sub = mod.addListener('onBankNotification', (event) => {
     if (!active) return;
     void processPostedNotification(event, userId);
   });
 
+  void bootSync();
+
   const appStateSub = AppState.addEventListener('change', (state) => {
     if (!active || state !== 'active') return;
-    void syncNativeCaptureConfig(userId).then(() => {
-      if (active) void drainPendingFromNative(userId);
-    });
+    void bootSync();
   });
 
   return () => {
@@ -659,10 +923,13 @@ export function startTransactionCaptureBridge(userId: string | null | undefined)
   };
 }
 
-/** Called from lib/clientMode.ts on account switch, sign-out, or Guest mode switch. */
+/**
+ * Called from lib/clientMode.ts on explicit account switch, explicit sign-out, or Guest mode switch.
+ * Never disables native config unless `disableNative` is true (or `nextAccountUserId` is null/guest).
+ */
 export function resetCaptureRuntimeForIdentitySwitch(
   nextAccountUserId: string | null,
-  opts?: { clearNativeSpill?: boolean }
+  opts?: { clearNativeSpill?: boolean; disableNative?: boolean }
 ) {
   invalidateCaptureCaches();
   invalidateCaptureQueueMemory();
@@ -672,7 +939,14 @@ export function resetCaptureRuntimeForIdentitySwitch(
     void mod?.clearPendingNotifications?.().catch(() => undefined);
   }
   if (!nextAccountUserId || isGuestUserId(nextAccountUserId)) {
-    void mod?.syncCaptureConfig?.(false, []);
+    if (opts?.disableNative !== false) {
+      void mod?.syncCaptureConfig?.(false, [], {
+        captureSms: false,
+        captureGmail: false,
+        smsPackages: SMS_APP_PACKAGES,
+        gmailPackages: GMAIL_APP_PACKAGES,
+      });
+    }
   } else {
     void syncNativeCaptureConfig(nextAccountUserId);
   }
@@ -684,7 +958,14 @@ export async function clearAllNativeCaptureData(userId?: string | null) {
   }
   const mod = getBankCaptureModule();
   await mod?.clearPendingNotifications?.().catch(() => undefined);
-  await mod?.syncCaptureConfig?.(false, []).catch(() => undefined);
+  await mod
+    ?.syncCaptureConfig?.(false, [], {
+      captureSms: false,
+      captureGmail: false,
+      smsPackages: SMS_APP_PACKAGES,
+      gmailPackages: GMAIL_APP_PACKAGES,
+    })
+    .catch(() => undefined);
 }
 
 export async function openNotificationAccessSettings() {
@@ -698,7 +979,7 @@ export async function openNotificationAccessSettings() {
 export async function openBatteryOptimizationSettings() {
   const mod = getBankCaptureModule();
   if (!mod?.openBatterySettings) {
-    throw new Error('Requires an Android development or production build.');
+    throw new Error('Requires an Android development or production build (not Expo Go).');
   }
   await mod.openBatterySettings();
 }
@@ -706,7 +987,7 @@ export async function openBatteryOptimizationSettings() {
 export async function openAutostartSettings() {
   const mod = getBankCaptureModule();
   if (!mod?.openAutostartSettings) {
-    throw new Error('Requires an Android development or production build.');
+    throw new Error('Requires an Android development or production build (not Expo Go).');
   }
   await mod.openAutostartSettings();
 }

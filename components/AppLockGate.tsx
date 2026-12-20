@@ -84,7 +84,10 @@ export function AppLockGate({
   }, []);
 
   useEffect(() => {
-    if (authLoading) {
+    // Wait until BOTH auth AND the cold-start splash tick animation finish before touching
+    // Android Keystore (SecureStore) or BiometricManager — otherwise Keystore/Biometrics IPC
+    // stalls the Android UI thread right during the 850ms splash animation!
+    if (authLoading || deferPrompt) {
       setChecking(true);
       return;
     }

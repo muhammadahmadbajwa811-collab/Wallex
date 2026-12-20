@@ -1,9 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <!--
-    Do NOT declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS or QUERY_ALL_PACKAGES here.
-    Both permissions combined with NotificationListener are common Play Protect signals
-    for sideloaded APKs. Battery/autostart screens and known banking packages are declared
-    via explicit <queries> entries instead.
+    Do NOT declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, READ_SMS, or QUERY_ALL_PACKAGES here.
+    Bank, SMS, and Gmail alerts are read strictly via Android NotificationListenerService
+    after explicit user opt-in. Battery/autostart screens and known apps are declared via
+    explicit <queries> entries for Android 11+ package visibility.
   -->
 
   <queries>
@@ -28,6 +28,20 @@
     <package android:name="com.itel.safecenter" />
     <package android:name="com.asus.mobilemanager" />
 
+    <!-- Optional SMS & Gmail notification sources (user opt-in toggles) -->
+    <package android:name="com.google.android.apps.messaging" />
+    <package android:name="com.samsung.android.messaging" />
+    <package android:name="com.android.mms" />
+    <package android:name="com.miui.mms" />
+    <package android:name="com.oplus.mms" />
+    <package android:name="com.coloros.mms" />
+    <package android:name="com.vivo.message" />
+    <package android:name="com.transsion.mms" />
+    <package android:name="com.oneplus.mms" />
+    <package android:name="com.motorola.messaging" />
+    <package android:name="com.google.android.gm" />
+    <package android:name="com.google.android.gm.lite" />
+
     <!-- Verified Pakistani banks & digital wallets (for installed-app detection) -->
     <package android:name="com.techlogix.mobilinkcustomer" />
     <package android:name="com.ibm.jazzcashbiz" />
@@ -50,6 +64,7 @@
     <package android:name="app.com.brd" />
     <package android:name="com.ubl.digital" />
     <package android:name="com.ubl.digital.app" />
+    <package android:name="com.techlogix.mobilinkcustomer.ubl" />
     <package android:name="com.mcb.mcblive" />
     <package android:name="com.mcb.android" />
     <package android:name="com.ofss.digx.mobile.android.allied" />
@@ -106,12 +121,13 @@
 
   <application>
     <!--
-      exported must be false (Android / Play Protect guidance).
-      The system still binds this service after the user enables Notification access.
+      Android 12+ (API 31+) requires exported="true" on NotificationListenerService so
+      system_server can bind it across UIDs. android:permission="BIND_NOTIFICATION_LISTENER_SERVICE"
+      strictly restricts binding exclusively to the Android OS.
     -->
     <service
       android:name="expo.modules.bankcapture.TransactionNotificationListener"
-      android:exported="false"
+      android:exported="true"
       android:label="Wallex transaction capture"
       android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
       <intent-filter>

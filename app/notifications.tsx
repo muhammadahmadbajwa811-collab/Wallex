@@ -28,7 +28,6 @@ import {
   removeInboxNotification,
   restoreInboxNotification,
   subscribeInbox,
-  toggleInboxRead,
   type InboxNotification,
 } from '@/lib/notificationInbox';
 import { resolveNotificationRoute } from '@/lib/notifications';
@@ -71,7 +70,7 @@ function NotificationRow({
   item,
   colors,
   onOpen,
-  onToggleRead,
+  onMarkRead,
   onDelete,
 }: {
   item: InboxNotification;
@@ -84,7 +83,7 @@ function NotificationRow({
     danger: string;
   };
   onOpen: () => void;
-  onToggleRead: () => void;
+  onMarkRead: () => void;
   onDelete: () => void;
 }) {
   const swipeRef = useRef<SwipeableMethods | null>(null);
@@ -99,27 +98,31 @@ function NotificationRow({
       leftThreshold={48}
       rightThreshold={48}
       onSwipeableOpen={(direction) => {
-        // In ReanimatedSwipeable: 'right' = swiped left->right (left panel opened);
-        // 'left' = swiped right->left (right panel opened).
+        // 'right' = swiped left->right (mark read — unread items ONLY; no "unread" action).
+        // 'left'  = swiped right->left (delete).
         if (direction === 'right') {
-          onToggleRead();
+          if (!item.read) onMarkRead();
           swipeRef.current?.close();
         } else if (direction === 'left') {
           swipeRef.current?.close();
           onDelete();
         }
       }}
-      renderLeftActions={() => (
-        <Pressable
-          onPress={() => {
-            onToggleRead();
-            swipeRef.current?.close();
-          }}
-          style={[styles.swipeAction, styles.swipeRead, { backgroundColor: '#0D9488' }]}>
-          <FontAwesome name={item.read ? 'envelope' : 'check'} size={17} color="#fff" />
-          <Text style={styles.swipeLabel}>{item.read ? 'Unread' : 'Read'}</Text>
-        </Pressable>
-      )}
+      renderLeftActions={
+        item.read
+          ? undefined
+          : () => (
+              <Pressable
+                onPress={() => {
+                  onMarkRead();
+                  swipeRef.current?.close();
+                }}
+                style={[styles.swipeAction, styles.swipeRead, { backgroundColor: '#0D9488' }]}>
+                <FontAwesome name="check" size={17} color="#fff" />
+                <Text style={styles.swipeLabel}>Read</Text>
+              </Pressable>
+            )
+      }
       renderRightActions={() => (
         <Pressable
           onPress={() => {
@@ -251,15 +254,6 @@ export default function NotificationsScreen() {
     }
   }
 
-  async function onToggleRead(id: string) {
-    try {
-      setItems((prev) => prev.map((row) => (row.id === id ? { ...row, read: !row.read } : row)));
-      await toggleInboxRead(id);
-    } catch {
-      void load();
-    }
-  }
-
   async function onDelete(id: string) {
     try {
       const removed = items.find((row) => row.id === id);
@@ -362,8 +356,8 @@ export default function NotificationsScreen() {
               {items.length === 0
                 ? 'Loan reminders, subscriptions, bank alerts, and daily check-ins appear here.'
                 : unread > 0
-                  ? `${unread} unread · swipe right for read/unread, left to delete`
-                  : 'All caught up · swipe right for unread, left to delete'}
+                  ? `${unread} unread · swipe right to mark read, left to delete`
+                  : 'All caught up · swipe left to delete'}
             </Text>
             <View style={styles.toolbarActions}>
               {unread > 0 ? (
@@ -420,7 +414,7 @@ export default function NotificationsScreen() {
                   item={item}
                   colors={colors}
                   onOpen={() => void onOpen(item)}
-                  onToggleRead={() => void onToggleRead(item.id)}
+                  onMarkRead={() => void onMarkRead(item.id)}
                   onDelete={() => void onDelete(item.id)}
                 />
               </View>

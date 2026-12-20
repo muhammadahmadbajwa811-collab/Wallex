@@ -1,134 +1,131 @@
 # Wallex
 
-Cross-platform personal finance app built with **Expo (SDK 57)**, **Expo Router**, and **Supabase**.
+Personal finance & live transaction tracking app built with **Expo (SDK 57)**, **React Native**, **Expo Router**, **Supabase**, and a custom native Android **NotificationListenerService** module.
 
-Track expenses and income, manage wallets/accounts, loans, budgets, goals, subscriptions, and stats — with a coral Budge-inspired UI.
+Track expenses, income, wallets, bank accounts, loans, and analytics — with live on-device capture for Bank App, SMS, and Gmail transaction alerts.
 
 ## Features
 
-- Email + Google auth (Supabase) with secure session storage
-- Expenses, income, transfers, receipts, and search
-- Accounts / wallets (banks, cash, custom) with balances
-- Loans (lent / borrowed), budgets, recurring rules & subscriptions
-- Goals & savings, reminders / financial tasks
-- Statistics: Daily / Weekly / Monthly + Income / Expenses
-- Light / dark / system theme, display currency picker
-- Profile photo, app lock (PIN / biometrics), export backup
-- Offline drafts when the network drops while saving a transaction
-- Onboarding welcome flow for new users
+- **Live Android Transaction Capture (Bank Apps, SMS & Gmail)**
+  - Captures real-time bank & digital wallet alerts via a custom Kotlin `NotificationListenerService` (`modules/bank-capture/`)
+  - Optional opt-in **SMS** and **Gmail** bank alert detection — strictly through Notification Access (**no `READ_SMS` or `QUERY_ALL_PACKAGES` permissions**) with native on-device filtering that ignores personal chats, OTPs, and promotional spam
+  - **4-layer cross-channel deduplication** across Bank App + SMS + Gmail (TID/reference matching, ±10 min cross-channel amount/direction matching, recent-ledger guard, and self-transfer pairing)
+  - Accurate sender, receiver, merchant, and counterparty bank extraction
+  - **Balance Checks** review queue with one-tap **Confirm**, **Confirm all**, inline editing, blocked keywords, and missing-bank account creation prompts
+- **Wallets & Accounts**: Banks, digital wallets, cash, savings accounts, custom icons, archived accounts, and internal transfers
+- **Expenses & Income**: Custom categories, bank fees / WHT, counterparty details, receipt photos, and instant search
+- **Loans**: Lent & borrowed tracking with partial/full repayments, interest support, write-off/undo, and full inclusion in Statistics
+- **Statistics & Statements**: Day / Week / Month / Custom Range breakdowns by account and type, plus full **PDF** and **CSV** statement exports
+- **Offline-First Storage Modes**: Choose **Cloud + Device sync**, **Device-only**, or **Guest mode**, with resilient session persistence across offline restarts
+- **Security & Privacy**: Email OTP + Google sign-in (Supabase Auth + Postgres RLS), App Lock (PIN & Biometrics), secure account deletion, and local-only notification parsing
+- **Clean Adaptive UI**: Light & Dark themes with an animated **Sun ↔ Moon** toggle, display currency picker, multi-language support, and interactive onboarding & **How it works** walkthrough
 
 ## Download Android APK
 
-Installable builds (home-screen app icon, no Expo Go):
+Installable Android release builds (`arm64-v8a`, under 40 MB — no Expo Go required):
 
-**[Releases → Download APK](https://github.com/muhammadahmadbajwa811-collab/Expense-Tracker/releases/latest)**
+**[GitHub Releases → Download Latest APK](https://github.com/muhammadahmadbajwa811-collab/Wallex/releases/latest)**
 
-> On Android, allow install from your browser/file manager if prompted (“Install unknown apps”).
+> On Android, allow installation from your browser or file manager if prompted (*Install unknown apps*).
+> To enable live transaction capture, open **Settings → Transaction capture** and grant **Notification access** for Wallex.
 
-## Tech stack
+## Tech Stack
 
-| Layer | Choice |
-|--------|--------|
-| App | Expo SDK 57, React Native, TypeScript, Expo Router |
-| Backend | Supabase (Auth + Postgres + RLS) |
-| Charts | `react-native-gifted-charts` |
-| Builds | EAS Build (Android APK) |
+| Layer | Technology |
+| --- | --- |
+| App | Expo SDK 57, React Native 0.86, TypeScript, Expo Router |
+| Native Android Capture | Custom Expo Module (`modules/bank-capture/`, Kotlin `NotificationListenerService`) |
+| Backend | Supabase (Auth, Postgres with RLS, Storage) |
+| Charts & Motion | `react-native-gifted-charts`, `react-native-reanimated`, `react-native-svg` |
+| Builds | Local Gradle Release APK (`arm64-v8a`) & EAS Build |
 
-## Setup (developers)
+## Developer Setup
 
 ### 1. Clone & install
 
 ```bash
-git clone https://github.com/muhammadahmadbajwa811-collab/Expense-Tracker.git
-cd Expense-Tracker
+git clone https://github.com/muhammadahmadbajwa811-collab/Wallex.git
+cd Wallex
 npm install
 ```
 
-### 2. Supabase
+### 2. Configure Supabase
 
-1. Create a free project at [supabase.com](https://supabase.com)
-2. In **SQL Editor**, run in order:
+1. Create a project at [supabase.com](https://supabase.com).
+2. In **SQL Editor**, run the schema migrations in order:
    - `supabase/schema.sql`
-   - `supabase/schema_v2.sql`
-   - `supabase/schema_v2_fix.sql`
-   - `supabase/schema_v3.sql`
-   - `supabase/schema_v4.sql`
-   - `supabase/schema_v5_theme_light.sql`
-   - `supabase/schema_v6_profile.sql` (avatars + delete account)
-   - `supabase/schema_v7_day_of_month.sql`
-   - `supabase/schema_v8_counterparty.sql` (receiver/sender name + bank on transactions)
-   - `supabase/schema_v9_security.sql` (function search_path + delete-account grants)
-   - `supabase/schema_v10_security.sql` (clears SECURITY DEFINER advisor warnings)
-3. **Project Settings → API** → copy Project URL and anon key
-4. **Authentication → Attack Protection** → enable **Leaked password protection**
-4. Auth → Email: enable Email (for easy testing, turn off “Confirm email”)
-5. **Google sign-in (optional):** see `.env.example` — enable Google in Supabase Auth Providers, create a Google Cloud **Web** OAuth client, and add redirect URLs including `https://YOUR_PROJECT_REF.supabase.co/auth/v1/callback` and `wallex://auth/callback`
+   - `supabase/schema_v2.sql` → `supabase/schema_v2_fix.sql`
+   - `supabase/schema_v3.sql` through `supabase/schema_v26_launch_fixes.sql` (in numeric order `v3` → `v26`, including `schema_v25_delete_account.sql` and `schema_v26_launch_fixes.sql` for full account deletion and launch fixes)
+3. Go to **Project Settings → API** and copy your Project URL and `anon` public key.
+4. Go to **Authentication → Attack Protection** and enable **Leaked password protection**.
+5. *(Optional)* Apply the branded OTP templates in `supabase/email_templates/` under **Authentication → Email Templates**.
+6. *(Optional)* For **Google sign-in**, enable Google in Supabase Auth Providers, create a Google Cloud **Web** OAuth client, and add redirect URLs `https://YOUR_PROJECT_REF.supabase.co/auth/v1/callback` and `wallex://auth/callback`.
 
-### 3. Environment
+### 3. Environment variables
 
 ```bash
 cp .env.example .env
 ```
 
-Fill in:
+Fill in `.env`:
 
 ```env
 EXPO_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 EXPO_PUBLIC_SUPABASE_ANON_KEY=YOUR_ANON_KEY
 ```
 
-Never put the `service_role` key in the app.
+Never place the Supabase `service_role` key in the client app.
 
-### 4. Run
+### 4. Run & test
 
 ```bash
+# Start Metro dev server
 npm start
+
+# TypeScript check
+npm run typecheck
+
+# Run the 50-case notification capture & deduplication test suite
+npm run test:capture
 ```
 
-Then:
+> **Note on Expo Go:** You can preview standard screens on web (`w`) or in **Expo Go (SDK 57)** (`npx expo start --tunnel`), but live Android notification capture (`modules/bank-capture/`) requires a native Android dev or release build.
 
-- Press `w` for web, or  
-- Scan the QR / open the URL in **Expo Go (SDK 57)** on your phone
+## Build an Android Release APK
 
-More detail: see `SETUP.txt`.
+### Option A — Local Gradle Release Build (Java 17 + Android SDK 36)
 
-## Open on your phone with Expo Go (live updates)
+```bash
+npx expo prebuild --platform android --no-install
+cd android
+./gradlew assembleRelease
+```
 
-Use this while developing so code changes reload on your device.
+The signed APK is output to `android/app/build/outputs/apk/release/app-release.apk`.
 
-1. Install **Expo Go SDK 57** from [https://expo.dev/go](https://expo.dev/go) (Play Store is often outdated).
-2. On your PC, in the project folder:
-
-   ```bash
-   npx expo start --tunnel
-   ```
-
-3. Phone and PC: preferably same Wi‑Fi (tunnel still helps if LAN fails).
-4. Open **Expo Go** → scan the QR code, or enter the `exp://…` URL from the terminal.
-5. Log in with your app account and test. Save files on the PC to reload on the phone.
-
-## Build a new Android APK
-
-Requires a free [Expo](https://expo.dev) account:
+### Option B — EAS Build
 
 ```bash
 npx eas-cli login
 npx eas-cli build -p android --profile preview
 ```
 
-When the build finishes, download the APK from the Expo link, install it on your phone, and optionally attach it to a [GitHub Release](https://github.com/muhammadahmadbajwa811-collab/Expense-Tracker/releases).
+Download the built APK from the Expo dashboard and optionally attach it to a [GitHub Release](https://github.com/muhammadahmadbajwa811-collab/Wallex/releases).
 
-## Project structure (high level)
+## Project Structure
 
-```
-app/                 # Screens (Expo Router)
-components/          # UI, calendar, time picker, motion
-constants/           # Colors, categories, banks
-lib/                 # Auth, expenses, accounts, goals, etc.
-supabase/            # SQL schemas
-types/               # Shared TypeScript types
+```text
+app/                   # Expo Router screens (tabs, auth, forms, settings, capture)
+assets/                # App icons, splash assets, and visual resources
+components/            # Reusable UI, charts, theme toggle, lock gate, splash
+constants/             # Colors, categories, bank & SMS/Gmail package registries
+lib/                   # Auth, Supabase client, ledger, sync, export, capture engine
+modules/bank-capture/  # Native Android Kotlin NotificationListenerService Expo module
+scripts/               # Automated capture & parser test suite
+supabase/              # Postgres SQL migrations (v1–v26) and email templates
+types/                 # Shared TypeScript definitions
 ```
 
 ## License
 
-Apache-2.0 — see `LICENSE`.
+Apache-2.0 — see [LICENSE](LICENSE).

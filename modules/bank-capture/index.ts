@@ -1,5 +1,10 @@
 export { default } from './src';
-export type { DeviceHints, ListenerHealth, NativePostedNotification } from './src';
+export type {
+  CaptureSourceChannel,
+  DeviceHints,
+  ListenerHealth,
+  NativePostedNotification,
+} from './src';
 
 import api from './src';
 

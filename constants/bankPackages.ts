@@ -1,7 +1,6 @@
 /**
- * Verified Android package registry for Pakistani banks and digital wallets.
- * Each bank lists both current Google Play package IDs and legacy aliases so
- * notifications are captured reliably across older and newer bank app builds.
+ * Verified Android package, SMS short-code, and email sender registry for Pakistani banks
+ * and digital wallets, plus supported SMS & Gmail notification source packages.
  *
  * Keep package IDs mirrored in modules/bank-capture/android/src/main/AndroidManifest.xml
  * `<queries>` so installed-app detection works on Android 11+ without QUERY_ALL_PACKAGES.
@@ -15,7 +14,45 @@ export type CaptureBank = {
   senderAliases: string[];
   /** Verified current + legacy Android applicationIds. */
   packages: string[];
+  /** Known SMS short codes / alphanumeric sender IDs used by this bank in Pakistan. */
+  smsShortCodes: string[];
 };
+
+export const SMS_APP_PACKAGES: string[] = [
+  'com.google.android.apps.messaging',
+  'com.samsung.android.messaging',
+  'com.android.mms',
+  'com.miui.mms',
+  'com.oplus.mms',
+  'com.coloros.mms',
+  'com.vivo.message',
+  'com.transsion.mms',
+  'com.oneplus.mms',
+  'com.sonyericsson.conversations',
+  'com.htc.sense.mms',
+  'com.motorola.messaging',
+];
+
+export const GMAIL_APP_PACKAGES: string[] = [
+  'com.google.android.gm',
+  'com.google.android.gm.lite',
+];
+
+const SMS_PACKAGE_SET = new Set(SMS_APP_PACKAGES.map((p) => p.toLowerCase()));
+const GMAIL_PACKAGE_SET = new Set(GMAIL_APP_PACKAGES.map((p) => p.toLowerCase()));
+
+export function isSmsPackage(pkg: string | null | undefined, defaultSmsPkg?: string | null): boolean {
+  if (!pkg) return false;
+  const norm = pkg.trim().toLowerCase();
+  if (SMS_PACKAGE_SET.has(norm)) return true;
+  if (defaultSmsPkg && norm === defaultSmsPkg.trim().toLowerCase()) return true;
+  return false;
+}
+
+export function isGmailPackage(pkg: string | null | undefined): boolean {
+  if (!pkg) return false;
+  return GMAIL_PACKAGE_SET.has(pkg.trim().toLowerCase());
+}
 
 export const CAPTURE_BANKS: CaptureBank[] = [
   {
@@ -28,6 +65,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.ibm.jazzcashbiz',
       'com.techvista.jazzcash',
     ],
+    smsShortCodes: ['8558', 'jazzcash'],
   },
   {
     id: 'easypaisa',
@@ -38,6 +76,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'pk.com.telenor.phoenix',
       'pk.com.telenor.easypaisa',
     ],
+    smsShortCodes: ['3737', 'easypaisa'],
   },
   {
     id: 'sadapay',
@@ -48,6 +87,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.sadapay.app',
       'com.sadapay.android',
     ],
+    smsShortCodes: ['sadapay'],
   },
   {
     id: 'nayapay',
@@ -55,6 +95,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
     brandKeys: ['nayapay', 'naya pay'],
     senderAliases: ['nayapay', 'naya pay'],
     packages: ['com.nayapay.app'],
+    smsShortCodes: ['nayapay'],
   },
   {
     id: 'zindigi',
@@ -62,6 +103,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
     brandKeys: ['zindigi'],
     senderAliases: ['zindigi', 'zindigi by js bank'],
     packages: ['com.jsbl.zindigi'],
+    smsShortCodes: ['9066', 'zindigi'],
   },
   {
     id: 'konnect',
@@ -69,6 +111,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
     brandKeys: ['konnect', 'hbl konnect'],
     senderAliases: ['konnect', 'konnect by hbl', 'hbl konnect'],
     packages: ['com.hbl.konnect', 'com.hbl.konnect.agent'],
+    smsShortCodes: ['konnect', '8425'],
   },
   {
     id: 'upaisa',
@@ -76,6 +119,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
     brandKeys: ['upaisa', 'u paisa'],
     senderAliases: ['upaisa', 'u paisa', 'u microfinance bank'],
     packages: ['com.upaisa.android', 'pk.com.ufone.upaisa', 'pk.upaisa.com'],
+    smsShortCodes: ['8181', 'upaisa'],
   },
   {
     id: 'hbl',
@@ -88,6 +132,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.konasl.hblmobile',
       'com.hbl.android.hblmobile',
     ],
+    smsShortCodes: ['4250', 'hbl'],
   },
   {
     id: 'ubl',
@@ -98,7 +143,9 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'app.com.brd',
       'com.ubl.digital',
       'com.ubl.digital.app',
+      'com.techlogix.mobilinkcustomer.ubl',
     ],
+    smsShortCodes: ['8257', 'ubl'],
   },
   {
     id: 'mcb',
@@ -109,6 +156,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.mcb.mcblive',
       'com.mcb.android',
     ],
+    smsShortCodes: ['8222', 'mcb'],
   },
   {
     id: 'allied',
@@ -120,6 +168,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.abl.myabl',
       'com.abl.mobilebanking',
     ],
+    smsShortCodes: ['8116', 'abl', 'allied'],
   },
   {
     id: 'meezan',
@@ -133,6 +182,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.meezan.mbanking',
       'org.meezan.android',
     ],
+    smsShortCodes: ['9909', 'meezan'],
   },
   {
     id: 'alfalah',
@@ -143,6 +193,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.base.bankalfalah',
       'com.bankalfalah.alfa',
     ],
+    smsShortCodes: ['2255', 'alfalah', 'alfa'],
   },
   {
     id: 'habibmetro',
@@ -153,6 +204,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.habibmetro.insta',
       'com.habibmetro.mobile',
     ],
+    smsShortCodes: ['7227', 'habibmetro'],
   },
   {
     id: 'bop',
@@ -163,6 +215,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.bop.digibop',
       'com.bop.mobile',
     ],
+    smsShortCodes: ['9009', 'bop', 'digibop'],
   },
   {
     id: 'nbp',
@@ -174,6 +227,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.nbp.mobilebanking',
       'com.nbp.mobile',
     ],
+    smsShortCodes: ['9988', 'nbp'],
   },
   {
     id: 'faysal',
@@ -185,6 +239,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.ibl.faysalbank',
       'com.faysalbank.android',
     ],
+    smsShortCodes: ['8822', 'faysal', 'fbl'],
   },
   {
     id: 'askari',
@@ -196,6 +251,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.akbl.digital',
       'com.askaribank.mobile',
     ],
+    smsShortCodes: ['9911', 'askari', 'akbl'],
   },
   {
     id: 'scb',
@@ -206,6 +262,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.sc.mobile.pk',
       'com.scb.breezemobile',
     ],
+    smsShortCodes: ['8080', 'scb', 'stanchart'],
   },
   {
     id: 'soneri',
@@ -217,6 +274,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.soneri.digital',
       'com.soneribank.mobile',
     ],
+    smsShortCodes: ['8727', 'soneri'],
   },
   {
     id: 'jsbank',
@@ -227,6 +285,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.jsbl.jsmobile',
       'com.jsbl.mobile',
     ],
+    smsShortCodes: ['8627', 'jsbank', 'jsbl'],
   },
   {
     id: 'dib',
@@ -238,6 +297,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.dib.mobilebanking',
       'com.dibpak.mobile',
     ],
+    smsShortCodes: ['9237', 'dib'],
   },
   {
     id: 'bankislami',
@@ -248,6 +308,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.bankislami.mobileapp',
       'com.bankislami.mobile',
     ],
+    smsShortCodes: ['8338', 'bankislami'],
   },
   {
     id: 'bml',
@@ -258,6 +319,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.bankmakramah.mobile',
       'com.summitbank.mobile',
     ],
+    smsShortCodes: ['bml', 'makramah'],
   },
   {
     id: 'fwbl',
@@ -265,6 +327,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
     brandKeys: ['first women bank', 'fwbl', 'women bank'],
     senderAliases: ['first women bank', 'fwbl'],
     packages: ['com.fwbl.mobile'],
+    smsShortCodes: ['fwbl'],
   },
   {
     id: 'albaraka',
@@ -275,6 +338,7 @@ export const CAPTURE_BANKS: CaptureBank[] = [
       'com.albaraka.pk.digital',
       'com.albaraka.mobile',
     ],
+    smsShortCodes: ['albaraka'],
   },
 ];
 
@@ -317,5 +381,59 @@ export function findCaptureBankByAccountName(name: string): CaptureBank | undefi
       return bank;
     }
   }
+  return undefined;
+}
+
+/**
+ * Identify the owning bank for SMS and Gmail bank alerts using:
+ *  1. Title / SMS short code / sender name (highest priority — avoids picking the counterparty's bank!)
+ *  2. "your <Bank> A/C / account / card / wallet" phrasing inside body
+ *  3. Bank aliases anywhere in body (longest alias match first)
+ */
+export function detectCaptureBankFromText(
+  title: string | null | undefined,
+  body: string | null | undefined
+): CaptureBank | undefined {
+  const cleanTitle = (title ?? '').trim();
+  const cleanBody = (body ?? '').trim();
+
+  // 1. Check SMS short codes & sender aliases in notification title first (most reliable for SMS & Gmail)
+  if (cleanTitle) {
+    for (const bank of CAPTURE_BANKS) {
+      if (bank.smsShortCodes.some((code) => wordContains(cleanTitle, code))) {
+        return bank;
+      }
+      if (bank.senderAliases.some((alias) => wordContains(cleanTitle, alias))) {
+        return bank;
+      }
+    }
+  }
+
+  // 2. Check explicit "your <Bank> account / card / wallet" phrasing in body
+  if (cleanBody) {
+    const yourBankMatch = cleanBody.match(
+      /\byour\s+([a-z][a-z\s]{1,24}?)\s+(?:a\/c|ac\b|account|card|debit|credit|wallet|app|digital)/i
+    );
+    if (yourBankMatch?.[1]) {
+      const hit = findCaptureBankByAccountName(yourBankMatch[1]);
+      if (hit) return hit;
+    }
+
+    // 3. Fallback: longest alias / short code match in body
+    let bestBank: CaptureBank | undefined;
+    let bestLen = 0;
+    for (const bank of CAPTURE_BANKS) {
+      const tokens = [...bank.senderAliases, ...bank.smsShortCodes];
+      for (const tok of tokens) {
+        if (tok.length <= bestLen) continue;
+        if (wordContains(cleanBody, tok)) {
+          bestLen = tok.length;
+          bestBank = bank;
+        }
+      }
+    }
+    if (bestBank) return bestBank;
+  }
+
   return undefined;
 }

@@ -226,7 +226,7 @@ export async function confirmCaptureItem(opts: {
         type: txType,
         account_id: account.id,
         to_account_id: null,
-        counterparty_bank: null,
+        counterparty_bank: parsed.counterpartyBank || null,
         counterparty_name: parsed.merchantHint || null,
       });
       savedId = expense.id;
@@ -241,6 +241,10 @@ export async function confirmCaptureItem(opts: {
     await markCaptureSeen(opts.userId, liveItem.fingerprint, liveItem.sbnKey, {
       amount: parsed.amount,
       direction: parsed.direction,
+      txRef: parsed.txRef,
+      bankId: parsed.bankId,
+      sourceChannel: liveItem.sourceChannel ?? parsed.sourceChannel ?? 'bank_app',
+      postTime: liveItem.postTime,
     });
     await updateCaptureItem(
       liveItem.id,
@@ -266,8 +270,19 @@ export async function confirmCaptureItem(opts: {
 }
 
 export async function dismissCaptureItem(id: string, userId?: string | null, fingerprint?: string) {
-  if (userId && fingerprint) {
-    await markCaptureSeen(userId, fingerprint);
+  if (userId) {
+    const item = await getCaptureItem(id, userId).catch(() => null);
+    const fp = fingerprint || item?.fingerprint;
+    if (fp) {
+      await markCaptureSeen(userId, fp, item?.sbnKey, {
+        amount: item?.parsed.amount,
+        direction: item?.parsed.direction,
+        txRef: item?.parsed.txRef,
+        bankId: item?.parsed.bankId,
+        sourceChannel: item?.sourceChannel ?? item?.parsed.sourceChannel ?? 'bank_app',
+        postTime: item?.postTime,
+      });
+    }
   }
   await updateCaptureItem(id, { status: 'dismissed', lastError: undefined }, userId);
 }

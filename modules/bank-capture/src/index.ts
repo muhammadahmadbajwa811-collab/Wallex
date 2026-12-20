@@ -1,12 +1,15 @@
 import { requireNativeModule } from 'expo-modules-core';
 import { Platform } from 'react-native';
 
+export type CaptureSourceChannel = 'bank_app' | 'sms' | 'gmail';
+
 export type NativePostedNotification = {
   spillId?: string;
   sbnKey?: string;
   notificationId?: number;
   tag?: string;
   packageName: string;
+  sourceChannel?: CaptureSourceChannel;
   title: string;
   text: string;
   postTime: number;
@@ -25,6 +28,11 @@ export type ListenerHealth = DeviceHints & {
   serviceBound: boolean;
   pendingCount: number;
   lastEventAt: number;
+  configEnabled?: boolean;
+  allowedPackageCount?: number;
+  captureSms?: boolean;
+  captureGmail?: boolean;
+  defaultSmsPackage?: string;
 };
 
 type Subscription = { remove: () => void };
@@ -36,7 +44,14 @@ type BankCaptureNativeModule = {
   openAutostartSettings: () => Promise<void>;
   getDeviceHints?: () => Promise<DeviceHints>;
   getListenerHealth?: () => Promise<ListenerHealth>;
-  syncCaptureConfig?: (enabled: boolean, allowedPackages: string[]) => Promise<boolean>;
+  syncCaptureConfig?: (
+    enabled: boolean,
+    allowedPackages: string[],
+    captureSms: boolean,
+    captureGmail: boolean,
+    smsPackages: string[],
+    gmailPackages: string[]
+  ) => Promise<boolean>;
   getInstalledPackages?: (candidates: string[]) => Promise<string[]>;
   peekPendingNotifications?: () => Promise<NativePostedNotification[]>;
   ackPendingNotifications?: (spillIds: string[]) => Promise<number>;
@@ -99,10 +114,28 @@ const api = {
       return null;
     }
   },
-  async syncCaptureConfig(enabled: boolean, allowedPackages: string[]): Promise<boolean> {
+  async syncCaptureConfig(
+    enabled: boolean,
+    allowedPackages: string[],
+    opts?: {
+      captureSms?: boolean;
+      captureGmail?: boolean;
+      smsPackages?: string[];
+      gmailPackages?: string[];
+    }
+  ): Promise<boolean> {
     if (!native?.syncCaptureConfig) return false;
     try {
-      return Boolean(await native.syncCaptureConfig(enabled, allowedPackages));
+      return Boolean(
+        await native.syncCaptureConfig(
+          enabled,
+          allowedPackages,
+          Boolean(opts?.captureSms),
+          Boolean(opts?.captureGmail),
+          opts?.smsPackages ?? [],
+          opts?.gmailPackages ?? []
+        )
+      );
     } catch {
       return false;
     }

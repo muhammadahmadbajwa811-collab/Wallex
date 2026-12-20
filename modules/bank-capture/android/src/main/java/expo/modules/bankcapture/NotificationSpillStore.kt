@@ -12,6 +12,7 @@ data class SpillRecord(
   val notificationId: Int,
   val tag: String,
   val packageName: String,
+  val sourceChannel: String,
   val title: String,
   val text: String,
   val postTime: Long,
@@ -23,6 +24,7 @@ data class SpillRecord(
     "notificationId" to notificationId,
     "tag" to tag,
     "packageName" to packageName,
+    "sourceChannel" to sourceChannel,
     "title" to title,
     "text" to text,
     "postTime" to postTime.toDouble()
@@ -34,6 +36,7 @@ data class SpillRecord(
     .put("notificationId", notificationId)
     .put("tag", tag)
     .put("packageName", packageName)
+    .put("sourceChannel", sourceChannel)
     .put("title", title)
     .put("text", text)
     .put("postTime", postTime)
@@ -51,6 +54,7 @@ data class SpillRecord(
         notificationId = obj.optInt("notificationId", 0),
         tag = obj.optString("tag"),
         packageName = pkg,
+        sourceChannel = obj.optString("sourceChannel", "bank_app").ifBlank { "bank_app" },
         title = obj.optString("title"),
         text = obj.optString("text"),
         postTime = obj.optLong("postTime", 0L),
@@ -61,20 +65,20 @@ data class SpillRecord(
 }
 
 /**
- * Durable two-phase ACK queue for bank notifications.
+ * Durable two-phase ACK queue for bank / SMS / Gmail notifications (v3).
  *
  * Every incoming notification is persisted synchronously BEFORE emitting to JS and is
  * removed ONLY when JS explicitly calls `ack(spillIds)`. Combined with a SHA-256 hashed
- * recent-seen sliding window (zero plaintext bank content stored in seen history),
+ * recent-seen sliding window (zero plaintext financial content stored in seen history),
  * this guarantees zero lost alerts on cold start / OEM kills AND zero duplicate
  * deliveries even across clock minute boundaries.
  */
 object NotificationSpillStore {
-  private const val PREFS = "wallex_capture_spill_v2"
+  private const val PREFS = "wallex_capture_spill_v3"
   private const val KEY_PENDING = "pending"
   private const val KEY_RECENT_SEEN = "recent_seen"
-  private const val MAX_PENDING = 100
-  private const val MAX_RECENT_SEEN = 150
+  private const val MAX_PENDING = 120
+  private const val MAX_RECENT_SEEN = 180
   private const val DEDUPE_WINDOW_MS = 120_000L
 
   private val WHITESPACE_RE = Regex("\\s+")
@@ -98,8 +102,14 @@ object NotificationSpillStore {
     }
   }
 
-  private fun makeContentHash(packageName: String, title: String, text: String): String {
-    val canonical = "${packageName.lowercase()}|${normalizeForDedupe(title)}|${normalizeForDedupe(text)}"
+  private fun makeContentHash(
+    packageName: String,
+    sourceChannel: String,
+    title: String,
+    text: String
+  ): String {
+    val canonical =
+      "${packageName.lowercase()}|$sourceChannel|${normalizeForDedupe(title)}|${normalizeForDedupe(text)}"
     return sha256Hex(canonical)
   }
 
@@ -119,6 +129,7 @@ object NotificationSpillStore {
     notificationId: Int,
     tag: String,
     packageName: String,
+    sourceChannel: String,
     title: String,
     text: String,
     postTime: Long
@@ -126,7 +137,7 @@ object NotificationSpillStore {
     val store = prefs(context)
     val pendingArr = readArray(store.getString(KEY_PENDING, null))
     val seenArr = readArray(store.getString(KEY_RECENT_SEEN, null))
-    val contentHash = makeContentHash(packageName, title, text)
+    val contentHash = makeContentHash(packageName, sourceChannel, title, text)
 
     // Skip if already pending with identical content within the sliding 120s window.
     for (i in 0 until pendingArr.length()) {
@@ -156,6 +167,7 @@ object NotificationSpillStore {
       notificationId = notificationId,
       tag = tag,
       packageName = packageName,
+      sourceChannel = sourceChannel,
       title = title,
       text = text,
       postTime = postTime,
@@ -224,11 +236,12 @@ object NotificationSpillStore {
   @Synchronized
   fun clear(context: Context) {
     prefs(context).edit().clear().commit()
-    // Also clean legacy v1 spill store if present on upgraded devices.
-    context.applicationContext
-      .getSharedPreferences("bank_capture_spill_v1", Context.MODE_PRIVATE)
-      .edit()
-      .clear()
-      .commit()
+    for (legacy in listOf("bank_capture_spill_v1", "wallex_capture_spill_v2")) {
+      context.applicationContext
+        .getSharedPreferences(legacy, Context.MODE_PRIVATE)
+        .edit()
+        .clear()
+        .commit()
+    }
   }
 }
